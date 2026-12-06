@@ -36,6 +36,7 @@ use std::fmt;
 use std::sync::mpsc::Receiver;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use kda_chainweb_evm::EvmPayload;
 use kda_chainweb_genesis::genesis_payload_hash;
 use kda_chainweb_header::{
   BlockHash, BlockHeader, Cut, CutError, Headers, ValidationError, Versions, genesis_header, validate,
@@ -201,6 +202,8 @@ struct Net<'s, D: Dial> {
   peers: Peers,
   dial: D,
   open: BTreeMap<HostAddress, D::Peer>,
+  /// EVM chains with an active provider whose payloads must be fetched.
+  evm_chains: BTreeSet<ChainId>,
 }
 
 pub struct Follower<'s, D: Dial> {
@@ -239,6 +242,7 @@ impl<'s, D: Dial> Follower<'s, D> {
       peers: peers.into(),
       dial,
       open: BTreeMap::new(),
+      evm_chains: BTreeSet::new(),
     };
     let cut = match start {
       Start::Stored => net.stored_cut()?,
@@ -354,6 +358,13 @@ impl<'s, D: Dial> Follower<'s, D> {
         hash: header.parent(),
       })
     })
+  }
+
+  /// Configures the set of EVM chains whose payloads this follower fetches.
+  #[must_use]
+  pub fn with_evm_chains(mut self, evm_chains: BTreeSet<ChainId>) -> Self {
+    self.net.evm_chains = evm_chains;
+    self
   }
 
   /// Takes in, before every round, the cuts the node extends with blocks
@@ -661,6 +672,15 @@ impl<D: Dial> Net<'_, D> {
     Ok(None)
   }
 
+  /// Provider kind of `chain` for payload fetching.
+  fn chain_provider(&self, chain: ChainId) -> ChainProvider {
+    if self.evm_chains.contains(&chain) {
+      ChainProvider::Evm
+    } else {
+      ChainProvider::of(&self.version, chain)
+    }
+  }
+
   /// Stores the payloads a pushed cut attached for `headers`: Pact's
   /// without outputs, and those in a provider's encoding that hash to what
   /// their header names.
@@ -669,28 +689,44 @@ impl<D: Dial> Net<'_, D> {
       if let Some(data) = offer.payloads.get(&h.payload_hash()) {
         self.store.insert_payload_data(data)?;
       }
-      if let Some(bytes) = offer.encoded.get(&h.payload_hash())
-        && ChainProvider::of(&self.version, h.chain()) == ChainProvider::Minimal
-        && let Ok(payload) = MinimalPayload::decode(bytes)
-        && payload.hash() == h.payload_hash()
-      {
-        self.store.insert_minimal_payload(&payload)?;
+      if let Some(bytes) = offer.encoded.get(&h.payload_hash()) {
+        match self.chain_provider(h.chain()) {
+          ChainProvider::Minimal => {
+            if let Ok(payload) = MinimalPayload::decode(bytes)
+              && payload.hash() == h.payload_hash()
+            {
+              self.store.insert_minimal_payload(&payload)?;
+            }
+          },
+          ChainProvider::Evm => {
+            if let Ok(payload) = EvmPayload::decode_rlp(bytes)
+              && payload.payload_hash() == h.payload_hash()
+            {
+              self.store.insert_evm_candidate(&h.payload_hash(), bytes)?;
+            }
+          },
+          ChainProvider::Pact | ChainProvider::Disabled => {},
+        }
       }
     }
     Ok(())
   }
 
   /// Whether the store has `header`'s payload, or needs none: Pact's
-  /// with outputs or without, a Minimal one, or nothing for a chain with
-  /// no provider or a genesis block of a provider other than Pact, whose
-  /// payload the node makes itself.
+  /// with outputs or without, a Minimal one, an EVM one (validated or
+  /// candidate), or nothing for a chain with no provider or a genesis block
+  /// of a provider other than Pact, whose payload the node makes itself.
   fn has_payload(&self, header: &BlockHeader) -> Result<bool, FollowError> {
     let hash = header.payload_hash();
-    Ok(match ChainProvider::of(&self.version, header.chain()) {
+    Ok(match self.chain_provider(header.chain()) {
       ChainProvider::Pact => self.store.payload(&hash)?.is_some() || self.store.payload_data(&hash)?.is_some(),
       ChainProvider::Minimal => {
         self.version.genesis_height(header.chain()) == Some(header.height())
           || self.store.minimal_payload(&hash)?.is_some()
+      },
+      ChainProvider::Evm => {
+        self.version.genesis_height(header.chain()) == Some(header.height())
+          || self.store.evm_candidate(&hash)?.is_some()
       },
       ChainProvider::Disabled => true,
     })
@@ -702,21 +738,29 @@ impl<D: Dial> Net<'_, D> {
   fn store_blocks(&mut self, info: &PeerInfo, headers: &[BlockHeader]) -> Result<u64, FollowError> {
     let mut wanted = Vec::new();
     let mut minimal = Vec::new();
+    let mut evm = Vec::new();
     for h in headers {
       if self.has_payload(h)? {
         continue;
       }
       let at = (h.chain(), h.height(), h.payload_hash());
-      if ChainProvider::of(&self.version, h.chain()) == ChainProvider::Minimal {
-        minimal.push(at);
-      } else {
-        wanted.push(at);
+      match self.chain_provider(h.chain()) {
+        ChainProvider::Minimal => minimal.push(at),
+        ChainProvider::Evm => evm.push(at),
+        ChainProvider::Pact => wanted.push(at),
+        ChainProvider::Disabled => {},
       }
     }
     let mut stored = 0;
     if !minimal.is_empty() {
       for p in self.with_peer(info, |p| fetch_minimal(p, &minimal))?.values() {
         self.store.insert_minimal_payload(p)?;
+        stored += 1;
+      }
+    }
+    if !evm.is_empty() {
+      for (hash, p) in self.with_peer(info, |p| fetch_evm(p, &evm))? {
+        self.store.insert_evm_candidate(&hash, &p.encode_rlp())?;
         stored += 1;
       }
     }
@@ -929,6 +973,32 @@ fn fetch_minimal(
   let mut found = BTreeMap::new();
   for (chain, wanted) in &by_chain {
     found.extend(peer.minimal_payloads(*chain, wanted)?);
+  }
+  Ok(found)
+}
+
+/// The EVM payloads of `wanted` from one peer, keyed by their computed
+/// Chainweb payload hash so a mismatched peer response is ignored.
+fn fetch_evm(
+  peer: &mut impl Peer,
+  wanted: &[(ChainId, u64, PayloadHash)],
+) -> Result<BTreeMap<PayloadHash, EvmPayload>, RestError> {
+  let mut by_chain: BTreeMap<ChainId, Vec<(u64, PayloadHash)>> = BTreeMap::new();
+  for &(chain, height, hash) in wanted {
+    by_chain.entry(chain).or_default().push((height, hash));
+  }
+  let mut found = BTreeMap::new();
+  for (chain, reqs) in &by_chain {
+    for text in peer.evm_payloads(*chain, reqs)? {
+      let payload = EvmPayload::from_json(&text).map_err(|e| RestError::Malformed {
+        url: format!("chain/{chain}/payload"),
+        what: e.to_string(),
+      })?;
+      let hash = payload.payload_hash();
+      if reqs.iter().any(|(_, w)| *w == hash) {
+        found.insert(hash, payload);
+      }
+    }
   }
   Ok(found)
 }

@@ -13,7 +13,7 @@ use kda_chainweb_payload::{MinimalPayload, PayloadHash};
 use kda_chainweb_version::{ChainId, ChainwebVersion, ProviderKind};
 use kda_pact_value::json::{Json, string};
 
-use crate::backend::{Backend, Internal};
+use crate::backend::{Backend, EventProofError, Internal};
 use crate::http::{plain, status, typed};
 use crate::media::{JSON, JSON_UTF8, OCTET_STREAM, Offer, negotiate};
 use crate::routes::{API, Failure, backend, body_within, decode_failure, key_not_found};
@@ -28,8 +28,8 @@ const BATCH_LIMIT: usize = 20;
 /// The largest batch body read.
 const BODY_LIMIT: usize = 2 * 1024 * 1024;
 
-/// `GET height/<h>/payload/<hash>`: the Minimal payload with `hash`, found
-/// only under the height it is for, as the branch keys its payloads by
+/// `GET height/<h>/payload/<hash>`: the Minimal or EVM payload with `hash`,
+/// found only under the height it is for, as the branch keys its payloads by
 /// height and hash.
 pub(crate) fn payload(
   b: &dyn Backend,
@@ -41,9 +41,17 @@ pub(crate) fn payload(
   let Some(offer) = negotiate(accept, &PAYLOAD) else {
     return Ok(status(StatusCode::NOT_ACCEPTABLE));
   };
+  let binary = offer.header == OCTET_STREAM.header;
+  if matches!(b.provider(chain), Some(ProviderKind::Evm { .. })) {
+    let found = backend(b.evm_payload(chain, height, &hash, binary))?;
+    return Ok(match found {
+      Some(bytes) => typed(StatusCode::OK, offer.header, bytes),
+      None => key_not_found(&hash),
+    });
+  }
   let found = backend(b.minimal_payload(chain, &hash))?.filter(|p| p.height == height);
   Ok(match found {
-    Some(p) if offer.header == OCTET_STREAM.header => typed(StatusCode::OK, offer.header, p.encode()),
+    Some(p) if binary => typed(StatusCode::OK, offer.header, p.encode()),
     Some(p) => typed(StatusCode::OK, offer.header, p.to_json()),
     None => key_not_found(&hash),
   })
@@ -61,15 +69,20 @@ pub(crate) async fn batch(
   let Some(offer) = negotiate(accept, &PAYLOAD) else {
     return Ok(status(StatusCode::NOT_ACCEPTABLE));
   };
+  let binary = offer.header == OCTET_STREAM.header;
   let text = body_within(req, &API, BODY_LIMIT).await?;
-  let wanted = ranked_hashes(&text)?;
+  let wanted: Vec<(u64, PayloadHash)> = ranked_hashes(&text)?.into_iter().take(BATCH_LIMIT).collect();
+  if matches!(b.provider(chain), Some(ProviderKind::Evm { .. })) {
+    let body = backend(b.evm_payload_batch(chain, &wanted, binary))?;
+    return Ok(typed(StatusCode::OK, offer.header, body));
+  }
   let mut found = Vec::new();
-  for (height, hash) in wanted.into_iter().take(BATCH_LIMIT) {
+  for (height, hash) in wanted {
     if let Some(p) = backend(b.minimal_payload(chain, &hash))?.filter(|p| p.height == height) {
       found.push(p);
     }
   }
-  Ok(if offer.header == OCTET_STREAM.header {
+  Ok(if binary {
     typed(StatusCode::OK, offer.header, MinimalPayload::encode_batch(&found))
   } else {
     let json: Vec<String> = found.iter().map(MinimalPayload::to_json).collect();
@@ -134,13 +147,23 @@ fn show_key(key: &str) -> String {
   format!("\"{key}\"")
 }
 
-/// The SPV event route's answer for an event on `source`, a chain whose
-/// provider proves no events: no provider is a 404 that says so; Pact and
-/// Minimal providers fail the request (`eventProof` is `error` there).
-pub(crate) fn event_proof(b: &dyn Backend, source: ChainId) -> Response {
-  match b.provider(source) {
-    None => plain(StatusCode::NOT_FOUND, "disabled payload provider on chain"),
-    Some(_) => typed(
+/// The SPV event route's answer for an event on `source` proved for `target`:
+/// 200 JSON on success, 404 plain text when disabled or missing, 422 plain
+/// text on invalid/unsupported events, 500 when the provider fails.
+pub(crate) fn event_proof(
+  b: &dyn Backend,
+  target: ChainId,
+  source: ChainId,
+  height: u64,
+  tx: u64,
+  event: u64,
+) -> Response {
+  match b.event_proof(target, source, height, tx, event) {
+    Ok(json) => typed(StatusCode::OK, JSON_UTF8.header, json),
+    Err(EventProofError::Disabled) => plain(StatusCode::NOT_FOUND, "disabled payload provider on chain"),
+    Err(EventProofError::NotFound(msg)) => plain(StatusCode::NOT_FOUND, msg),
+    Err(EventProofError::Unprocessable(msg)) => plain(StatusCode::UNPROCESSABLE_ENTITY, msg),
+    Err(EventProofError::Internal(_)) => typed(
       StatusCode::INTERNAL_SERVER_ERROR,
       "text/plain; charset=utf-8",
       "Something went wrong",

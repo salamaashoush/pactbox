@@ -54,6 +54,25 @@ impl From<Internal> for SpvFailure {
   }
 }
 
+/// Why the Revolution SPV event route has no proof.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EventProofError {
+  /// The source chain has no configured payload provider (404).
+  Disabled,
+  /// Block height, transaction index, or event index missing (404).
+  NotFound(String),
+  /// Event signature unsupported or event malformed (422).
+  Unprocessable(String),
+  /// Provider does not implement event proofs, or backend error (500).
+  Internal(Internal),
+}
+
+impl From<Internal> for EventProofError {
+  fn from(e: Internal) -> Self {
+    Self::Internal(e)
+  }
+}
+
 /// A Chainweb node as its service and P2P APIs see it: chains with their
 /// headers, each chain's Pact service and mempool.
 pub trait Backend: Send + Sync {
@@ -110,6 +129,62 @@ pub trait Backend: Send + Sync {
   fn minimal_payload(&self, chain: ChainId, hash: &PayloadHash) -> Result<Option<MinimalPayload>, Internal> {
     let _ = (chain, hash);
     Ok(None)
+  }
+
+  /// An EVM payload of `chain` at `height` under `hash`, encoded as RLP
+  /// (`binary = true`) or chainweb-node JSON (`binary = false`).
+  ///
+  /// # Errors
+  ///
+  /// The backend failing.
+  fn evm_payload(
+    &self,
+    chain: ChainId,
+    height: u64,
+    hash: &PayloadHash,
+    binary: bool,
+  ) -> Result<Option<Vec<u8>>, Internal> {
+    let _ = (chain, height, hash, binary);
+    Ok(None)
+  }
+
+  /// A batch of EVM payloads of `chain` for `wanted`, encoded as an RLP list
+  /// (`binary = true`) or JSON array (`binary = false`).
+  ///
+  /// # Errors
+  ///
+  /// The backend failing.
+  fn evm_payload_batch(
+    &self,
+    chain: ChainId,
+    wanted: &[(u64, PayloadHash)],
+    binary: bool,
+  ) -> Result<Vec<u8>, Internal> {
+    let _ = (chain, wanted);
+    Ok(if binary { vec![0xc0] } else { b"[]".to_vec() })
+  }
+
+  /// The Revolution SPV event proof JSON for an event on `source` proved for
+  /// `target`.
+  ///
+  /// # Errors
+  ///
+  /// Disabled provider, missing event, invalid event, or backend error.
+  fn event_proof(
+    &self,
+    target: ChainId,
+    source: ChainId,
+    height: u64,
+    transaction: u64,
+    event: u64,
+  ) -> Result<String, EventProofError> {
+    let _ = (target, height, transaction, event);
+    match self.provider(source) {
+      None => Err(EventProofError::Disabled),
+      Some(_) => Err(EventProofError::Internal(Internal(
+        "event proof not implemented".to_owned(),
+      ))),
+    }
   }
 
   /// The payload with outputs of a block of `chain` the backend has.

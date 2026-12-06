@@ -19,6 +19,7 @@ path = "src/main.rs"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 clap = { version = "4.6", features = ["derive"] }
 http-body = "1"
+kda-chainweb-evm = { workspace = true, features = ["engine-client"] }
 kda-chainweb-genesis.workspace = true
 kda-chainweb-header.workspace = true
 kda-chainweb-indexer.workspace = true

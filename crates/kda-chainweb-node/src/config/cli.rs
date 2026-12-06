@@ -2,12 +2,16 @@
 //! names.
 
 use std::path::PathBuf;
+use std::str::FromStr;
 use std::time::Duration;
 
 use clap::Args;
+use kda_chainweb_evm::{Address, JwtSecret, ValidationPolicy};
 use kda_chainweb_pact::Miner;
 use kda_chainweb_store::ForkPruning;
 use kda_chainweb_sync::PeerInfo;
+use kda_chainweb_version::ChainId;
+use kda_pact_crypto::decode_base64url;
 use kda_pact_num::Decimal;
 
 use super::log::{Color, Format, Handle, Level};
@@ -273,6 +277,25 @@ pub struct Overrides {
   )]
   pub disable_indexer_rest: Option<bool>,
 
+  /// Minimal payload provider default redeem chain.
+  #[arg(long)]
+  pub default_redeem_chain: Option<u32>,
+  /// Minimal payload provider default redeem account (base64url).
+  #[arg(long)]
+  pub default_redeem_account: Option<String>,
+  /// External EVM Engine API URI for a chain: `<chain>=<uri>` (repeatable).
+  #[arg(long = "evm-engine")]
+  pub evm_engines: Vec<String>,
+  /// EVM Engine API JWT secret: `<hex>` (all EVM chains) or `<chain>=<hex>` (repeatable).
+  #[arg(long = "evm-jwt-secret")]
+  pub evm_jwt_secrets: Vec<String>,
+  /// EVM miner address: `<0xaddr>` (all EVM chains) or `<chain>=<0xaddr>` (repeatable).
+  #[arg(long = "evm-miner-address")]
+  pub evm_miner_addresses: Vec<String>,
+  /// D4 validation policy for EVM chains: `strict` (default) or `compat`.
+  #[arg(long)]
+  pub evm_validation: Option<String>,
+
   /// quiet, error, warn, info or debug.
   #[arg(long)]
   pub log_level: Option<Level>,
@@ -465,6 +488,72 @@ impl Overrides {
     let mut rules = self.log_filter_rules.clone();
     rules.append(&mut log.rules);
     log.rules = rules;
+    self.apply_providers(config)
+  }
+
+  fn apply_providers(&self, config: &mut Config) -> Result<(), String> {
+    let pp = &mut config.payload_providers;
+    if let Some(c) = self.default_redeem_chain {
+      pp.minimal.redeem_chain = ChainId(c);
+    }
+    if let Some(a) = &self.default_redeem_account {
+      pp.minimal.redeem_account =
+        decode_base64url(a.as_bytes()).map_err(|e| format!("--default-redeem-account: {e}"))?;
+    }
+    for spec in &self.evm_engines {
+      let (cid, uri) = spec
+        .split_once('=')
+        .ok_or_else(|| format!("--evm-engine `{spec}`: expected <chain>=<uri>"))?;
+      let chain = ChainId(
+        cid
+          .parse::<u32>()
+          .map_err(|_| format!("--evm-engine `{spec}`: bad chain id"))?,
+      );
+      let entry = pp.evm.entry(chain).or_default();
+      entry.engine_uri = if uri.is_empty() { None } else { Some(uri.to_owned()) };
+    }
+    for spec in &self.evm_jwt_secrets {
+      if let Some((cid, hex)) = spec.split_once('=') {
+        let chain = ChainId(
+          cid
+            .parse::<u32>()
+            .map_err(|_| format!("--evm-jwt-secret `{spec}`: bad chain id"))?,
+        );
+        let secret = JwtSecret::parse(hex).map_err(|e| format!("--evm-jwt-secret `{spec}`: {e}"))?;
+        pp.evm.entry(chain).or_default().jwt_secret = secret;
+      } else {
+        let secret = JwtSecret::parse(spec).map_err(|e| format!("--evm-jwt-secret: {e}"))?;
+        for entry in pp.evm.values_mut() {
+          entry.jwt_secret = secret;
+        }
+      }
+    }
+    for spec in &self.evm_miner_addresses {
+      if let Some((cid, hex)) = spec.split_once('=') {
+        let chain = ChainId(
+          cid
+            .parse::<u32>()
+            .map_err(|_| format!("--evm-miner-address `{spec}`: bad chain id"))?,
+        );
+        let addr = Address::from_str(hex).map_err(|e| format!("--evm-miner-address `{spec}`: {e}"))?;
+        pp.evm.entry(chain).or_default().miner_address = Some(addr);
+      } else {
+        let addr = Address::from_str(spec).map_err(|e| format!("--evm-miner-address: {e}"))?;
+        for entry in pp.evm.values_mut() {
+          entry.miner_address = Some(addr);
+        }
+      }
+    }
+    if let Some(policy) = &self.evm_validation {
+      let parsed = match policy.as_str() {
+        "strict" => ValidationPolicy::Strict,
+        "compat" => ValidationPolicy::UpstreamCompat,
+        other => return Err(format!("--evm-validation `{other}`: expected `strict` or `compat`")),
+      };
+      for entry in pp.evm.values_mut() {
+        entry.validation = parsed;
+      }
+    }
     Ok(())
   }
 }

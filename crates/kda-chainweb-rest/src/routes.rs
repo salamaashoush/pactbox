@@ -125,8 +125,8 @@ enum Endpoint {
   /// A payload of a provider other than Pact, by height and hash.
   ProviderPayload(ChainId, u64, PayloadHash),
   ProviderBatch(ChainId),
-  /// The SPV event route, for an event on this chain.
-  SpvEvent(ChainId),
+  /// The SPV event route: target chain, source chain, height, tx index, event index.
+  SpvEvent(ChainId, ChainId, u64, u64, u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,8 +240,14 @@ fn revolution_endpoint(backend: &dyn Backend, cid: ChainId, rest: &[&str]) -> Op
       event,
     ] => {
       let source = source.parse::<u32>().ok().map(ChainId)?;
-      let numbers = [height, tx, event].iter().all(|n| n.parse::<u64>().is_ok());
-      (numbers && backend.version().graph.contains(source)).then_some(Endpoint::SpvEvent(source))
+      let height = height.parse::<u64>().ok()?;
+      let tx = tx.parse::<u64>().ok()?;
+      let event = event.parse::<u64>().ok()?;
+      backend
+        .version()
+        .graph
+        .contains(source)
+        .then_some(Endpoint::SpvEvent(cid, source, height, tx, event))
     },
     ["pact", "api", "v1", api] if pact => Some(Endpoint::Pact(
       cid,
@@ -369,7 +375,7 @@ async fn route(state: &RouterState, req: Request) -> Response {
     },
     Endpoint::ProviderPayload(cid, height, hash) if get => providers::payload(b, accept, cid, height, hash),
     Endpoint::ProviderBatch(cid) if method == Method::POST => providers::batch(b, req, accept, cid).await,
-    Endpoint::SpvEvent(source) if get => Ok(providers::event_proof(b, source)),
+    Endpoint::SpvEvent(trg, src, height, tx, ev) if get => Ok(providers::event_proof(b, trg, src, height, tx, ev)),
     Endpoint::Branch(cid) if method == Method::POST => {
       service_branch(b, req, accept, &q, cid, SERVICE_HEADERS, Items::Headers).await
     },

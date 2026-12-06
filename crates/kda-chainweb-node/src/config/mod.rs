@@ -20,6 +20,7 @@
 
 mod cli;
 mod log;
+mod providers;
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -35,6 +36,7 @@ use kda_pact_value::json::Json;
 
 pub use cli::Overrides;
 pub use log::{Color, Format, Handle, Level, Logging, Rule};
+pub use providers::PayloadProvidersConfig;
 
 const DEFAULTS: &str = include_str!("defaults.yaml");
 
@@ -86,6 +88,7 @@ pub const SUPPORTED: &[&str] = &[
   "chainweb.indexer.database",
   "chainweb.indexer.floor",
   "chainweb.indexer.rest",
+  "chainweb.payloadProviders",
   "databaseDirectory",
   "logging.backend.color",
   "logging.backend.format",
@@ -122,6 +125,7 @@ pub struct Config {
   pub service: Service,
   pub backup: Backup,
   pub indexer: Indexer,
+  pub payload_providers: PayloadProvidersConfig,
   pub logging: Logging,
 }
 
@@ -274,8 +278,11 @@ const INDEXER: [&str; 4] = [
 /// at two seconds.
 const LOCAL_TIMEOUT: &str = "chainweb.localTimeout";
 
+/// `chainweb.payloadProviders` (Chainweb Revolution branch).
+const PAYLOAD_PROVIDERS: &str = "chainweb.payloadProviders";
+
 /// The keys of this node's own: the in-node miner's schedule, the
-/// indexer and the local timeout.
+/// indexer, the local timeout, and the Revolution payload providers.
 pub const OWN: &[&str] = &[
   POLICY[0],
   POLICY[1],
@@ -287,6 +294,7 @@ pub const OWN: &[&str] = &[
   INDEXER[2],
   INDEXER[3],
   LOCAL_TIMEOUT,
+  PAYLOAD_PROVIDERS,
 ];
 
 /// The tree the node starts from: chainweb-node's, with the node's own
@@ -301,6 +309,7 @@ fn defaults() -> Json {
   set(&mut tree, floor, Json::Null);
   set(&mut tree, rest, Json::Bool(false));
   set(&mut tree, LOCAL_TIMEOUT, number(&2_000_000));
+  set(&mut tree, PAYLOAD_PROVIDERS, Json::Object(BTreeMap::new()));
   tree
 }
 
@@ -357,6 +366,9 @@ fn merge(into: &mut Json, from: &Json, defaults: &Json, path: &mut Vec<String>, 
       (None, _) | (_, None) => unknown.push(join(path)),
       (Some(d @ Json::Object(o)), Some(slot)) if !o.is_empty() && matches!(value, Json::Object(_)) => {
         merge(slot, value, d, path, unknown);
+      },
+      (Some(_), Some(slot)) if join(path) == PAYLOAD_PROVIDERS && matches!(value, Json::Object(_)) => {
+        PayloadProvidersConfig::merge_json(slot, value);
       },
       (Some(_), Some(slot)) => match (ACCUMULATED.contains(&join(path).as_str()), slot, value) {
         (true, Json::Array(old), Json::Array(new)) => {
@@ -760,6 +772,7 @@ impl Config {
         },
         rest: at.bool("chainweb.indexer.rest")?,
       },
+      payload_providers: PayloadProvidersConfig::parse(at.json(PAYLOAD_PROVIDERS)?)?,
       logging: Logging::of(tree)?,
     })
   }
@@ -856,6 +869,11 @@ impl Config {
     );
     put("chainweb.indexer.rest", Json::Bool(self.indexer.rest));
     self.logging.write(&mut put);
+    if self.payload_providers.is_default() {
+      remove(tree, PAYLOAD_PROVIDERS);
+    } else {
+      set(tree, PAYLOAD_PROVIDERS, self.payload_providers.to_json());
+    }
     write_policy(tree, &self.mining.node.policy);
   }
 }

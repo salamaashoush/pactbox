@@ -348,4 +348,94 @@ logging:
     let refused = read(&["chainweb:\n  serviceApi:\n    port: many\n"]).expect_err("refused");
     assert!(refused.contains("chainweb.serviceApi.port"), "{refused}");
   }
+
+  #[test]
+  fn revolution_payload_providers_parse_layer_validate_and_mask() {
+    use kda_chainweb_evm::{JwtSecret, ValidationPolicy};
+    use kda_chainweb_node::config::PayloadProvidersConfig;
+    use kda_chainweb_version::{ChainId, ChainwebVersion};
+    use kda_pact_value::json::Json;
+
+    let yaml = include_str!("../../kda-chainweb-fixtures/revolution/config/payload-providers.yaml");
+    let loaded = read(&[yaml]).expect("sandbox payload-providers.yaml parses");
+    assert!(loaded.unknown.is_empty(), "{:?}", loaded.unknown);
+    let pp = &loaded.config.payload_providers;
+    assert_eq!(pp.minimal.redeem_chain, ChainId(0));
+    assert_eq!(pp.minimal.redeem_account, b"0xd42d71cdc2A0a78fE7fBE7236c19925f62C442bA");
+    assert_eq!(pp.evm.len(), 5);
+    let c20 = &pp.evm[&ChainId(20)];
+    assert_eq!(c20.engine_uri.as_deref(), Some("http://rev-evm-20:8551/"));
+    assert_eq!(
+      c20.jwt_secret.to_hex(),
+      "10b45e8907ab12dd750f688733e73cf433afadfd2f270e5b75a6b8fff22dd352"
+    );
+    assert!(c20.miner_address.is_some());
+    assert_eq!(c20.validation, ValidationPolicy::Strict);
+
+    // Validates on evm-development, refuses on mainnet01.
+    pp.validate(&ChainwebVersion::evm_development()).expect("valid");
+    let wrong = pp
+      .validate(&ChainwebVersion::mainnet01())
+      .expect_err("refused on mainnet");
+    assert!(wrong.contains("Wrong payload provider type configuration"), "{wrong}");
+
+    // Layering `chain-21: null` disables chain 21 (fixing upstream's bug).
+    let layered = read(&[yaml, "chainweb:\n  payloadProviders:\n    chain-21: null\n"]).expect("layered");
+    assert_eq!(layered.config.payload_providers.evm.len(), 4);
+    assert!(!layered.config.payload_providers.evm.contains_key(&ChainId(21)));
+
+    // Print round-trips cleanly; 3.2.1 `published()` omits payloadProviders.
+    let again = read(&[&loaded.print()]).expect("printed config reads back");
+    assert_eq!(again.config.payload_providers, loaded.config.payload_providers);
+    assert!(!loaded.published().contains("payloadProviders"));
+
+    // Masking hides secrets and miner addresses.
+    let mut tree = Json::parse(&format!(
+      "{{\"default\":{{\"redeemAccount\":\"abc\",\"redeemChain\":0}},\"chain-20\":{{\"type\":\"evm\",\"engineJwtSecret\":\"{}\",\"minerAddress\":\"0x0000000000000000000000000000000000000001\"}}}}",
+      c20.jwt_secret.to_hex()
+    ))
+    .expect("json");
+    PayloadProvidersConfig::mask_json(&mut tree);
+    assert_eq!(
+      tree
+        .get("default")
+        .and_then(|d| d.get("redeemAccount"))
+        .and_then(Json::as_str),
+      Some("")
+    );
+    assert_eq!(
+      tree
+        .get("chain-20")
+        .and_then(|c| c.get("engineJwtSecret"))
+        .and_then(Json::as_str),
+      Some(JwtSecret::ZERO.to_hex().as_str())
+    );
+    assert_eq!(
+      tree.get("chain-20").and_then(|c| c.get("minerAddress")),
+      Some(&Json::Null)
+    );
+
+    // CLI overrides apply cleanly.
+    let mut cfg = Config::chainweb();
+    let cli = Cli::parse_from([
+      "node",
+      "--evm-engine",
+      "20=http://127.0.0.1:18720",
+      "--evm-jwt-secret",
+      "10b45e8907ab12dd750f688733e73cf433afadfd2f270e5b75a6b8fff22dd352",
+      "--evm-miner-address",
+      "0xd42d71cdc2A0a78fE7fBE7236c19925f62C442bA",
+      "--evm-validation",
+      "compat",
+    ]);
+    cli.overrides.apply(&mut cfg).expect("cli applies");
+    assert_eq!(
+      cfg.payload_providers.evm[&ChainId(20)].engine_uri.as_deref(),
+      Some("http://127.0.0.1:18720")
+    );
+    assert_eq!(
+      cfg.payload_providers.evm[&ChainId(20)].validation,
+      ValidationPolicy::UpstreamCompat
+    );
+  }
 }

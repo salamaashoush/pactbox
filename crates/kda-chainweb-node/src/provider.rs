@@ -1,15 +1,18 @@
 //! What runs each chain's blocks on this node. On a 3.2.1 network every
 //! chain is Pact's. On a network only the Chainweb Revolution branch
-//! defines, a node runs what chainweb-node runs without a
-//! `payloadProviders` configuration: the Minimal provider on the version's
-//! Minimal chains, and no provider elsewhere, so those chains' headers are
-//! followed without their payloads. EVM chains wait for an EVM provider,
-//! and the Pact chains of these networks cannot start on the branch.
+//! defines, a node runs the Minimal provider on Minimal chains, an EVM
+//! provider on each EVM chain configured in `payloadProviders` (external
+//! Engine API or embedded reth), and no provider elsewhere, whose headers
+//! are followed without payloads.
 
-use std::sync::Mutex;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
+use kda_chainweb_evm::{
+  Address, EvmPayload, EvmProvider, EvmStore, ExecutionEngine, HttpEngineClient, JwtSecret, ValidationPolicy,
+};
 use kda_chainweb_payload::{MinimalPayload, PayloadHash};
-use kda_chainweb_provider::{MinimalProvider, MinimalStore};
+use kda_chainweb_provider::{MinimalConfig, MinimalProvider, MinimalStore};
 use kda_chainweb_store::{Store, StoreError};
 use kda_chainweb_version::{ChainId, ChainwebVersion, ProviderKind};
 
@@ -18,19 +21,29 @@ use kda_chainweb_version::{ChainId, ChainwebVersion, ProviderKind};
 pub enum ChainProvider {
   Pact,
   Minimal,
+  Evm,
   /// No provider: the chain's headers are followed, its payloads not.
   Disabled,
 }
 
 impl ChainProvider {
-  /// The provider `chain` runs on `version`.
+  /// The provider `chain` runs on `version` with no explicit
+  /// `payloadProviders` configuration (Pact on 3.2.1 networks; Minimal on
+  /// Revolution Minimal chains; Disabled elsewhere).
   #[must_use]
   pub fn of(version: &ChainwebVersion, chain: ChainId) -> Self {
+    Self::of_with(version, chain, &PayloadProviders::default())
+  }
+
+  /// The provider `chain` runs on `version` given `providers`.
+  #[must_use]
+  pub fn of_with(version: &ChainwebVersion, chain: ChainId, providers: &PayloadProviders) -> Self {
     if !version.is_revolution() {
       return Self::Pact;
     }
     match version.provider(chain) {
       Some(ProviderKind::Minimal) => Self::Minimal,
+      Some(ProviderKind::Evm { .. }) if providers.has_evm(chain) => Self::Evm,
       _ => Self::Disabled,
     }
   }
@@ -41,9 +54,77 @@ impl ChainProvider {
   pub fn kind(self, version: &ChainwebVersion, chain: ChainId) -> Option<ProviderKind> {
     match self {
       Self::Pact => Some(ProviderKind::Pact),
-      Self::Minimal => version.provider(chain),
+      Self::Minimal | Self::Evm => version.provider(chain),
       Self::Disabled => None,
     }
+  }
+}
+
+/// Configuration for one EVM chain's payload provider (`chainweb.payloadProviders.chain-<c>`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvmChainConfig {
+  /// External Engine API URI (e.g. `http://localhost:8551`).
+  /// `None` selects embedded reth when compiled with the `evm` feature.
+  pub engine_uri: Option<String>,
+  /// 32-byte HS256 JWT secret for an external Engine API endpoint.
+  pub jwt_secret: JwtSecret,
+  /// Optional miner address (`suggestedFeeRecipient` and reward withdrawal).
+  pub miner_address: Option<Address>,
+  /// Decision D4 validation policy for received EVM blocks.
+  pub validation: ValidationPolicy,
+}
+
+impl Default for EvmChainConfig {
+  fn default() -> Self {
+    Self {
+      engine_uri: Some("http://localhost:8551".to_owned()),
+      jwt_secret: JwtSecret::ZERO,
+      miner_address: None,
+      validation: ValidationPolicy::Strict,
+    }
+  }
+}
+
+/// Per-chain payload provider configuration for Revolution networks.
+#[derive(Clone, Default)]
+pub struct PayloadProviders {
+  pub minimal: MinimalConfig,
+  pub evm: BTreeMap<ChainId, EvmChainConfig>,
+  /// Pre-constructed engines (for embedded reth or in-process tests), taking
+  /// precedence over [`EvmChainConfig::engine_uri`].
+  pub engines: BTreeMap<ChainId, Arc<dyn ExecutionEngine>>,
+}
+
+impl std::fmt::Debug for PayloadProviders {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("PayloadProviders")
+      .field("minimal", &self.minimal)
+      .field("evm", &self.evm)
+      .field("engines", &self.engines.keys().collect::<Vec<_>>())
+      .finish()
+  }
+}
+
+impl PayloadProviders {
+  #[must_use]
+  pub fn has_evm(&self, chain: ChainId) -> bool {
+    self.evm.contains_key(&chain) || self.engines.contains_key(&chain)
+  }
+
+  /// Resolves the [`ExecutionEngine`] for `chain`.
+  pub(crate) fn engine_for(&self, chain: ChainId) -> Result<Arc<dyn ExecutionEngine>, String> {
+    if let Some(engine) = self.engines.get(&chain) {
+      return Ok(Arc::clone(engine));
+    }
+    let cfg = self
+      .evm
+      .get(&chain)
+      .ok_or_else(|| format!("chain {chain} has no EVM provider configured"))?;
+    let uri = cfg
+      .engine_uri
+      .as_deref()
+      .ok_or_else(|| format!("chain {chain} has no engineUri and no embedded engine"))?;
+    Ok(Arc::new(HttpEngineClient::new(uri, cfg.jwt_secret)))
   }
 }
 
@@ -62,8 +143,31 @@ impl MinimalStore for MinimalPayloads {
   }
 }
 
+/// The store's validated EVM payloads, as the EVM provider keeps them.
+pub(crate) struct EvmPayloads(pub Store);
+
+impl EvmStore for EvmPayloads {
+  type Error = StoreError;
+
+  fn payload(&self, hash: &PayloadHash) -> Result<Option<EvmPayload>, StoreError> {
+    let Some(bytes) = self.0.evm_payload(hash)? else {
+      return Ok(None);
+    };
+    EvmPayload::decode_rlp(&bytes)
+      .map(Some)
+      .map_err(|e| StoreError::Corrupt(format!("EVM payload {hash}: {e}")))
+  }
+
+  fn insert(&mut self, payload: &EvmPayload) -> Result<(), StoreError> {
+    self
+      .0
+      .insert_evm_payload(&payload.payload_hash(), &payload.encode_rlp())
+  }
+}
+
 /// A chain Pact does not run.
 pub(crate) enum Other {
   Minimal(Box<Mutex<MinimalProvider<MinimalPayloads>>>),
+  Evm(Box<Mutex<EvmProvider<Arc<dyn ExecutionEngine>, EvmPayloads>>>),
   Disabled,
 }

@@ -19,8 +19,13 @@ mod tests {
   use std::net::{SocketAddr, TcpStream};
   use std::sync::{Arc, Mutex, mpsc};
 
+  use kda_chainweb_evm::{
+    B256, BlockNumberOrTag, Bytes, EngineError, EvmHeader, ExecutionEngine, ExecutionPayloadEnvelopeV4,
+    ExecutionPayloadV3, ForkchoiceState, ForkchoiceUpdated, PayloadAttributes, PayloadId, PayloadStatus,
+    PayloadStatusEnum, RpcLog,
+  };
   use kda_chainweb_header::{BlockHash, BlockHeader, Cut, HeaderFields, Versions};
-  use kda_chainweb_node::{ChainProvider, Follower, Node, NodeError, Served, Start};
+  use kda_chainweb_node::{ChainProvider, Follower, Node, NodeConfig, NodeError, PayloadProviders, Served, Start};
   use kda_chainweb_payload::{MinimalPayload, PayloadHash};
   use kda_chainweb_rest::p2p::{P2p, p2p_router};
   use kda_chainweb_rest::{AccessLog, Service, Throttles};
@@ -185,17 +190,88 @@ mod tests {
     }
   }
 
-  /// Answers that come from the reference's EVM provider, which this node
-  /// does not run yet: the EVM chains' payload and peer routes, and the
-  /// SPV event route for an event on one.
-  fn from_the_evm_provider(e: &Json) -> bool {
-    let path = e.get("path").and_then(Json::as_str).expect("a path");
-    (20..25).any(|c| {
-      path.contains(&format!("/spv/chain/{c}/"))
-        || path.contains(&format!("/chain/{c}/peer"))
-        || path.contains(&format!("/chain/{c}/height/"))
-        || path.contains(&format!("/chain/{c}/payload/batch"))
-    })
+  /// Read-only in-process execution engine seeded with the recorded genesis
+  /// block from `evm-development/eth.json`, used to verify all 32 EVM REST
+  /// answers recorded from the reference node.
+  struct GenesisEngine {
+    chain_id: u64,
+    genesis: EvmHeader,
+  }
+
+  impl ExecutionEngine for GenesisEngine {
+    fn chain_id(&self) -> Result<u64, EngineError> {
+      Ok(self.chain_id)
+    }
+
+    fn block_by_number(&self, block: BlockNumberOrTag) -> Result<Option<EvmHeader>, EngineError> {
+      Ok(match block {
+        BlockNumberOrTag::Number(0)
+        | BlockNumberOrTag::Latest
+        | BlockNumberOrTag::Safe
+        | BlockNumberOrTag::Finalized => Some(self.genesis.clone()),
+        BlockNumberOrTag::Number(_) => None,
+      })
+    }
+
+    fn syncing(&self) -> Result<bool, EngineError> {
+      Ok(false)
+    }
+
+    fn logs(&self, _block_number: u64) -> Result<Vec<RpcLog>, EngineError> {
+      Ok(Vec::new())
+    }
+
+    fn forkchoice_updated_v3(
+      &self,
+      _state: ForkchoiceState,
+      _attributes: Option<PayloadAttributes>,
+    ) -> Result<ForkchoiceUpdated, EngineError> {
+      Ok(ForkchoiceUpdated {
+        payload_status: PayloadStatus::new(PayloadStatusEnum::Valid, Some(self.genesis.block_hash())),
+        payload_id: None,
+      })
+    }
+
+    fn new_payload_v4(
+      &self,
+      _payload: ExecutionPayloadV3,
+      _versioned_hashes: Vec<B256>,
+      _parent_beacon_block_root: B256,
+      _execution_requests: Vec<Bytes>,
+    ) -> Result<PayloadStatus, EngineError> {
+      Ok(PayloadStatus::new(
+        PayloadStatusEnum::Valid,
+        Some(self.genesis.block_hash()),
+      ))
+    }
+
+    fn get_payload_v4(&self, _id: PayloadId) -> Result<ExecutionPayloadEnvelopeV4, EngineError> {
+      Err(EngineError::Rpc {
+        code: EngineError::UNKNOWN_PAYLOAD,
+        message: "unknown payload".to_owned(),
+      })
+    }
+  }
+
+  /// Engines for chains 20..=24 seeded from `evm-development/eth.json`.
+  fn recorded_evm_providers() -> PayloadProviders {
+    let eth = fixture("eth.json");
+    let chains = eth.get("chains").expect("chains");
+    let mut providers = PayloadProviders::default();
+    for cid in 20u32..=24 {
+      let entry = chains.get(&cid.to_string()).expect("chain entry");
+      let block0 = entry
+        .get("blocks")
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .expect("block 0");
+      let chain_id = u64::from(1789 + cid - 20);
+      let genesis = EvmHeader::from_json(&block0.to_text()).expect("genesis");
+      providers
+        .engines
+        .insert(ChainId(cid), Arc::new(GenesisEngine { chain_id, genesis }));
+    }
+    providers
   }
 
   /// Every recorded answer of `list` this node gives byte for byte; how
@@ -203,9 +279,6 @@ mod tests {
   fn replay(service: SocketAddr, p2p: SocketAddr, list: &[Json], api: Option<&str>) -> usize {
     let mut compared = 0;
     for e in list {
-      if from_the_evm_provider(e) {
-        continue;
-      }
       let name = e.get("name").and_then(Json::as_str).expect("a name");
       let on_p2p = match api {
         Some(api) => api == "p2p",
@@ -304,7 +377,11 @@ mod tests {
     let (peer, _, _) = net.add("reference.example.com", web);
 
     let store = Store::in_memory(version.clone()).expect("a store");
-    let node = Arc::new(Node::open(store.clone(), Box::new(|| CLOCK)).expect("the node"));
+    let config = NodeConfig {
+      payload_providers: recorded_evm_providers(),
+      ..NodeConfig::default()
+    };
+    let node = Arc::new(Node::open_with(store.clone(), Box::new(|| CLOCK), config).expect("the node"));
     assert_eq!(node.start_from_genesis().expect("genesis").len(), 98);
     for h in headers.iter().filter(|h| h.height() == 0) {
       assert_eq!(
@@ -315,8 +392,9 @@ mod tests {
       );
     }
 
-    let mut follower =
-      Follower::start(&store, net, PeerDb::of(&version, [peer]), Start::At(0)).expect("the genesis cut");
+    let mut follower = Follower::start(&store, net, PeerDb::of(&version, [peer]), Start::At(0))
+      .expect("the genesis cut")
+      .with_evm_chains(node.evm_chains());
     let mut executed: BTreeMap<ChainId, u64> = BTreeMap::new();
     while follower.round(None).expect("the peer answers").from.is_some() {
       for (chain, r) in node.advance(follower.cut()) {
@@ -343,6 +421,6 @@ mod tests {
     compared += replay(service, p2p, entries(&fixture("payloads.json"), "payloads"), None);
     compared += replay(service, p2p, entries(&fixture("batches.json"), "batches"), None);
     compared += replay(service, p2p, entries(&fixture("minimal-genesis.json"), "genesis"), None);
-    assert!(compared > 600, "{compared} answers compared");
+    assert_eq!(compared, 758, "{compared} answers compared (all Minimal + EVM answers)");
   }
 }

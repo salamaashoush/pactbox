@@ -370,6 +370,51 @@ impl NodeApi {
     found.retain(|hash, _| wanted.iter().any(|(_, w)| w == hash));
     Ok(found)
   }
+
+  /// Raw JSON representations of EVM payloads the node has of `wanted`,
+  /// fetched via `POST chain/<c>/payload/batch` (up to 20 per page) and
+  /// falling back to `GET chain/<c>/height/<h>/payload/<hash>` when a page
+  /// returns 404 or fewer items than requested.
+  ///
+  /// # Errors
+  ///
+  /// A request failing other than 404, or a malformed JSON batch response.
+  pub fn evm_payloads(&mut self, chain: ChainId, wanted: &[(u64, PayloadHash)]) -> Result<Vec<String>, RestError> {
+    let mut found = Vec::new();
+    let path = format!("chain/{chain}/payload/batch");
+    let mut fallback = Vec::new();
+    for page in wanted.chunks(MINIMAL_BATCH) {
+      match self.request(&path, Some(&ranked_body(page))) {
+        Ok(text) => {
+          let malformed = |what: &str| RestError::Malformed {
+            url: path.clone(),
+            what: what.to_owned(),
+          };
+          let json = Json::parse(&text).ok_or_else(|| malformed("not JSON"))?;
+          let items = json.as_array().ok_or_else(|| malformed("not a list of payloads"))?;
+          for item in items {
+            found.push(item.to_text());
+          }
+          if items.len() < page.len() {
+            fallback.extend_from_slice(page);
+          }
+        },
+        Err(RestError::Status { status: 404, .. }) => {
+          fallback.extend_from_slice(page);
+        },
+        Err(e) => return Err(e),
+      }
+    }
+    for (height, hash) in fallback {
+      let path = format!("chain/{chain}/height/{height}/payload/{hash}");
+      match self.request(&path, None) {
+        Ok(text) => found.push(text),
+        Err(RestError::Status { status: 404, .. }) => {},
+        Err(e) => return Err(e),
+      }
+    }
+    Ok(found)
+  }
 }
 
 /// The most payloads a Chainweb Revolution node answers a batch with.

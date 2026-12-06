@@ -359,6 +359,7 @@ fn node_config(config: &Config, metrics: &Arc<Metrics>) -> NodeConfig {
     reorg_limit: config.reorg_limit,
     tx_time_limit: None,
     local_timeout: config.local_timeout.limit(),
+    payload_providers: config.payload_providers.to_runtime(),
     metrics: Arc::clone(metrics),
   }
 }
@@ -418,9 +419,36 @@ fn indexer_of(config: &Config, data: &Path) -> Result<Option<IndexerService>, St
   }))
 }
 
+fn start_point(
+  store: &Store,
+  version: &ChainwebVersion,
+  start: &Launch,
+) -> Result<(Start, bool), Box<dyn std::error::Error>> {
+  let resumed = store.stored_cut()?.is_some() || !store.cut()?.is_empty();
+  let at = match (start.at, &start.snapshot) {
+    (None, Some(dir)) if !resumed => Some(lowest_final(dir, version)?),
+    (at, _) => at,
+  };
+  let from = match at {
+    _ if resumed => Start::Stored,
+    Some(h) => Start::At(h),
+    None
+      if version
+        .graph
+        .chains()
+        .all(|c| ChainProvider::of(version, c) != ChainProvider::Pact || executes(version, c, 0)) =>
+    {
+      Start::At(0)
+    },
+    None => return Err("no Pact state to start from: give --snapshot and --at".into()),
+  };
+  Ok((from, resumed))
+}
+
 fn run(loaded: &Loaded, start: &Launch, shadow: Option<&ShadowArgs>) -> Outcome {
   let config = &loaded.config;
   let version = version_of(config)?;
+  config.payload_providers.validate(&version)?;
   let data = data_of(config)?;
   prune_at_start(&data, &version, config.prune)?;
   let peers = peers_of(config, &version);
@@ -435,25 +463,10 @@ fn run(loaded: &Loaded, start: &Launch, shadow: Option<&ShadowArgs>) -> Outcome 
   let offered = p2p.offered();
   let version_name = version.name.clone();
   let store = Store::open(&data, version.clone())?;
-  let resumed = store.stored_cut()?.is_some() || !store.cut()?.is_empty();
-  let at = match (start.at, &start.snapshot) {
-    (None, Some(dir)) if !resumed => Some(lowest_final(dir, &version)?),
-    (at, _) => at,
-  };
-  let from = match at {
-    _ if resumed => Start::Stored,
-    Some(h) => Start::At(h),
-    None
-      if version
-        .graph
-        .chains()
-        .all(|c| ChainProvider::of(&version, c) != ChainProvider::Pact || executes(&version, c, 0)) =>
-    {
-      Start::At(0)
-    },
-    None => return Err("no Pact state to start from: give --snapshot and --at".into()),
-  };
-  let mut follower = Follower::start(&store, Dialler::new(&version, start.http_peers), p2p.peers(), from)?;
+  let (from, resumed) = start_point(&store, &version, start)?;
+  let evm_chains = config.payload_providers.evm.keys().copied().collect();
+  let mut follower =
+    Follower::start(&store, Dialler::new(&version, start.http_peers), p2p.peers(), from)?.with_evm_chains(evm_chains);
   tracing::info!(target: "cut", "following from {} ({from:?})", describe(follower.cut()));
   let source = match (&start.snapshot, resumed) {
     (Some(_), false) => Some(

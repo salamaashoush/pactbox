@@ -82,6 +82,16 @@ pub trait Peer {
     wanted: &[(u64, PayloadHash)],
   ) -> Result<BTreeMap<PayloadHash, MinimalPayload>, RestError>;
 
+  /// Raw JSON representations of EVM payloads it has of `wanted`.
+  ///
+  /// # Errors
+  ///
+  /// The peer failing.
+  fn evm_payloads(&mut self, chain: ChainId, wanted: &[(u64, PayloadHash)]) -> Result<Vec<String>, RestError> {
+    let _ = (chain, wanted);
+    Ok(Vec::new())
+  }
+
   /// The peers it knows on a P2P network.
   ///
   /// # Errors
@@ -364,6 +374,10 @@ impl Peer for NodeApi {
     wanted: &[(u64, PayloadHash)],
   ) -> Result<BTreeMap<PayloadHash, MinimalPayload>, RestError> {
     NodeApi::minimal_payloads(self, chain, wanted)
+  }
+
+  fn evm_payloads(&mut self, chain: ChainId, wanted: &[(u64, PayloadHash)]) -> Result<Vec<String>, RestError> {
+    NodeApi::evm_payloads(self, chain, wanted)
   }
 
   fn peers(&mut self, network: NetworkId) -> Result<Vec<PeerInfo>, RestError> {

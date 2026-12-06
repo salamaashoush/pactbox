@@ -21,6 +21,11 @@ pub mod payload;
 pub mod provider;
 pub mod spv;
 
+pub use alloy_primitives::{Address, B256, Bytes};
+pub use alloy_rpc_types_engine::{
+  ExecutionPayloadEnvelopeV4, ExecutionPayloadV3, ForkchoiceState, ForkchoiceUpdated, PayloadAttributes, PayloadId,
+  PayloadStatus, PayloadStatusEnum,
+};
 pub use attributes::{beacon_block_root, evm_timestamp, payload_attributes, reward_withdrawal};
 #[cfg(feature = "engine-client")]
 pub use engine::HttpEngineClient;

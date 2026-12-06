@@ -9,7 +9,7 @@ use kda_chainweb_header::{BlockHash, BlockHeader};
 use kda_chainweb_mempool::{HighwaterMark, LookupResult, PendingTransactions, Transaction};
 use kda_chainweb_pact::LocalResult;
 use kda_chainweb_payload::{MinimalPayload, PayloadHash, PayloadWithOutputs};
-use kda_chainweb_rest::{Backend, Internal, Refused, SpvFailure};
+use kda_chainweb_rest::{Backend, EventProofError, Internal, Refused, SpvFailure};
 use kda_chainweb_spv::OutputProof;
 use kda_chainweb_version::{ChainId, ChainwebVersion, ProviderKind};
 use kda_pact_api::{Command, CommandResult, LocalOptions};
@@ -120,6 +120,36 @@ impl Backend for Served {
         .map_err(internal)?
         .filter(|p| p.chain == chain),
     )
+  }
+
+  fn evm_payload(
+    &self,
+    chain: ChainId,
+    height: u64,
+    hash: &PayloadHash,
+    binary: bool,
+  ) -> Result<Option<Vec<u8>>, Internal> {
+    self.node.evm_payload(chain, height, hash, binary).map_err(internal)
+  }
+
+  fn evm_payload_batch(
+    &self,
+    chain: ChainId,
+    wanted: &[(u64, PayloadHash)],
+    binary: bool,
+  ) -> Result<Vec<u8>, Internal> {
+    self.node.evm_payload_batch(chain, wanted, binary).map_err(internal)
+  }
+
+  fn event_proof(
+    &self,
+    target: ChainId,
+    source: ChainId,
+    height: u64,
+    transaction: u64,
+    event: u64,
+  ) -> Result<String, EventProofError> {
+    self.node.event_proof(target, source, height, transaction, event)
   }
 
   fn payload(&self, _chain: ChainId, hash: &PayloadHash) -> Result<Option<PayloadWithOutputs>, Internal> {

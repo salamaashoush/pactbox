@@ -16,6 +16,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Instant;
 
+use kda_chainweb_evm::{EvmPayload, EvmProvider, EvmProviderConfig, XEventId};
 use kda_chainweb_genesis::{genesis_payload, genesis_payload_hash};
 use kda_chainweb_header::{BlockHash, BlockHeader, Cut, genesis_header};
 use kda_chainweb_mempool::{
@@ -25,18 +26,19 @@ use kda_chainweb_pact::{
   BlockEnv, BlockError, ExecSettings, Invalid, LocalCommand, LocalRefusal, LocalResult, Miner, NewBlock, PactState,
   executes, set_legacy_natives, with_block_metadata, within,
 };
-use kda_chainweb_payload::{BlockOutputs, BlockPayload, MinimalPayload};
-use kda_chainweb_provider::{ForkInfo, MinimalConfig, MinimalProvider};
+use kda_chainweb_payload::{BlockOutputs, BlockPayload, MinimalPayload, PayloadHash};
+use kda_chainweb_provider::{ForkInfo, MinimalProvider, PayloadProvider};
+use kda_chainweb_rest::{EventProofError, Internal};
 use kda_chainweb_spv::{OutputProof, ProofError, ProofSource, output_proof};
 use kda_chainweb_store::{Compacted, ImportError, Imported, Retention, Snapshot, Store, StoreError};
 use kda_chainweb_sync::BlockSource;
-use kda_chainweb_version::{ChainId, ChainwebVersion, Fork};
+use kda_chainweb_version::{ChainId, ChainwebVersion, Fork, ProviderKind};
 use kda_pact_api::{Command, CommandResult, LocalOptions};
 use kda_pact_crypto::PactHash;
 
 use crate::fork::fork_info;
 use crate::metrics::{Metrics, Scrape};
-use crate::provider::{ChainProvider, MinimalPayloads, Other};
+use crate::provider::{ChainProvider, EvmPayloads, MinimalPayloads, Other, PayloadProviders};
 use crate::worker::{ChainWorker, WorkerConfig};
 
 /// The node's clock, in microseconds since the POSIX epoch.
@@ -154,6 +156,8 @@ pub struct NodeConfig {
   /// How long a `/local` call may run (`enableLocalTimeout` and
   /// `localTimeout`); none by default.
   pub local_timeout: Option<std::time::Duration>,
+  /// Per-chain payload provider configuration for Revolution networks.
+  pub payload_providers: PayloadProviders,
   pub metrics: Arc<Metrics>,
 }
 
@@ -165,6 +169,7 @@ impl Default for NodeConfig {
       reorg_limit: 480,
       tx_time_limit: None,
       local_timeout: None,
+      payload_providers: PayloadProviders::default(),
       metrics: Metrics::new(),
     }
   }
@@ -177,6 +182,7 @@ pub struct Node {
   version: ChainwebVersion,
   chains: RwLock<BTreeMap<ChainId, ChainWorker>>,
   worker_config: WorkerConfig,
+  payload_providers: PayloadProviders,
   /// Blocks the Pact service refused, persisted in the store.
   refused: Mutex<BTreeSet<BlockHash>>,
   /// The cut the node serves and mines on ([`Node::cut`]).
@@ -222,17 +228,18 @@ impl Node {
       version,
       chains: RwLock::new(BTreeMap::new()),
       worker_config,
+      payload_providers: config.payload_providers,
       refused: Mutex::new(refused),
       current,
       others: RwLock::new(BTreeMap::new()),
     };
     for chain in node.version.graph.chains() {
-      match ChainProvider::of(&node.version, chain) {
+      match ChainProvider::of_with(&node.version, chain, &node.payload_providers) {
         ChainProvider::Pact if node.store.head(chain)?.is_some() => node.run(chain)?,
         ChainProvider::Pact => {},
         other => {
           if node.store.tip(chain)?.is_some() {
-            node.run_other(chain, other);
+            node.run_other(chain, other)?;
           }
         },
       }
@@ -241,14 +248,49 @@ impl Node {
   }
 
   /// Starts `chain`, which Pact does not run, on its branch.
-  fn run_other(&self, chain: ChainId, provider: ChainProvider) {
+  fn run_other(&self, chain: ChainId, provider: ChainProvider) -> Result<(), NodeError> {
     let other = match provider {
       ChainProvider::Minimal => Other::Minimal(Box::new(Mutex::new(MinimalProvider::new(
         self.version.code,
         chain,
-        MinimalConfig::default(),
+        self.payload_providers.minimal.clone(),
         MinimalPayloads(self.store.clone()),
       )))),
+      ChainProvider::Evm => {
+        let Some(ProviderKind::Evm { chain_id: eth_chain_id }) = self.version.provider(chain) else {
+          return Err(NodeError::Genesis(chain, "not an EVM chain".to_owned()));
+        };
+        let genesis = genesis_payload_hash(&self.version, chain)
+          .and_then(|pin| genesis_header(&self.version, chain, pin))
+          .ok_or_else(|| NodeError::Missing(format!("chain {chain}'s genesis header")))?;
+        let engine = self
+          .payload_providers
+          .engine_for(chain)
+          .map_err(|e| NodeError::Genesis(chain, e))?;
+        let evm_cfg = self.payload_providers.evm.get(&chain);
+        let provider_cfg = EvmProviderConfig {
+          miner_address: evm_cfg.and_then(|c| c.miner_address),
+          validation: evm_cfg.map_or(kda_chainweb_evm::ValidationPolicy::Strict, |c| c.validation),
+          ..EvmProviderConfig::default()
+        };
+        let mut evm = EvmProvider::new(
+          self.version.clone(),
+          chain,
+          eth_chain_id,
+          &genesis,
+          provider_cfg,
+          engine,
+          EvmPayloads(self.store.clone()),
+        )
+        .map_err(|e| NodeError::Genesis(chain, e.to_string()))?;
+        if let Some(tip) = self.store.tip(chain)?
+          && tip.height() > genesis.height()
+          && let Ok(fork) = fork_info(&self.store, &self.version, &tip, false)
+        {
+          evm.restore_state(fork.target);
+        }
+        Other::Evm(Box::new(Mutex::new(evm)))
+      },
       ChainProvider::Pact | ChainProvider::Disabled => Other::Disabled,
     };
     self
@@ -256,6 +298,7 @@ impl Node {
       .write()
       .unwrap_or_else(PoisonError::into_inner)
       .insert(chain, other);
+    Ok(())
   }
 
   fn run(&self, chain: ChainId) -> Result<(), NodeError> {
@@ -360,7 +403,18 @@ impl Node {
   /// What runs `chain`'s blocks on this node.
   #[must_use]
   pub fn provider(&self, chain: ChainId) -> ChainProvider {
-    ChainProvider::of(&self.version, chain)
+    ChainProvider::of_with(&self.version, chain, &self.payload_providers)
+  }
+
+  /// Chains with an active EVM provider configured on this node.
+  #[must_use]
+  pub fn evm_chains(&self) -> BTreeSet<ChainId> {
+    self
+      .version
+      .graph
+      .chains()
+      .filter(|&c| self.provider(c) == ChainProvider::Evm)
+      .collect()
   }
 
   /// The chains whose Pact state the node runs.
@@ -392,7 +446,7 @@ impl Node {
           continue;
         };
         if chains.contains_key(&chain)
-          || ChainProvider::of(&self.version, chain) != ChainProvider::Pact
+          || self.provider(chain) != ChainProvider::Pact
           || !executes(&self.version, chain, height)
         {
           continue;
@@ -448,7 +502,7 @@ impl Node {
   fn start_others_from_genesis(&self) -> Result<Vec<ChainId>, NodeError> {
     let mut started = Vec::new();
     for chain in self.version.graph.chains() {
-      let provider = ChainProvider::of(&self.version, chain);
+      let provider = self.provider(chain);
       if provider == ChainProvider::Pact || self.store.tip(chain)?.is_some() {
         continue;
       }
@@ -463,8 +517,8 @@ impl Node {
           .store
           .insert_minimal_payload(&MinimalPayload::genesis(self.version.code, chain, height))?;
       }
+      self.run_other(chain, provider)?;
       self.store.start_synced(&header)?;
-      self.run_other(chain, provider);
       started.push(chain);
     }
     Ok(started)
@@ -599,21 +653,43 @@ impl Node {
       .collect::<Result<Vec<_>, _>>()?;
     let mut failed = None;
     let mut accepted = headers.len();
-    if let Other::Minimal(provider) = other {
-      let mut provider = provider.lock().unwrap_or_else(PoisonError::into_inner);
-      for (i, (ctx, header)) in fork.trace.iter().zip(&headers).enumerate() {
-        if let Err(e) = provider.accept(ctx) {
+    match other {
+      Other::Minimal(provider) => {
+        let mut provider = provider.lock().unwrap_or_else(PoisonError::into_inner);
+        for (i, (ctx, header)) in fork.trace.iter().zip(&headers).enumerate() {
+          if let Err(e) = provider.accept(ctx) {
+            failed = Some(NodeError::Invalid {
+              header: Box::new(header.clone()),
+              error: e.to_string(),
+            });
+            accepted = i;
+            break;
+          }
+        }
+        if let (None, Some(next)) = (&failed, fork.new_block) {
+          provider.offer(&fork.target.latest, next);
+        }
+      },
+      Other::Evm(provider) => {
+        let mut evm_fork = fork.clone();
+        for ctx in &mut evm_fork.trace {
+          if ctx.payload.data.is_none()
+            && let Some(bytes) = self.store.evm_candidate(&ctx.payload.hash)?
+          {
+            ctx.payload.data = Some(bytes);
+          }
+        }
+        let mut provider = provider.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(e) = provider.sync_to(&evm_fork) {
+          let bad = headers.last().unwrap_or(&base).clone();
           failed = Some(NodeError::Invalid {
-            header: Box::new(header.clone()),
+            header: Box::new(bad),
             error: e.to_string(),
           });
-          accepted = i;
-          break;
+          accepted = 0;
         }
-      }
-      if let (None, Some(next)) = (&failed, fork.new_block) {
-        provider.offer(&fork.target.latest, next);
-      }
+      },
+      Other::Disabled => {},
     }
     let left = self.store.replace_synced(chain, base.height(), &headers[..accepted])?;
     match failed {
@@ -929,6 +1005,107 @@ impl Node {
     output_proof(self, &self.version.graph, chain, key, target)
       .map_err(Proof::Node)?
       .map_err(Proof::Proof)
+  }
+
+  /// A validated EVM payload of `chain` at `height` under `hash`, encoded
+  /// as RLP (`binary = true`) or chainweb-node JSON (`binary = false`).
+  ///
+  /// # Errors
+  ///
+  /// Storage or RLP decode failure.
+  pub fn evm_payload(
+    &self,
+    chain: ChainId,
+    height: u64,
+    hash: &PayloadHash,
+    binary: bool,
+  ) -> Result<Option<Vec<u8>>, NodeError> {
+    if self.provider(chain) != ChainProvider::Evm {
+      return Ok(None);
+    }
+    let Some(rlp) = self.store.evm_payload(hash)? else {
+      return Ok(None);
+    };
+    let payload = EvmPayload::decode_rlp(&rlp)
+      .map_err(|e| NodeError::Store(StoreError::Corrupt(format!("EVM payload {hash}: {e}"))))?;
+    if payload.header.number != height {
+      return Ok(None);
+    }
+    Ok(Some(if binary { rlp } else { payload.to_json().into_bytes() }))
+  }
+
+  /// A batch of validated EVM payloads of `chain` for `wanted`, encoded as an
+  /// RLP list (`binary = true`) or JSON array (`binary = false`).
+  ///
+  /// # Errors
+  ///
+  /// Storage or RLP decode failure.
+  pub fn evm_payload_batch(
+    &self,
+    chain: ChainId,
+    wanted: &[(u64, PayloadHash)],
+    binary: bool,
+  ) -> Result<Vec<u8>, NodeError> {
+    let mut found = Vec::new();
+    if self.provider(chain) == ChainProvider::Evm {
+      for &(height, hash) in wanted {
+        if let Some(rlp) = self.store.evm_payload(&hash)? {
+          let payload = EvmPayload::decode_rlp(&rlp)
+            .map_err(|e| NodeError::Store(StoreError::Corrupt(format!("EVM payload {hash}: {e}"))))?;
+          if payload.header.number == height {
+            found.push(payload);
+          }
+        }
+      }
+    }
+    Ok(if binary {
+      EvmPayload::encode_batch_rlp(&found)
+    } else {
+      EvmPayload::encode_batch_json(&found).into_bytes()
+    })
+  }
+
+  /// Revolution SPV event proof JSON for an event on `source` proved for
+  /// `target`.
+  ///
+  /// # Errors
+  ///
+  /// Disabled provider, missing event, invalid event, or engine failure.
+  pub fn event_proof(
+    &self,
+    target: ChainId,
+    source: ChainId,
+    height: u64,
+    transaction: u64,
+    event: u64,
+  ) -> Result<String, EventProofError> {
+    match self.provider(source) {
+      ChainProvider::Disabled => Err(EventProofError::Disabled),
+      ChainProvider::Pact | ChainProvider::Minimal => Err(EventProofError::Internal(Internal(
+        "eventProof not supported on this provider".to_owned(),
+      ))),
+      ChainProvider::Evm => {
+        let others = self.others.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(Other::Evm(provider)) = others.get(&source) else {
+          return Err(EventProofError::Disabled);
+        };
+        let provider = provider.lock().unwrap_or_else(PoisonError::into_inner);
+        provider
+          .event_proof(
+            target,
+            XEventId {
+              height,
+              transaction_index: transaction,
+              event_index: event,
+            },
+          )
+          .map_err(|e| match e.http_status() {
+            404 => EventProofError::NotFound(e.to_string()),
+            422 => EventProofError::Unprocessable(e.to_string()),
+            _ => EventProofError::Internal(Internal(e.to_string())),
+          })
+      },
+    }
   }
 }
 
