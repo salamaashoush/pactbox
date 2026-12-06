@@ -6,22 +6,27 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use kda_pact_api::KeyFile;
-use kda_pact_crypto::{PactHash, blake2b_256, decode_base16, ed25519_public_key, encode_base16};
+use kda_pact_api::{Scheme, SigningKey};
+use kda_pact_crypto::{PactHash, blake2b_256};
 use kda_pact_network::genesis::ACCOUNTS;
 
-use crate::manifest::{Network, NetworkKind, SignerSource};
+use crate::manifest::{LocalAccount, Network, NetworkKind, SignerSource};
 
 /// A development account: a genesis account, or one of the project's own,
 /// whose key derives from the project's and the account's names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DevAccount {
-  /// `sender00`, or `k:<public>` for a project account.
+  /// `sender00`, or `k:<public>` (`q:<public>` for SLH-DSA) for a project
+  /// account.
   pub account: String,
   /// The name the manifest gives it.
   pub name: String,
+  /// The public key in hex, as a command's signer names it.
   pub public: String,
+  /// The secret key in hex: an Ed25519 seed, or an SLH-DSA key's secret
+  /// key encoding.
   pub secret: String,
+  pub scheme: Scheme,
 }
 
 impl DevAccount {
@@ -32,6 +37,7 @@ impl DevAccount {
       name: a.name.to_owned(),
       public: a.public_key.to_owned(),
       secret: a.secret_key.to_owned(),
+      scheme: Scheme::Ed25519,
     })
   }
 
@@ -39,23 +45,39 @@ impl DevAccount {
   /// (anyone who knows the project's name can derive it), which is what
   /// lets every start of `pact dev`, every test and the dev wallet agree on
   /// it without storing it; remote networks refuse development signers.
+  /// An SLH-DSA key's three seeds are three such hashes, numbered.
   #[must_use]
-  pub fn project(project: &str, name: &str) -> Self {
-    let seed = blake2b_256(format!("pact dev account\0{project}\0{name}").as_bytes());
-    let public = encode_base16(&ed25519_public_key(&seed));
+  pub fn project(project: &str, account: &LocalAccount) -> Self {
+    let name = &account.name;
+    let key = match account.scheme {
+      Scheme::SlhDsa(params) => {
+        let seeds: Vec<u8> = (0u8..3)
+          .flat_map(|i| blake2b_256(format!("pact dev account\0{}\0{project}\0{name}\0{i}", params.name()).as_bytes()))
+          .collect();
+        SigningKey::SlhDsa(params.derive_keypair(&seeds[..3 * params.n()]))
+      },
+      _ => SigningKey::ed25519(blake2b_256(format!("pact dev account\0{project}\0{name}").as_bytes())),
+    };
     Self {
-      account: format!("k:{public}"),
-      name: name.to_owned(),
-      public,
-      secret: encode_base16(&seed),
+      account: key.account(),
+      name: name.clone(),
+      public: key.public_hex(),
+      secret: key.secret_hex().to_string(),
+      scheme: key.scheme(),
     }
+  }
+
+  /// The public key as a keyset holds it: `q` and hex for SLH-DSA.
+  #[must_use]
+  pub fn keyset_key(&self) -> String {
+    kda_pact_api::Signer::keyset_key_of(self.scheme, &self.public)
   }
 
   #[must_use]
   pub fn key(&self) -> Key {
     Key {
-      public: self.public.clone(),
-      secret: key_file(&self.secret),
+      public: self.keyset_key(),
+      secret: SigningKey::from_secret_hex(self.scheme, &self.secret).ok(),
       external: None,
     }
   }
@@ -76,10 +98,12 @@ pub fn dev_accounts(project: &str, network: &Network) -> Vec<DevAccount> {
 
 #[derive(Clone, Debug)]
 pub struct Key {
+  /// The public key as a keyset holds it: hex for Ed25519, `q` and hex
+  /// for SLH-DSA ([`kda_pact_api::Signer::for_keyset_key`] reads it back).
   pub public: String,
   /// Absent where only the public key is known: enough to plan and to dry
   /// run, not to sign.
-  pub secret: Option<KeyFile>,
+  pub secret: Option<SigningKey>,
   /// The signer program that holds the secret instead.
   pub external: Option<String>,
 }
@@ -91,7 +115,7 @@ pub enum KeyError {
     signer: String,
     var: String,
   },
-  /// It is set to something other than a hex Ed25519 secret key.
+  /// It is set to something other than a hex secret key.
   Malformed {
     signer: String,
     var: String,
@@ -117,7 +141,10 @@ impl fmt::Display for KeyError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
       Self::Unset { signer, var } => write!(f, "signer `{signer}`: set {var} to its secret key"),
-      Self::Malformed { signer, var } => write!(f, "signer `{signer}`: {var} is not a hex Ed25519 secret key"),
+      Self::Malformed { signer, var } => write!(
+        f,
+        "signer `{signer}`: {var} is not a hex secret key: 32 bytes for Ed25519, 64, 96 or 128 for SLH-DSA"
+      ),
       Self::Mismatch {
         signer,
         expected,
@@ -161,7 +188,7 @@ impl KeyRing {
     env: &dyn Fn(&str) -> Option<String>,
     keystore: &dyn Fn(&str, bool) -> Result<Key, String>,
   ) -> Result<Self, KeyError> {
-    let local_accounts: &[String] = match &network.kind {
+    let local_accounts: &[LocalAccount] = match &network.kind {
       NetworkKind::Local(l) => &l.accounts,
       NetworkKind::Remote(_) => &[],
     };
@@ -172,8 +199,9 @@ impl KeyRing {
         SignerSource::Dev(account) => DevAccount::genesis(account)
           .or_else(|| {
             local_accounts
-              .contains(account)
-              .then(|| DevAccount::project(project, account))
+              .iter()
+              .find(|a| a.name == *account)
+              .map(|a| DevAccount::project(project, a))
           })
           .ok_or_else(|| KeyError::UnknownDevAccount {
             signer: signer(),
@@ -182,11 +210,11 @@ impl KeyRing {
           .key(),
         SignerSource::Env { var, public } => match env(var) {
           Some(value) => {
-            let secret = key_file(value.trim()).ok_or_else(|| KeyError::Malformed {
+            let secret = SigningKey::from_any_secret_hex(&value).map_err(|_| KeyError::Malformed {
               signer: signer(),
               var: var.clone(),
             })?;
-            let found = secret.public_hex();
+            let found = secret.keyset_key();
             if let Some(expected) = public
               && *expected != found
             {
@@ -238,7 +266,8 @@ impl KeyRing {
 
   /// Each wanted key with its signature of `hash` where this process holds
   /// the secret, `None` where it does not. A key never signs a hash it did
-  /// not compute, so the hash is checked against the payload first.
+  /// not compute, so the hash is checked against the payload first. Keys
+  /// are as keysets hold them, as [`Key::public`].
   ///
   /// # Errors
   ///
@@ -272,7 +301,7 @@ impl KeyRing {
 
   /// The secret for a public key, from any signer holding it.
   #[must_use]
-  pub fn secret(&self, public: &str) -> Option<&KeyFile> {
+  pub fn secret(&self, public: &str) -> Option<&SigningKey> {
     self
       .signers
       .values()
@@ -283,12 +312,4 @@ impl KeyRing {
   pub fn insert(&mut self, name: String, key: Key) {
     self.signers.insert(name, key);
   }
-}
-
-fn key_file(secret_hex: &str) -> Option<KeyFile> {
-  let secret: [u8; 32] = decode_base16(secret_hex.as_bytes()).ok()?.try_into().ok()?;
-  Some(KeyFile {
-    public: ed25519_public_key(&secret),
-    secret,
-  })
 }

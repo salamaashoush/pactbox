@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use kda_chainweb_sync::{NodeApi, PollSchedule, RestError};
-use kda_pact_api::{Command, LocalOptions, SigData, UserSig, add_sigs};
+use kda_pact_api::{Command, LocalOptions, SigData, Signer, add_sigs};
 use kda_pact_crypto::PactHash;
 use kda_pact_value::Time;
 
@@ -245,7 +245,10 @@ fn sign(keys: &KeyRing, hash: &PactHash, payload: &str, wanted: &[String], offli
     Some(path) if sigs.iter().any(|(_, s)| s.is_none()) => {
       let data = SigData {
         hash: *hash,
-        sigs,
+        sigs: sigs
+          .into_iter()
+          .map(|(public, sig)| (Signer::for_keyset_key(&public, Vec::new()).pub_key, sig))
+          .collect(),
         cmd: Some(payload.to_owned()),
       };
       let written = path
@@ -257,7 +260,12 @@ fn sign(keys: &KeyRing, hash: &PactHash, payload: &str, wanted: &[String], offli
         Err(e) => SignOutcome::Failed(format!("{}: {e}", path.display())),
       }
     },
-    _ => SignOutcome::Signed(sigs.into_iter().filter_map(|(_, s)| s.map(UserSig::Ed25519)).collect()),
+    _ => SignOutcome::Signed(
+      sigs
+        .into_iter()
+        .filter_map(|(public, s)| s.map(|s| Signer::for_keyset_key(&public, Vec::new()).user_sig(s)))
+        .collect(),
+    ),
   }
 }
 

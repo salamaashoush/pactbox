@@ -42,9 +42,9 @@ pub use error::{ManifestError, ManifestErrors};
 pub use kda_pact_target::TargetId;
 pub use manifest::{
   CODEGEN_OUT, Chains, Code, Codegen, CodegenRuntime, Data, DataSource, Dependency, DeployStep, Deployed, GasPayer,
-  Genesis, GitPin, JsRunner, KeysetDecl, LOCAL_PORT, LanguageConfig, LocalNetwork, Manifest, Mining, NamespaceTarget,
-  Network, NetworkKind, Package, Predicate, Project, RemoteNetwork, SignerSource, StepSigner, TestConfig, TestJs,
-  Toolchain, UPGRADE_KEY, When, ZkConfig,
+  Genesis, GitPin, JsRunner, KeysetDecl, LOCAL_PORT, LanguageConfig, LocalAccount, LocalNetwork, Manifest, Mining,
+  NamespaceTarget, Network, NetworkKind, Package, Predicate, Project, RemoteNetwork, SignerSource, StepSigner,
+  TestConfig, TestJs, Toolchain, UPGRADE_KEY, When, ZkConfig,
 };
 pub use scaffold::{
   Bundler, Framework, ProjectKind, ScaffoldError, ScaffoldFile, ScaffoldOptions, TestRunner, scaffold, scaffold_with,

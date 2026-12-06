@@ -6,13 +6,23 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use kda_pact_api::{KeyFile, KeyRecord, KeyRecordError, valid_key_name};
+use kda_pact_api::{KeyRecord, KeyRecordError, Scheme, SigningKey, valid_key_name};
 use kda_pact_crypto::{KdfParams, SealError};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredKey {
   pub name: String,
+  /// The public key in hex, as a command's signer names it.
   pub public: String,
+  pub scheme: Scheme,
+}
+
+impl StoredKey {
+  /// The public key as a keyset holds it: `q` and hex for SLH-DSA.
+  #[must_use]
+  pub fn keyset_key(&self) -> String {
+    kda_pact_api::Signer::keyset_key_of(self.scheme, &self.public)
+  }
 }
 
 #[derive(Debug)]
@@ -95,21 +105,22 @@ impl Keystore {
     }
   }
 
-  /// Seals `secret` under `passphrase` as the key `name`.
+  /// Seals `key` under `passphrase` as the key `name`.
   ///
   /// # Errors
   ///
   /// An invalid or taken name, no randomness, or the file not written.
-  pub fn create(&self, name: &str, secret: &[u8; 32], passphrase: &str) -> Result<StoredKey, KeystoreError> {
+  pub fn create(&self, name: &str, key: &SigningKey, passphrase: &str) -> Result<StoredKey, KeystoreError> {
     let path = self.path(name)?;
     if path.exists() {
       return Err(KeystoreError::Exists(name.to_owned()));
     }
-    let record = KeyRecord::seal(name, secret, passphrase, self.params)?;
+    let record = KeyRecord::seal(name, key, passphrase, self.params)?;
     write_private(&self.dir, &path, &(record.encode() + "\n"))?;
     Ok(StoredKey {
       name: name.to_owned(),
       public: record.public,
+      scheme: record.scheme,
     })
   }
 
@@ -143,24 +154,25 @@ impl Keystore {
         .and_then(|n| n.strip_suffix(".json"))
         .filter(|n| valid_key_name(n))
       {
-        out.push(StoredKey {
-          name: name.to_owned(),
-          public: self.public(name)?,
-        });
+        out.push(self.public(name)?);
       }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
   }
 
-  /// The key's public key, read without the passphrase.
+  /// The key's public key and scheme, read without the passphrase.
   ///
   /// # Errors
   ///
   /// No such key, or a file that is not a key.
-  pub fn public(&self, name: &str) -> Result<String, KeystoreError> {
+  pub fn public(&self, name: &str) -> Result<StoredKey, KeystoreError> {
     let (_, file) = self.read(name)?;
-    Ok(file.public)
+    Ok(StoredKey {
+      name: file.name,
+      public: file.public,
+      scheme: file.scheme,
+    })
   }
 
   /// The key itself, with its passphrase.
@@ -168,9 +180,9 @@ impl Keystore {
   /// # Errors
   ///
   /// No such key, a wrong passphrase, or a file that was changed.
-  pub fn unlock(&self, name: &str, passphrase: &str) -> Result<KeyFile, KeystoreError> {
+  pub fn unlock(&self, name: &str, passphrase: &str) -> Result<SigningKey, KeystoreError> {
     let (path, record) = self.read(name)?;
-    record.open(passphrase).map_err(|e| match e {
+    record.open_key(passphrase).map_err(|e| match e {
       KeyRecordError::Format(message) => KeystoreError::Format { path, message },
       other => KeystoreError::from(other),
     })
@@ -258,17 +270,22 @@ mod tests {
   fn a_key_opens_with_its_passphrase_only() {
     let ks = store("open");
     let secret = [9u8; 32];
-    let stored = ks.create("deployer", &secret, "caf\u{e9}").unwrap();
+    let stored = ks
+      .create("deployer", &SigningKey::ed25519(secret), "caf\u{e9}")
+      .unwrap();
     assert_eq!(stored.public, encode_base16(&ed25519_public_key(&secret)));
-    assert_eq!(ks.public("deployer").unwrap(), stored.public);
+    assert_eq!(ks.public("deployer").unwrap(), stored);
     // The same passphrase with a decomposed é.
-    assert_eq!(ks.unlock("deployer", "cafe\u{301}").unwrap().secret, secret);
+    assert_eq!(
+      ks.unlock("deployer", "cafe\u{301}").unwrap(),
+      SigningKey::ed25519(secret)
+    );
     assert!(matches!(
       ks.unlock("deployer", "cafe"),
       Err(KeystoreError::Seal(SealError::Open))
     ));
     assert!(matches!(
-      ks.create("deployer", &secret, "x"),
+      ks.create("deployer", &SigningKey::ed25519(secret), "x"),
       Err(KeystoreError::Exists(_))
     ));
     assert_eq!(ks.list().unwrap(), [stored]);
@@ -279,7 +296,7 @@ mod tests {
   #[test]
   fn a_record_is_the_keystore_file_and_opens_on_its_own() {
     let ks = store("record");
-    let stored = ks.create("deployer", &[7u8; 32], "pass").unwrap();
+    let stored = ks.create("deployer", &SigningKey::ed25519([7u8; 32]), "pass").unwrap();
     let text = std::fs::read_to_string(ks.path("deployer").unwrap()).unwrap();
     let record = KeyRecord::parse(&text).unwrap();
     assert_eq!(record.encode() + "\n", text);
@@ -290,26 +307,26 @@ mod tests {
       Err(KeyRecordError::Seal(SealError::Open))
     ));
     // A record sealed away from any keystore is one the keystore reads.
-    let sealed = KeyRecord::seal("imported", &[6u8; 32], "pass", CHEAP).unwrap();
+    let sealed = KeyRecord::seal("imported", &SigningKey::ed25519([6u8; 32]), "pass", CHEAP).unwrap();
     std::fs::write(ks.path("imported").unwrap(), sealed.encode()).unwrap();
-    assert_eq!(ks.unlock("imported", "pass").unwrap().secret, [6u8; 32]);
+    assert_eq!(ks.unlock("imported", "pass").unwrap(), SigningKey::ed25519([6u8; 32]));
     // A file renamed is not the key it names.
     std::fs::write(ks.path("renamed").unwrap(), sealed.encode()).unwrap();
     assert!(matches!(
       ks.unlock("renamed", "pass"),
       Err(KeystoreError::Format { .. })
     ));
-    assert!(KeyRecord::seal("1bad", &[6u8; 32], "pass", CHEAP).is_err());
+    assert!(KeyRecord::seal("1bad", &SigningKey::ed25519([6u8; 32]), "pass", CHEAP).is_err());
   }
 
   #[test]
   fn a_file_claiming_another_public_key_does_not_open() {
     let ks = store("forged");
-    ks.create("deployer", &[9u8; 32], "pass").unwrap();
+    ks.create("deployer", &SigningKey::ed25519([9u8; 32]), "pass").unwrap();
     let path = ks.path("deployer").unwrap();
     let other = encode_base16(&ed25519_public_key(&[8u8; 32]));
     let text = std::fs::read_to_string(&path).unwrap();
-    let public = ks.public("deployer").unwrap();
+    let public = ks.public("deployer").unwrap().public;
     std::fs::write(&path, text.replace(&public, &other)).unwrap();
     assert!(matches!(
       ks.unlock("deployer", "pass"),
@@ -318,12 +335,24 @@ mod tests {
     #[cfg(unix)]
     {
       use std::os::unix::fs::PermissionsExt as _;
-      ks.create("second", &[1u8; 32], "pass").unwrap();
+      ks.create("second", &SigningKey::ed25519([1u8; 32]), "pass").unwrap();
       let mode = std::fs::metadata(ks.path("second").unwrap())
         .unwrap()
         .permissions()
         .mode();
       assert_eq!(mode & 0o777, 0o600);
     }
+  }
+
+  #[test]
+  fn an_slh_dsa_key_keeps_its_scheme_through_the_keystore() {
+    let ks = store("slh-dsa");
+    let params = kda_pact_crypto::SlhDsa::Sha128s;
+    let key = SigningKey::SlhDsa(params.keypair_from_seeds(&[5u8; 48], 2));
+    let stored = ks.create("pq", &key, "pass").unwrap();
+    assert_eq!(stored.scheme, Scheme::SlhDsa(params));
+    assert_eq!(stored.keyset_key(), format!("q{}", key.public_hex()));
+    assert_eq!(ks.list().unwrap(), [stored]);
+    assert_eq!(ks.unlock("pq", "pass").unwrap(), key);
   }
 }

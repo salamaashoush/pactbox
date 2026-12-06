@@ -93,7 +93,11 @@ fn signed_with(keys: &KeyRing, hash: &PactHash, payload: &str, wanted: &[String]
   keys.sign_held(hash, payload, wanted).and_then(|sigs| {
     sigs
       .into_iter()
-      .map(|(public, sig)| sig.map(UserSig::Ed25519).ok_or(format!("no secret key for {public}")))
+      .map(|(public, sig)| {
+        sig
+          .map(|sig| kda_pact_api::Signer::for_keyset_key(&public, Vec::new()).user_sig(sig))
+          .ok_or(format!("no secret key for {public}"))
+      })
       .collect()
   })
 }

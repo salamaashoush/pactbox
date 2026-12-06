@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use kda_chainweb_version::{ChainGraph, ChainId};
+use kda_pact_api::Scheme;
 use kda_pact_ir::LowerOptions;
 use kda_pact_num::Decimal;
 use kda_pact_syntax::ParseOptions;
@@ -284,7 +285,11 @@ pub struct LocalNetwork {
   pub port: u16,
   pub mining: Mining,
   /// The project's own development accounts, funded at start.
-  pub accounts: Vec<String>,
+  pub accounts: Vec<LocalAccount>,
+  /// Chainweb's post-quantum fork (`Chainweb33`) from genesis, as
+  /// `--post-quantum` gives it: SLH-DSA keys, signatures and `q:`
+  /// accounts. Off unless asked; no public network has it yet.
+  pub post_quantum: bool,
   /// Dependencies installed after genesis.
   pub packages: Vec<String>,
   /// Install mainnet's well-known modules (`util`, `kip`) after genesis,
@@ -293,6 +298,14 @@ pub struct LocalNetwork {
   /// Index the network and serve the Kadena GraphQL API and
   /// chainweb-data's endpoints beside it; off unless asked.
   pub indexer: bool,
+}
+
+/// One of a local network's own development accounts: a name, and the
+/// scheme of the key derived for it (`k:` for Ed25519, `q:` for SLH-DSA).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalAccount {
+  pub name: String,
+  pub scheme: Scheme,
 }
 
 /// `pact server --chains`'s port, Chainweb's service port.

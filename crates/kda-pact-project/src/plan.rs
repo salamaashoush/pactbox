@@ -479,15 +479,15 @@ fn fund_steps(project: &str, net: &Network, chains: &[ChainId]) -> Vec<Step> {
   };
   l.accounts
     .iter()
-    .map(|name| {
-      let account = DevAccount::project(project, name);
+    .map(|local| {
+      let account = DevAccount::project(project, local);
       Step {
-        name: format!("fund {name}"),
+        name: format!("fund {}", local.name),
         chains: chains.to_vec(),
         digest: digest(&[&account.account, DEV_FUNDING]),
         kind: StepKind::Fund {
+          public: account.keyset_key(),
           account: account.account,
-          public: account.public,
         },
       }
     })

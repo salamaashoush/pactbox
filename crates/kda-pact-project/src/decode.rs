@@ -5,7 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion};
-use kda_pact_crypto::decode_base16;
+use kda_pact_api::{Scheme, signing_scheme};
+use kda_pact_crypto::{decode_base16, is_slh_dsa_key_format};
 use kda_pact_num::Decimal;
 use kda_pact_target::{TargetId, ZkSystem};
 use kda_pact_value::json::Json;
@@ -14,9 +15,9 @@ use toml_edit::{Item, Table, TableLike, Value};
 use crate::error::{ManifestError, ManifestErrors};
 use crate::manifest::{
   CODEGEN_OUT, Chains, Code, Codegen, CodegenRuntime, Data, DataSource, Dependency, DeployStep, Deployed, GasPayer,
-  Genesis, GitPin, JsRunner, KeysetDecl, LOCAL_PORT, LanguageConfig, LocalNetwork, Manifest, Mining, NamespaceTarget,
-  Network, NetworkKind, Package, Predicate, Project, RemoteNetwork, SignerSource, StepSigner, TestConfig, TestJs,
-  Toolchain, UPGRADE_KEY, When, ZkConfig,
+  Genesis, GitPin, JsRunner, KeysetDecl, LOCAL_PORT, LanguageConfig, LocalAccount, LocalNetwork, Manifest, Mining,
+  NamespaceTarget, Network, NetworkKind, Package, Predicate, Project, RemoteNetwork, SignerSource, StepSigner,
+  TestConfig, TestJs, Toolchain, UPGRADE_KEY, When, ZkConfig,
 };
 
 pub(crate) fn parse(file: &str, text: &str) -> Result<Manifest, ManifestErrors> {
@@ -390,13 +391,47 @@ fn public_key(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<String> {
   if is_public_key(s) {
     Some(s.to_owned())
   } else {
-    n.invalid(cx, "expected an Ed25519 public key: 64 hex digits");
+    n.invalid(
+      cx,
+      "expected a public key as a keyset holds it: 64 hex digits for Ed25519, `q` and hex for SLH-DSA",
+    );
     None
   }
 }
 
+/// An Ed25519 key in hex, or an SLH-DSA key as a keyset holds it, `q` and
+/// hex.
 fn is_public_key(s: &str) -> bool {
-  decode_base16(s.as_bytes()).is_ok_and(|b| b.len() == 32)
+  is_slh_dsa_key_format(s) || decode_base16(s.as_bytes()).is_ok_and(|b| b.len() == 32)
+}
+
+/// A local network's account: its name, or `{ name, scheme }` for a key of
+/// another scheme than Ed25519.
+fn local_account(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<LocalAccount> {
+  if n.value().and_then(Value::as_str).is_some() {
+    return name(cx, n, "an account name").map(|name| LocalAccount {
+      name,
+      scheme: Scheme::Ed25519,
+    });
+  }
+  if n.value().and_then(Value::as_inline_table).is_none() {
+    n.expected(
+      cx,
+      "an account name or { name = \"<name>\", scheme = \"SLH-DSA-SHA2-128s\" }",
+    );
+    return None;
+  }
+  let mut f = n.table(cx)?;
+  let account = f.require(cx, "name").and_then(|n| name(cx, &n, "an account name"));
+  let scheme = f.require(cx, "scheme").and_then(|n| {
+    let text = n.str(cx)?;
+    signing_scheme(text).map_err(|e| n.invalid(cx, e)).ok()
+  });
+  f.finish(cx);
+  Some(LocalAccount {
+    name: account?,
+    scheme: scheme?,
+  })
 }
 
 fn manifest(cx: &mut Cx<'_>, root: &Node<'_>) -> Option<Manifest> {
@@ -1129,6 +1164,7 @@ fn network(cx: &mut Cx<'_>, n: &Node<'_>, refs: &References<'_>) -> Option<Netwo
   let packages = f.get("packages");
   let prelude = f.get("prelude");
   let indexer = f.get("indexer");
+  let post_quantum = f.get("post-quantum");
   let namespace = f.require(cx, "namespace").and_then(|n| namespace_target(cx, &n, refs));
   let gas_payer_node = f.get("gas-payer");
   let gas_price = absent_or(cx, f.get("gas-price"), None, |cx, n| gas_price(cx, n).map(Some));
@@ -1149,6 +1185,7 @@ fn network(cx: &mut Cx<'_>, n: &Node<'_>, refs: &References<'_>) -> Option<Netwo
       (packages, "packages"),
       (prelude, "prelude"),
       (indexer, "indexer"),
+      (post_quantum, "post-quantum"),
     ] {
       only_local &= refuse(cx, node, &format!("only a local network has `{key}`")).is_some();
     }
@@ -1169,13 +1206,14 @@ fn network(cx: &mut Cx<'_>, n: &Node<'_>, refs: &References<'_>) -> Option<Netwo
       packages,
       prelude,
       indexer,
+      post_quantum,
     };
     local_network(cx, n, keys, refs)
       .filter(|_| id.is_some())
       .map(NetworkKind::Local)
   };
 
-  let local_accounts: Option<&[String]> = match &kind {
+  let local_accounts: Option<&[LocalAccount]> = match &kind {
     Some(NetworkKind::Local(l)) => Some(&l.accounts),
     Some(NetworkKind::Remote(_)) => Some(&[]),
     None => None,
@@ -1250,6 +1288,7 @@ struct LocalNodes<'a> {
   packages: Option<Node<'a>>,
   prelude: Option<Node<'a>>,
   indexer: Option<Node<'a>>,
+  post_quantum: Option<Node<'a>>,
 }
 
 fn local_network(cx: &mut Cx<'_>, n: &Node<'_>, keys: LocalNodes<'_>, refs: &References<'_>) -> Option<LocalNetwork> {
@@ -1262,6 +1301,7 @@ fn local_network(cx: &mut Cx<'_>, n: &Node<'_>, keys: LocalNodes<'_>, refs: &Ref
     packages,
     prelude,
     indexer,
+    post_quantum,
   } = keys;
   let graph = if let Some(c) = chains {
     graph(cx, &c)
@@ -1296,14 +1336,8 @@ fn local_network(cx: &mut Cx<'_>, n: &Node<'_>, keys: LocalNodes<'_>, refs: &Ref
       None
     },
   });
-  let accounts = absent_or(cx, accounts, Vec::new(), |cx, n| {
-    let names = names(cx, n, "an account name")?;
-    if let Some(dev) = names.iter().find(|a| DEV_ACCOUNTS.contains(&a.as_str())) {
-      n.invalid(cx, format!("`{dev}` is a genesis account already"));
-      return None;
-    }
-    Some(names)
-  });
+  let post_quantum = absent_or(cx, post_quantum, false, boolean);
+  let accounts = absent_or(cx, accounts, Vec::new(), |cx, n| local_accounts(cx, n, post_quantum));
   let packages = absent_or(cx, packages, Vec::new(), |cx, n| {
     let items = n.array(cx)?;
     let mut out = Vec::new();
@@ -1321,20 +1355,8 @@ fn local_network(cx: &mut Cx<'_>, n: &Node<'_>, keys: LocalNodes<'_>, refs: &Ref
     }
     ok.then_some(out)
   });
-  let prelude = absent_or(cx, prelude, true, |cx, n| {
-    let b = n.value().and_then(Value::as_bool);
-    if b.is_none() {
-      n.expected(cx, "true or false");
-    }
-    b
-  });
-  let indexer = absent_or(cx, indexer, false, |cx, n| {
-    let b = n.value().and_then(Value::as_bool);
-    if b.is_none() {
-      n.expected(cx, "true or false");
-    }
-    b
-  });
+  let prelude = absent_or(cx, prelude, true, boolean);
+  let indexer = absent_or(cx, indexer, false, boolean);
   Some(LocalNetwork {
     chains: graph?,
     genesis: genesis?,
@@ -1344,7 +1366,51 @@ fn local_network(cx: &mut Cx<'_>, n: &Node<'_>, keys: LocalNodes<'_>, refs: &Ref
     packages: packages?,
     prelude: prelude?,
     indexer: indexer?,
+    post_quantum: post_quantum?,
   })
+}
+
+fn boolean(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<bool> {
+  let b = n.value().and_then(Value::as_bool);
+  if b.is_none() {
+    n.expected(cx, "true or false");
+  }
+  b
+}
+
+/// A local network's own accounts; an SLH-DSA one only where
+/// `post_quantum` (`None` where that did not decode, so it is not held
+/// against them).
+fn local_accounts(cx: &mut Cx<'_>, n: &Node<'_>, post_quantum: Option<bool>) -> Option<Vec<LocalAccount>> {
+  let items = n.array(cx)?;
+  let mut out: Vec<LocalAccount> = Vec::new();
+  let mut ok = true;
+  for item in &items {
+    let Some(account) = local_account(cx, item) else {
+      ok = false;
+      continue;
+    };
+    if out.iter().any(|a| a.name == account.name) {
+      item.invalid(cx, format!("`{}` is listed twice", account.name));
+      ok = false;
+    } else if DEV_ACCOUNTS.contains(&account.name.as_str()) {
+      n.invalid(cx, format!("`{}` is a genesis account already", account.name));
+      ok = false;
+    } else if account.scheme != Scheme::Ed25519 && post_quantum == Some(false) {
+      item.invalid(
+        cx,
+        format!(
+          "`{}` is an {} account, which needs `post-quantum = true`",
+          account.name,
+          account.scheme.name()
+        ),
+      );
+      ok = false;
+    } else {
+      out.push(account);
+    }
+  }
+  ok.then_some(out)
 }
 
 fn graph(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<ChainGraph> {
@@ -1406,7 +1472,7 @@ fn gas_price(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<Decimal> {
 
 /// `accounts` are the local network's own, `None` where they did not
 /// decode, so a development account cannot be checked against them.
-fn signer(cx: &mut Cx<'_>, n: &Node<'_>, local: bool, accounts: Option<&[String]>) -> Option<SignerSource> {
+fn signer(cx: &mut Cx<'_>, n: &Node<'_>, local: bool, accounts: Option<&[LocalAccount]>) -> Option<SignerSource> {
   let mut f = n.table(cx)?;
   let keystore = f.get("keystore");
   let env = f.get("env");
@@ -1455,7 +1521,7 @@ fn signer(cx: &mut Cx<'_>, n: &Node<'_>, local: bool, accounts: Option<&[String]
     dev.invalid(cx, "a development account signs only on a local network");
     return None;
   }
-  if !DEV_ACCOUNTS.contains(&account.as_str()) && accounts.is_some_and(|a| !a.contains(&account)) {
+  if !DEV_ACCOUNTS.contains(&account.as_str()) && accounts.is_some_and(|a| !a.iter().any(|a| a.name == account)) {
     dev.invalid(
       cx,
       format!("`{account}` is neither sender00 to sender09 nor one of this network's `accounts`"),

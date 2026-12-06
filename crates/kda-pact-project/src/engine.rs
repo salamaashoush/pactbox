@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use kda_chainweb_version::ChainId;
 use kda_pact_api::{
-  Command, CommandResult, ExecMsg, ModuleDescription, PactResult, PactRpc, Payload, PublicMeta, SigCapability, Signer,
-  UserSig,
+  Command, CommandResult, ExecMsg, ModuleDescription, PactResult, PactRpc, Payload, PublicMeta, SigCapability,
+  SigSchemes, Signer, UserSig,
 };
 use kda_pact_crypto::PactHash;
 use kda_pact_ir::bind::Binding;
@@ -1109,7 +1109,16 @@ impl Engine {
       },
       Phase::Probe(answers) => self.probe_unit(i, chain, answers),
       Phase::Preflight(run) => {
-        let command = self.command(chain, &run, BLOCK_GAS_LIMIT, "preflight");
+        let payload = self.payload(chain, &run, BLOCK_GAS_LIMIT, "preflight");
+        // An SLH-DSA signature's bytes cost hundreds of gas, which the
+        // estimate's margin does not cover, so such a command is estimated
+        // with stand-ins of its signatures' sizes.
+        let sigs = if payload.client_schemes() == SigSchemes::PostQuantum {
+          payload.signers.iter().map(Signer::placeholder_sig).collect()
+        } else {
+          Vec::new()
+        };
+        let command = Command::new(payload.to_json(), sigs);
         self.units[i].phase = Phase::Preflight(run);
         Some(Request::Local {
           chain,
@@ -1545,12 +1554,7 @@ impl Engine {
       signers: run
         .signers
         .iter()
-        .map(|(k, caps)| Signer {
-          scheme: None,
-          pub_key: k.clone(),
-          address: None,
-          clist: caps.clone(),
-        })
+        .map(|(k, caps)| Signer::for_keyset_key(k, caps.clone()))
         .collect(),
       verifiers: None,
       network_id: Some(self.plan.network_id.clone()),

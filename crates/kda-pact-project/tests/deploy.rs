@@ -24,6 +24,11 @@ fn input() -> Fallible<PlanInput> {
 
 /// A network of two chains with the development genesis; its URL.
 fn serve() -> Fallible<String> {
+  serve_with(false)
+}
+
+/// [`serve`], with the post-quantum fork from genesis where asked.
+fn serve_with(post_quantum: bool) -> Fallible<String> {
   let config = NodeConfig {
     port: 0,
     graph: ChainGraph::parse("2").ok_or("no graph of two chains")?,
@@ -35,7 +40,7 @@ fn serve() -> Fallible<String> {
     indexer: None,
     header_stream: false,
     persist_dir: None,
-    post_quantum: false,
+    post_quantum,
   };
   Ok(format!("http://{}", spawn_node(&config, AccessLog::Stdout)?))
 }
@@ -83,6 +88,48 @@ fn edit(root: &Path, path: &str, from: &str, to: &str) -> Fallible<()> {
     return Err(format!("{path} has no {from:?}").into());
   }
   Ok(std::fs::write(file, text.replace(from, to))?)
+}
+
+#[test]
+fn an_slh_dsa_deployer_deploys_to_a_post_quantum_network_and_nowhere_else() {
+  let root = project("post-quantum").unwrap();
+  edit(
+    &root,
+    "pact.toml",
+    "accounts = [\"alice\", \"bob\"]",
+    "post-quantum = true\naccounts = [\"alice\", { name = \"carol\", scheme = \"SLH-DSA-SHA2-128s\" }]",
+  )
+  .unwrap();
+  edit(&root, "pact.toml", "deployer = { dev = \"alice\" }", "deployer = { dev = \"carol\" }").unwrap();
+
+  let url = serve_with(true).unwrap();
+  let report = run(&root, &url, false, PlanOptions::default()).unwrap();
+  assert!(report.ok(), "{:#?}", report.outcomes);
+  assert!(
+    summary(&report).contains(&"pact/todos.pact 1 Done install".to_owned()),
+    "{:#?}",
+    report.outcomes
+  );
+  let carol = report
+    .outcomes
+    .iter()
+    .find(|o| o.step == "fund carol")
+    .map(|o| o.detail.clone())
+    .unwrap_or_default();
+  assert!(carol.contains("q:"), "{carol}");
+
+  // A network without the fork refuses the deployer's key with the node's
+  // own text, at the first step that names it.
+  let released = serve_with(false).unwrap();
+  let refused = run(&root, &released, false, PlanOptions::default()).unwrap();
+  assert!(!refused.ok());
+  let detail = refused
+    .outcomes
+    .iter()
+    .find(|o| o.status == Status::Failed || o.status == Status::Refused)
+    .map(|o| o.detail.clone())
+    .unwrap_or_default();
+  assert!(detail.contains("Invalid keyset format"), "{detail}");
 }
 
 #[test]
@@ -210,7 +257,14 @@ fn a_once_step_runs_once_with_its_scoped_signature() {
   let url = serve().unwrap();
   let root = project("transfer").unwrap();
   std::fs::remove_file(root.join("pact/todos.pact")).unwrap();
-  let alice = kda_pact_project::DevAccount::project("todos", "alice").account;
+  let alice = kda_pact_project::DevAccount::project(
+    "todos",
+    &kda_pact_project::LocalAccount {
+      name: "alice".to_owned(),
+      scheme: kda_pact_api::Scheme::Ed25519,
+    },
+  )
+  .account;
   let transfer = format!("(coin.TRANSFER \\\"{alice}\\\" \\\"sender01\\\" 1.0)");
   let step = format!(
     "\n[[deploy]]\nname = \"pay\"\ncode = \"(coin.transfer \\\"{alice}\\\" \\\"sender01\\\" 1.0)\"\nsigners = [{{ name = \"deployer\", caps = [\"{transfer}\"] }}]\n"

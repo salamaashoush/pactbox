@@ -5,12 +5,14 @@
 //!
 //! 1. writes a hello naming the protocol versions it speaks,
 //!    `{"v":[1]}`;
-//! 2. reads one request, `{"v":1,"op":"sign","public":"<hex>",
+//! 2. reads one request, `{"v":1,"op":"sign","public":"<key>",
 //!    "hash":"<base64url>","payload":"<command JSON>"}`, which carries the
 //!    whole payload so the signer can recompute the hash and show what it
-//!    signs;
-//! 3. answers `{"ok":{"sig":"<hex>"}}` or `{"err":{"message":"..."}}`, and
-//!    exits.
+//!    signs; the key is as a keyset holds it, hex for Ed25519 and `q` and
+//!    hex for SLH-DSA;
+//! 3. answers `{"ok":{"sig":"<signature>"}}`, the signature as a command
+//!    carries it (hex for Ed25519, unpadded base64url for SLH-DSA), or
+//!    `{"err":{"message":"..."}}`, and exits.
 //!
 //! Hardware wallets, cloud KMS and remote signing services are such
 //! programs, so their dependencies stay out of `pact`.
@@ -19,9 +21,9 @@ use std::io::{BufRead, Write};
 #[cfg(feature = "node")]
 use std::process::{Command, Stdio};
 
-use kda_pact_crypto::PactHash;
 #[cfg(feature = "node")]
-use kda_pact_crypto::{decode_base16, verify_ed25519};
+use kda_pact_api::{SigSchemes, Signer, UserSig, verify_user_sig};
+use kda_pact_crypto::PactHash;
 use kda_pact_value::json::Json;
 
 /// The protocol version this side speaks.
@@ -65,17 +67,11 @@ pub fn sign(program: &str, request: &SignRequest) -> Result<String, String> {
   drop(input);
   let _ = child.wait();
   let sig = answer?;
-  let public: [u8; 32] = decode_base16(request.public.as_bytes())
-    .ok()
-    .and_then(|b| b.try_into().ok())
-    .ok_or("the public key is not 32 bytes of hex")?;
-  let signature: [u8; 64] = decode_base16(sig.as_bytes())
-    .ok()
-    .and_then(|b| b.try_into().ok())
-    .ok_or_else(|| format!("{program}: the signature is not 64 bytes of hex"))?;
-  if !verify_ed25519(&public, request.hash.as_bytes(), &signature) {
+  let signer = Signer::for_keyset_key(&request.public, Vec::new());
+  let read = UserSig::parse_post_quantum(&sig).ok_or_else(|| format!("{program}: not a signature: {sig}"))?;
+  if let Err(e) = verify_user_sig(&request.hash, &read, &signer, SigSchemes::PostQuantum) {
     return Err(format!(
-      "{program}: the signature does not verify for {}",
+      "{program}: the signature does not verify for {}: {e}",
       request.public
     ));
   }

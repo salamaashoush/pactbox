@@ -2,6 +2,7 @@
 //! and the errors a wrong one gets.
 
 use kda_chainweb_version::ChainId;
+use kda_pact_api::Scheme;
 use kda_pact_project::{
   Chains, Code, Codegen, CodegenRuntime, Data, DataSource, Dependency, GitPin, JsRunner, Manifest, Mining,
   NamespaceTarget, NetworkKind, Predicate, SignerSource, TargetId, TestJs, When, ZkConfig, scaffold,
@@ -46,7 +47,14 @@ fn the_scaffold_manifest_parses() {
   };
   assert_eq!(l.chains.name(), "petersen");
   assert_eq!((l.port, l.mining), (1848, Mining::OnDemand));
-  assert_eq!(l.accounts, ["alice", "bob"]);
+  assert_eq!(
+    l.accounts
+      .iter()
+      .map(|a| (a.name.as_str(), a.scheme))
+      .collect::<Vec<_>>(),
+    [("alice", Scheme::Ed25519), ("bob", Scheme::Ed25519)]
+  );
+  assert!(!l.post_quantum);
   assert_eq!(local.namespace, NamespaceTarget::Name("todos".to_owned()));
   assert_eq!(local.signers["deployer"], SignerSource::Dev("alice".to_owned()));
 }
@@ -395,6 +403,46 @@ fn development_signers_are_development_accounts() {
   );
   parse(&local("\"alice\"", "alice"));
   parse(&local("\"alice\"", "sender05"));
+}
+
+#[test]
+fn a_post_quantum_network_has_slh_dsa_accounts() {
+  let local = |extra: &str, accounts: &str| {
+    format!(
+      "{PROJECT}{KEYSET}\n[networks.local]\nchains = 1\n{extra}accounts = [{accounts}]\nnamespace = \"free\"\n\n[networks.local.signers]\ndeployer = {{ dev = \"carol\" }}\n"
+    )
+  };
+  let pq = "\"alice\", { name = \"carol\", scheme = \"SLH-DSA-SHA2-128s\" }";
+  let m = parse(&local("post-quantum = true\n", pq));
+  let NetworkKind::Local(l) = &m.networks["local"].kind else {
+    panic!()
+  };
+  assert!(l.post_quantum);
+  assert_eq!(
+    l.accounts
+      .iter()
+      .map(|a| (a.name.as_str(), a.scheme))
+      .collect::<Vec<_>>(),
+    [
+      ("alice", Scheme::Ed25519),
+      ("carol", Scheme::SlhDsa(kda_pact_crypto::SlhDsa::Sha128s))
+    ]
+  );
+  assert_eq!(
+    errors(&local("", pq)),
+    [
+      "pact.toml:12:22: networks.local.accounts[1]: `carol` is an SLH-DSA-SHA2-128s account, which needs `post-quantum = true`"
+    ]
+  );
+  assert_eq!(
+    errors(&local(
+      "post-quantum = true\n",
+      "{ name = \"carol\", scheme = \"WebAuthn\" }"
+    )),
+    [
+      "pact.toml:13:40: networks.local.accounts[0].scheme: `WebAuthn` is not a signing scheme: ED25519, SLH-DSA-SHA2-128s, SLH-DSA-SHA2-192s, SLH-DSA-SHA2-256s"
+    ]
+  );
 }
 
 #[test]

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use kda_pact_api::{KeyFile, SigData, add_sigs, combine_sigs};
+use kda_pact_api::{SigData, SigningKey, add_sigs, combine_sigs};
 use kda_pact_crypto::{KdfParams, ed25519_public_key, encode_base16};
 use kda_pact_network::{ChainGraph, Miner, MiningPolicy};
 use kda_pact_project::{
@@ -111,10 +111,10 @@ fn a_keystore_key_signs_once_unlocked() {
     lanes: 1,
   };
   let store = Keystore::with_params(scratch("keys"), cheap);
-  store.create("deployer", &secret, "pass").unwrap();
+  store.create("deployer", &SigningKey::ed25519(secret), "pass").unwrap();
   let root = project("keystore", "[\"deployer\"]", "deployer = { keystore = \"deployer\" }").unwrap();
   let keystore = |name: &str, publics_only: bool| -> Result<Key, String> {
-    let public = store.public(name).map_err(|e| e.to_string())?;
+    let public = store.public(name).map_err(|e| e.to_string())?.keyset_key();
     let secret = if publics_only {
       None
     } else {
@@ -172,11 +172,11 @@ fn an_external_signer_signs_over_its_protocol() {
 /// The signature data in `path` signed by `key`, as `pact sign` signs it.
 fn signed(path: &Path, key: &[u8; 32]) -> Fallible<SigData> {
   let data = SigData::from_yaml(&std::fs::read_to_string(path)?)?;
-  let key = KeyFile {
-    public: ed25519_public_key(key),
-    secret: *key,
-  };
-  Ok(SigData::from_yaml(&add_sigs(data, &[key], true)?)?)
+  Ok(SigData::from_yaml(&add_sigs(
+    data,
+    &[SigningKey::ed25519(*key)],
+    true,
+  )?)?)
 }
 
 #[test]
