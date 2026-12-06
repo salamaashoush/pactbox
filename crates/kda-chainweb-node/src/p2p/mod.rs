@@ -302,10 +302,7 @@ impl Server {
       let mut last = None;
       loop {
         let added = blocks.notified();
-        let Ok(heads) = node.store().cut() else {
-          added.await;
-          continue;
-        };
+        let heads = node.cut();
         let cut = CutHashes::of(heads.values(), &instance, me.clone());
         if last != Some(cut.id) {
           last = Some(cut.id);

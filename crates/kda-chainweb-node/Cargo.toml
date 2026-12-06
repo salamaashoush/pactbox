@@ -26,6 +26,7 @@ kda-chainweb-mempool.workspace = true
 kda-chainweb-miner.workspace = true
 kda-chainweb-pact.workspace = true
 kda-chainweb-payload.workspace = true
+kda-chainweb-provider.workspace = true
 kda-chainweb-rest.workspace = true
 kda-chainweb-spv.workspace = true
 kda-chainweb-store.workspace = true
@@ -42,6 +43,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["a
 
 [dev-dependencies]
 kda-chainweb-fixtures.workspace = true
+kda-pact-db.workspace = true
 kda-pact-network.workspace = true
 ruzstd = "0.8"
 ureq = { version = "3", default-features = false }

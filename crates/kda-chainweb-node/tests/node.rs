@@ -213,6 +213,56 @@ mod tests {
     }
   }
 
+  /// A reader of the node's cut while it runs a dozen blocks on each of
+  /// twenty chains sees the cut before and the cut after, never one in
+  /// between, as Chainweb makes a cut current only once every provider
+  /// synced to it.
+  #[test]
+  fn the_cut_moves_only_once_every_chain_has_synced() {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let version = ChainwebVersion::development();
+    let source = recorded();
+    let store = Store::in_memory(version.clone()).expect("the store");
+    for (header, payload) in source.all() {
+      store.insert_block(header, payload).expect("stored");
+    }
+    let node = Arc::new(Node::open(store, Box::new(|| CLOCK)).expect("the node"));
+    assert_eq!(node.start_from_genesis().expect("genesis").len(), 20);
+    let tips: BTreeMap<ChainId, BlockHeader> = {
+      let web = recorded_peer(&version, &source);
+      web.tip.iter().map(|(c, h)| (*c, web.headers[h].clone())).collect()
+    };
+    let cut = Cut::new(&Versions::new(vec![version.clone()]), tips).expect("a cut");
+    let before = node.cut();
+    let done = Arc::new(AtomicBool::new(false));
+    let reader = {
+      let (node, done) = (Arc::clone(&node), Arc::clone(&done));
+      std::thread::spawn(move || {
+        let mut seen = BTreeSet::new();
+        while !done.load(Ordering::Relaxed) {
+          seen.insert(node.cut().values().map(BlockHeader::hash).collect::<Vec<_>>());
+        }
+        seen
+      })
+    };
+    let advanced = node.advance(&cut);
+    done.store(true, Ordering::Relaxed);
+    let seen = reader.join().expect("the reader");
+    for (chain, r) in &advanced {
+      assert!(r.as_ref().is_ok_and(|a| a.executed > 0), "chain {chain}: {r:?}");
+    }
+    let after = node.cut();
+    assert_ne!(before, after);
+    let ends: BTreeSet<Vec<_>> = [&before, &after]
+      .into_iter()
+      .map(|c| c.values().map(BlockHeader::hash).collect())
+      .collect();
+    assert!(seen.is_subset(&ends), "{} cuts seen", seen.len());
+  }
+
   fn string(s: &str) -> PactValue {
     PactValue::String(s.into())
   }

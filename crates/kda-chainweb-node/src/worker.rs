@@ -19,6 +19,7 @@ use kda_chainweb_pact::{
   BlockEnv, BlockLimits, ExecSettings, Executor, Miner, NewBlock, pre_insert_check, validate_raw,
 };
 use kda_chainweb_payload::PayloadWithOutputs;
+use kda_chainweb_provider::{ConsensusState, ForkInfo, NewPayload, PayloadProvider};
 use kda_chainweb_store::{ChainState, ReplayError, Store, StoreError, StoreOracle};
 use kda_chainweb_version::{ChainId, ChainwebVersion};
 use kda_pact_api::Command;
@@ -50,8 +51,8 @@ pub(crate) struct WorkerConfig {
 }
 
 enum ChainJob {
-  Advance {
-    target: BlockHeader,
+  Sync {
+    fork: Box<ForkInfo>,
     refused: BTreeSet<BlockHash>,
     reply: mpsc::SyncSender<Result<Advanced, NodeError>>,
   },
@@ -178,15 +179,16 @@ impl ChainWorker {
       .map_err(|_| self.stopped())
   }
 
-  /// Dispatches an advance asynchronously so callers can fan out across all
-  /// chains in parallel before awaiting replies.
-  pub(crate) fn start_advance(
-    &self,
-    target: BlockHeader,
-    refused: BTreeSet<BlockHash>,
-  ) -> Result<Reply<Advanced>, NodeError> {
+  /// Dispatches a sync to `fork` asynchronously so callers can fan out
+  /// across all chains in parallel before awaiting replies. A block of
+  /// `refused` in the fork is not run again.
+  pub(crate) fn start_sync(&self, fork: ForkInfo, refused: BTreeSet<BlockHash>) -> Result<Reply<Advanced>, NodeError> {
     let (reply, rx) = mpsc::sync_channel(1);
-    self.send(ChainJob::Advance { target, refused, reply })?;
+    self.send(ChainJob::Sync {
+      fork: Box::new(fork),
+      refused,
+      reply,
+    })?;
     Ok(rx)
   }
 
@@ -280,8 +282,8 @@ struct Runner {
 impl Runner {
   fn handle(&mut self, job: ChainJob) {
     match job {
-      ChainJob::Advance { target, refused, reply } => {
-        let _ = reply.send(self.advance(&target, &refused));
+      ChainJob::Sync { fork, refused, reply } => {
+        let _ = reply.send(self.sync(&fork, &refused));
       },
       ChainJob::Submit { commands, reply } => {
         let _ = reply.send(self.submit(&commands));
@@ -357,44 +359,34 @@ impl Runner {
       .collect()
   }
 
-  fn advance(&mut self, target: &BlockHeader, refused: &BTreeSet<BlockHash>) -> Result<Advanced, NodeError> {
-    let chain = self.chain;
-    let (head, _) = self.config.store.head(chain)?.ok_or(NodeError::NotRunning(chain))?;
-    if head.hash() == target.hash() {
+  /// Brings the chain to `fork`'s target, as [`PayloadProvider::sync_to`],
+  /// unless the fork holds a block refused before; what it ran and took
+  /// off the branch.
+  fn sync(&mut self, fork: &ForkInfo, refused: &BTreeSet<BlockHash>) -> Result<Advanced, NodeError> {
+    let hashes = fork.block_hashes();
+    if let Some(bad) = hashes.iter().find(|h| refused.contains(*h)) {
+      return Err(NodeError::RefusedBefore(*bad));
+    }
+    let before = self.head()?.height();
+    let reached = self.sync_to(fork)?;
+    if reached.latest.hash != fork.target.latest.hash {
       return Ok(Advanced::default());
     }
-    let mut new = Vec::new();
-    let mut at = target.clone();
-    let fork = loop {
-      if self.config.store.on_branch(chain, at.height())?.map(|h| h.hash()) == Some(at.hash()) {
-        break at;
-      }
-      let parent = self
-        .config
-        .store
-        .header(&at.parent())?
-        .ok_or_else(|| NodeError::Missing(format!("header {}", at.parent())))?;
-      new.push(at);
-      at = parent;
-    };
-    if let Some(bad) = new.iter().find(|h| refused.contains(&h.hash())) {
-      return Err(NodeError::RefusedBefore(bad.hash()));
-    }
-    let depth = head.height().saturating_sub(fork.height());
-    if depth > self.config.reorg_limit {
-      return Err(NodeError::ReorgTooDeep {
-        chain,
-        depth,
-        limit: self.config.reorg_limit,
-      });
-    }
-    new.reverse();
-    if fork.hash() != head.hash() {
-      return self.reorg(&fork, &new);
-    }
-    let mut advanced = Advanced::default();
+    let base = fork
+      .trace
+      .first()
+      .map_or(fork.target.latest.height, |c| c.parent_height);
+    Ok(Advanced {
+      executed: hashes.len() as u64,
+      rewound: before.saturating_sub(base),
+    })
+  }
+
+  /// Runs `new`, which extends the branch at its head `parent`, each block
+  /// joining the branch once it ran; the blocks before one that fails stay.
+  fn extend_branch(&mut self, mut parent: BlockHeader, new: Vec<BlockHeader>) -> Result<(), NodeError> {
+    let chain = self.chain;
     let mut mined = Vec::new();
-    let mut parent = fork;
     let mut failed = None;
     let no_extra = BTreeSet::new();
     for header in new {
@@ -409,7 +401,6 @@ impl Runner {
           }
           self.config.store.extend(&header, end)?;
           mined.extend(self.transactions(&header)?);
-          advanced.executed += 1;
           parent = header;
         },
         Err(e) => {
@@ -422,7 +413,7 @@ impl Runner {
     let now = (self.config.clock)();
     self.mempool.mark_validated(&mined, now);
     match failed {
-      None => Ok(advanced),
+      None => Ok(()),
       Some(e) => {
         if let NodeError::Refused { header, .. } = &e {
           self.config.metrics.refused(chain);
@@ -433,7 +424,7 @@ impl Runner {
     }
   }
 
-  fn reorg(&mut self, fork: &BlockHeader, new: &[BlockHeader]) -> Result<Advanced, NodeError> {
+  fn reorg(&mut self, fork: &BlockHeader, new: &[BlockHeader]) -> Result<(), NodeError> {
     let chain = self.chain;
     let Some((_, fork_end)) = self.config.store.executed(chain, fork.height())? else {
       return Err(NodeError::ForkBelowState {
@@ -506,10 +497,7 @@ impl Runner {
     } else {
       self.mempool.process_fork(orphaned, mined, now);
     }
-    Ok(Advanced {
-      rewound: left.len() as u64,
-      executed: executed.len() as u64,
-    })
+    Ok(())
   }
 
   fn validate_in_scope(
@@ -675,5 +663,53 @@ impl Runner {
       .compact_before(end)
       .map_err(|e| NodeError::Store(StoreError::Db(e)))?;
     Ok(dropped)
+  }
+}
+
+/// The Pact provider: the chain's Pact state runs the blocks of a fork,
+/// rewinding first when the fork leaves the branch below its head. Blocks
+/// to mine are built by the mining coordinator for the miner it asks for,
+/// so it offers no payload of its own.
+impl PayloadProvider for Runner {
+  type Error = NodeError;
+
+  fn sync_to(&mut self, fork: &ForkInfo) -> Result<ConsensusState, NodeError> {
+    let chain = self.chain;
+    let store = &self.config.store;
+    let head = self.head()?;
+    if head.hash() == fork.target.latest.hash {
+      return Ok(fork.target);
+    }
+    let base = match store.header(&fork.base())? {
+      Some(b) if store.on_branch(chain, b.height())?.map(|h| h.hash()) == Some(b.hash()) => b,
+      _ => return crate::fork::state_at(store, &self.config.version, &head),
+    };
+    let new = fork
+      .block_hashes()
+      .iter()
+      .map(|hash| {
+        store
+          .header(hash)?
+          .ok_or_else(|| NodeError::Missing(format!("header {hash}")))
+      })
+      .collect::<Result<Vec<_>, _>>()?;
+    let depth = head.height().saturating_sub(base.height());
+    if depth > self.config.reorg_limit {
+      return Err(NodeError::ReorgTooDeep {
+        chain,
+        depth,
+        limit: self.config.reorg_limit,
+      });
+    }
+    if base.hash() == head.hash() {
+      self.extend_branch(base, new)?;
+    } else {
+      self.reorg(&base, &new)?;
+    }
+    Ok(fork.target)
+  }
+
+  fn latest_payload(&self) -> Option<&NewPayload> {
+    None
   }
 }

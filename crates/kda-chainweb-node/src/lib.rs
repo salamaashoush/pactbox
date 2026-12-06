@@ -8,6 +8,7 @@
 mod backup;
 pub mod config;
 mod follow;
+mod fork;
 mod metrics;
 mod mining;
 mod node;

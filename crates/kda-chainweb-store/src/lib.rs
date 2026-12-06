@@ -354,6 +354,30 @@ impl Store {
     Ok(None)
   }
 
+  /// The height of the chain's lowest block on its branch, with state or
+  /// without.
+  ///
+  /// # Errors
+  ///
+  /// `RocksDB` failing.
+  pub fn branch_start(&self, chain: ChainId) -> Result<Option<u64>, StoreError> {
+    let cf = self.db.cf(CF_BRANCH)?;
+    let start = branch_key(chain, 0);
+    let Some(item) = self
+      .db
+      .db()
+      .iterator_cf(cf, IteratorMode::From(&start, Direction::Forward))
+      .next()
+    else {
+      return Ok(None);
+    };
+    let (k, _) = item?;
+    if k.len() != 12 || k[0..4] != chain.0.to_be_bytes() {
+      return Ok(None);
+    }
+    Ok(Some(decode_branch_key(&k)?.1))
+  }
+
   /// The block at `height` on the chain's branch and the transaction id
   /// its Pact state ended at, if the store holds its state.
   ///
@@ -621,7 +645,7 @@ impl Store {
     if !self.version.graph.contains(chain) {
       return Err(StoreError::UnknownChain(chain));
     }
-    if branch_exists(&self.db, chain)? {
+    if self.branch_start(chain)?.is_some() {
       return Err(StoreError::Initialised(chain));
     }
     for (h, next) in history.iter().zip(history.iter().skip(1).chain([first])) {
@@ -892,21 +916,6 @@ pub(crate) fn payload_on(db: &BlocksDb, hash: &PayloadHash) -> Result<Option<Pay
   PayloadWithOutputs::parse(&text)
     .map(Some)
     .map_err(|e| StoreError::Corrupt(e.to_string()))
-}
-
-fn branch_exists(db: &BlocksDb, chain: ChainId) -> Result<bool, StoreError> {
-  let cf = db.cf(CF_BRANCH)?;
-  let start = branch_key(chain, 0);
-  let prefix = chain.0.to_be_bytes();
-  if let Some(item) = db
-    .db()
-    .iterator_cf(cf, IteratorMode::From(&start, Direction::Forward))
-    .next()
-  {
-    let (k, _) = item?;
-    return Ok(k.len() == 12 && k[0..4] == prefix);
-  }
-  Ok(false)
 }
 
 fn head_on(db: &BlocksDb, chain: ChainId) -> Result<Option<(BlockHeader, TxId)>, StoreError> {

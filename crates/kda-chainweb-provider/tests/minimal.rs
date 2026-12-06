@@ -76,17 +76,7 @@ mod tests {
   }
 
   fn ctx(parent: &BlockHeader, header: &BlockHeader, data: Option<Vec<u8>>) -> EvaluationCtx {
-    EvaluationCtx {
-      parent_creation_time: parent.creation_time(),
-      parent_hash: parent.hash(),
-      parent_height: parent.height(),
-      parent_fork_number: parent.fork_number(),
-      miner_reward: miner_reward(header.height(), 98).0,
-      payload: ConsensusPayload {
-        hash: header.payload_hash(),
-        data,
-      },
-    }
+    EvaluationCtx::of(parent, header, miner_reward(header.height(), 98).0, data)
   }
 
   fn at(header: &BlockHeader) -> ConsensusState {
@@ -145,11 +135,7 @@ mod tests {
         trace: Vec::new(),
         base_payload: parent.payload_hash(),
         target: at(parent),
-        new_block: Some(NewBlockCtx {
-          miner_reward: miner_reward(h.height(), 98).0,
-          parent_creation_time: parent.creation_time(),
-          parent_fork_number: parent.fork_number(),
-        }),
+        new_block: Some(NewBlockCtx::on(parent, miner_reward(h.height(), 98).0)),
       };
       miner.sync_to(&next).expect("synced");
       let made = miner.latest_payload().expect("a payload to mine");

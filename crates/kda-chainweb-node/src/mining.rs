@@ -764,17 +764,10 @@ impl Coordinator {
     self.lock().primed.get(&(0, chain)).map(Primed::seen)
   }
 
-  /// The executed cut, and a block primed on every head that moved, built
+  /// The node's cut, and a block primed on every head that moved, built
   /// in parallel across all chains without holding the coordinator lock.
   fn refresh(&self) {
-    let heads = match self.node.store().cut() {
-      Ok(heads) => heads,
-      Err(e) => {
-        tracing::warn!(target: "miner", "no cut to mine on: {e}");
-        return;
-      },
-    };
-    let cut = match Cut::new(&self.versions, heads) {
+    let cut = match Cut::new(&self.versions, self.node.cut()) {
       Ok(cut) => cut,
       Err(e) => {
         tracing::warn!(target: "miner", "the executed heads are not a cut: {e}");

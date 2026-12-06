@@ -33,6 +33,7 @@ use kda_chainweb_version::{ChainId, ChainwebVersion, Fork};
 use kda_pact_api::{Command, CommandResult, LocalOptions};
 use kda_pact_crypto::PactHash;
 
+use crate::fork::fork_info;
 use crate::metrics::{Metrics, Scrape};
 use crate::worker::{ChainWorker, WorkerConfig};
 
@@ -163,6 +164,8 @@ pub struct Node {
   worker_config: WorkerConfig,
   /// Blocks the Pact service refused, persisted in the store.
   refused: Mutex<BTreeSet<BlockHash>>,
+  /// The cut the node serves and mines on ([`Node::cut`]).
+  current: RwLock<BTreeMap<ChainId, BlockHeader>>,
 }
 
 impl Node {
@@ -196,12 +199,14 @@ impl Node {
       metrics: config.metrics,
       clock: Arc::from(clock),
     };
+    let current = RwLock::new(store.cut()?);
     let node = Self {
       store,
       version,
       chains: RwLock::new(BTreeMap::new()),
       worker_config,
       refused: Mutex::new(refused),
+      current,
     };
     let to_start: Vec<ChainId> = node
       .version
@@ -226,6 +231,7 @@ impl Node {
       .write()
       .unwrap_or_else(PoisonError::into_inner)
       .insert(chain, worker);
+    self.make_current();
     Ok(())
   }
 
@@ -378,12 +384,15 @@ impl Node {
         .collect()
     });
     let mut started = Vec::with_capacity(spawned.len());
-    let mut chains = self.chains.write().unwrap_or_else(PoisonError::into_inner);
-    for (chain, res) in spawned {
-      let worker = res?;
-      chains.insert(chain, worker);
-      started.push(chain);
+    {
+      let mut chains = self.chains.write().unwrap_or_else(PoisonError::into_inner);
+      for (chain, res) in spawned {
+        let worker = res?;
+        chains.insert(chain, worker);
+        started.push(chain);
+      }
     }
+    self.make_current();
     Ok(started)
   }
 
@@ -431,10 +440,14 @@ impl Node {
   }
 
   /// Brings every chain the node runs to its header in `cut` **in parallel
-  /// across all chains**: each chain validates its new blocks (or runs an
-  /// atomic scope reorg) on its dedicated worker thread. Each chain's result
-  /// is its own; a block Pact refuses is [`NodeError::Refused`] and is
-  /// persisted so it stays refused across restarts.
+  /// across all chains**: each chain's provider is handed the fork from
+  /// its branch to the cut's header ([`crate::fork::fork_info`]) and syncs
+  /// to it on its dedicated worker thread, and only once every chain has
+  /// synced do the heads they reached become the node's cut
+  /// ([`Node::cut`]), as Chainweb makes a cut current only after its
+  /// providers synced. Each chain's result is its own; a block Pact
+  /// refuses is [`NodeError::Refused`] and is persisted so it stays refused
+  /// across restarts.
   #[must_use]
   pub fn advance(&self, cut: &Cut) -> BTreeMap<ChainId, Result<Advanced, NodeError>> {
     let refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -443,8 +456,10 @@ impl Node {
       chains
         .iter()
         .filter_map(|(&chain, worker)| {
-          let target = cut.get(chain)?.clone();
-          Some((chain, worker.start_advance(target, refused.clone())))
+          let target = cut.get(chain)?;
+          let dispatched = fork_info(&self.store, &self.version, target, true)
+            .and_then(|fork| worker.start_sync(fork, refused.clone()));
+          Some((chain, dispatched))
         })
         .collect()
     };
@@ -464,7 +479,23 @@ impl Node {
       let mut guard = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
       guard.extend(newly_refused);
     }
+    self.make_current();
     results
+  }
+
+  /// The node's cut: each chain's head as its provider last synced to it.
+  /// It moves only once every chain of a cut has synced.
+  #[must_use]
+  pub fn cut(&self) -> BTreeMap<ChainId, BlockHeader> {
+    self.current.read().unwrap_or_else(PoisonError::into_inner).clone()
+  }
+
+  /// Makes the branches' heads the node's cut.
+  fn make_current(&self) {
+    match self.store.cut() {
+      Ok(heads) => *self.current.write().unwrap_or_else(PoisonError::into_inner) = heads,
+      Err(e) => tracing::warn!(target: "cut", "the branches' heads: {e}"),
+    }
   }
 
   /// The chain's head, whose state its Pact service reads.

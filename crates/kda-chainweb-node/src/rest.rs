@@ -75,7 +75,7 @@ impl Backend for Served {
   }
 
   fn heads(&self) -> Result<Vec<BlockHeader>, Internal> {
-    Ok(self.node.store().cut().map_err(internal)?.into_values().collect())
+    Ok(self.node.cut().into_values().collect())
   }
 
   fn on_branch(&self, chain: ChainId, height: u64) -> Result<Option<BlockHeader>, Internal> {

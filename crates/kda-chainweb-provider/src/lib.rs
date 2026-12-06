@@ -16,7 +16,7 @@ mod state;
 pub use minimal::{MinimalConfig, MinimalError, MinimalProvider, MinimalStore};
 pub use state::{ConsensusState, SyncState, consensus_state, final_height, safe_height};
 
-use kda_chainweb_header::BlockHash;
+use kda_chainweb_header::{BlockHash, BlockHeader};
 use kda_chainweb_payload::PayloadHash;
 use kda_chainweb_version::ChainId;
 
@@ -42,6 +42,23 @@ pub struct EvaluationCtx {
 }
 
 impl EvaluationCtx {
+  /// The context `header` runs in on `parent`, paying `miner_reward`
+  /// `GStu`, with the payload bytes a peer sent along with it.
+  #[must_use]
+  pub fn of(parent: &BlockHeader, header: &BlockHeader, miner_reward: u64, data: Option<Vec<u8>>) -> Self {
+    Self {
+      parent_creation_time: parent.creation_time(),
+      parent_hash: parent.hash(),
+      parent_height: parent.height(),
+      parent_fork_number: parent.fork_number(),
+      miner_reward,
+      payload: ConsensusPayload {
+        hash: header.payload_hash(),
+        data,
+      },
+    }
+  }
+
   /// The height of the block the context is for.
   #[must_use]
   pub fn height(&self) -> u64 {
@@ -59,6 +76,19 @@ pub struct NewBlockCtx {
   pub parent_fork_number: u32,
 }
 
+impl NewBlockCtx {
+  /// The context of the block to mine on `parent`, paying `miner_reward`
+  /// `GStu`.
+  #[must_use]
+  pub fn on(parent: &BlockHeader, miner_reward: u64) -> Self {
+    Self {
+      miner_reward,
+      parent_creation_time: parent.creation_time(),
+      parent_fork_number: parent.fork_number(),
+    }
+  }
+}
+
 /// A request to bring a provider to `target`: the blocks after
 /// `base_payload` on the way, oldest first; with `new_block`, then to
 /// offer a payload to mine on the target.
@@ -68,6 +98,26 @@ pub struct ForkInfo {
   pub base_payload: PayloadHash,
   pub target: ConsensusState,
   pub new_block: Option<NewBlockCtx>,
+}
+
+impl ForkInfo {
+  /// The block the trace starts on: the first block's parent, or for an
+  /// empty trace the target itself.
+  #[must_use]
+  pub fn base(&self) -> BlockHash {
+    self.trace.first().map_or(self.target.latest.hash, |c| c.parent_hash)
+  }
+
+  /// The hash of each block of the trace, in its order: a block's hash is
+  /// the next one's parent, and the last is the target.
+  #[must_use]
+  pub fn block_hashes(&self) -> Vec<BlockHash> {
+    let mut hashes: Vec<BlockHash> = self.trace.iter().skip(1).map(|c| c.parent_hash).collect();
+    if !self.trace.is_empty() {
+      hashes.push(self.target.latest.hash);
+    }
+    hashes
+  }
 }
 
 /// The payload a provider offers for the next block on `parent_hash`.

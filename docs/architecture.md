@@ -64,6 +64,7 @@ kda-chainweb-spv      SPV output proofs and their verification
 kda-chainweb-pact     the Pact service: commands, coinbase, block validation, mining schedule
 kda-chainweb-sync     block sources for replay and catch-up
 kda-chainweb-store    header, payload and branch stores, per-chain Pact state, replay
+kda-chainweb-provider payload providers: the seam, safe and final blocks, Minimal
 kda-chainweb-mempool  pending transactions: insert checks, block filling, reorgs, peer sync
 kda-chainweb-rest     Chainweb's service API over a backend: a node or the simulator
 kda-chainweb-node     the node: following peers, running blocks, reorgs, the binary
@@ -79,6 +80,17 @@ there is no Pact 4 evaluator: Pact 5 reads what Pact 4 stored (modules,
 rows, keysets, defpacts) and runs it with Pact 5 semantics, and a node
 starts from a snapshot of a chain's state at or after the fork instead of
 executing the blocks before it.
+
+A node runs each chain's blocks through its payload provider, the seam
+the Chainweb Revolution branch draws between consensus and execution
+(`kda-chainweb-provider`): when the cut moves, the node hands every
+chain's provider the fork from the chain's branch to the cut's header,
+each block with the context it runs in and the chain's safe and final
+blocks (`kda-chainweb-node`, `fork`), and the heads they reach become the
+node's cut only once every chain has synced, which is the cut it serves,
+publishes and mines on. Pact is the provider of every chain of a 3.2.1
+network: the chain's worker thread, rewinding first when a fork leaves
+its branch below the head.
 
 Syntax, numbers, values, IR, the VM and the analysis crates do no I/O
 and take no async runtime, and everything up to the REPL and the language
