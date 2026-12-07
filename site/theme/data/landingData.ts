@@ -56,7 +56,8 @@ export interface WorkflowSurface {
 export interface PlaygroundShowcaseView {
   readonly id: 'preview' | 'ide' | 'wallet';
   readonly label: string;
-  readonly image: string;
+  readonly lightImage: string;
+  readonly darkImage: string;
   readonly alt: string;
   readonly windowTitle: string;
   readonly statusBadge: string;
@@ -151,7 +152,7 @@ export const INSTALL_METHODS: readonly InstallMethod[] = [
     id: 'cargo',
     label: 'Cargo',
     command: 'cargo install --path crates/kda-pact-cli',
-    note: 'Builds the Rust 2024 pact CLI directly from the 54-crate workspace.',
+    note: 'Builds the native Rust 2024 pact CLI directly from source.',
   },
   {
     id: 'sdk',
@@ -282,7 +283,7 @@ packages = ["marmalade-v2"]`,
     label: 'Chainweb',
     filename: 'devnet.sh',
     language: 'bash',
-    code: `# Launch 98-chain Revolution EVM + Post-Quantum Chainweb33
+    code: `# Launch 98-chain Pact + EVM devnet with Post-Quantum Chainweb33
 pact devnet start --evm --post-quantum
 
 # Or run a full production Chainweb node with embedded reth v2.11.0
@@ -300,28 +301,28 @@ kda-chainweb-node run \\
 export const PROOF_METRICS: readonly ProofMetric[] = [
   {
     value: '7.7×–23.7×',
-    label: 'Faster Than Reference',
-    detail: 'PGO server vs clean Haskell Pact 5.4.1 baseline on Apple M5 Max.',
-  },
-  {
-    value: '54 Crates',
-    label: 'Unified Rust 2024',
-    detail: 'One workspace spanning compiler, VM, verifier, ZK, SDKs, and 5 binaries.',
+    label: 'Faster Execution',
+    detail: 'Measured end-to-end vs. the reference Pact 5.4.1 engine.',
   },
   {
     value: '297 KB',
-    label: 'Gzipped Wasm Runtime',
-    detail: '@pact-toolbox/wasm SIMD128 runtime (297,356 B, under 300 KiB budget).',
+    label: 'Browser Runtime',
+    detail: 'Gzipped WebAssembly SDK with SIMD128 acceleration.',
   },
   {
-    value: '98 Chains',
-    label: 'Revolution EVM',
-    detail: 'evm-development & evm-testnet with embedded stock reth v2.11.0.',
+    value: '7 Starters',
+    label: 'Zero-Drift Templates',
+    detail: 'Identical full-stack apps locally and in the Playground.',
   },
   {
-    value: '199 Builtins',
-    label: 'Synced Reference Docs',
-    detail: 'Pact 5 & REPL docs served identically by REPL, LSP, CLI, and this site.',
+    value: 'Pact + EVM',
+    label: 'Multi-Chain Scale',
+    detail: 'Braided Pact and native EVM chains with SPV proofs.',
+  },
+  {
+    value: 'FIPS 205',
+    label: 'Post-Quantum Ready',
+    detail: 'Native Ed25519 and SLH-DSA signing built into the stack.',
   },
 ];
 
@@ -462,10 +463,10 @@ evm       = "kda-pact-evm-wasm"         # isolated browser EVM simulator`,
     id: 'chainweb-infra',
     eyebrow: 'Surface 04 · Consensus & Indexing',
     title: 'Chainweb Infrastructure',
-    drawerTitle: 'Byte-identical Chainweb node, 98-chain Revolution EVM, miner, and indexer.',
+    drawerTitle: 'Production multi-chain Pact + EVM nodes, GPU/Stratum miners, and GraphQL indexers.',
     tagline: 'kda-chainweb-node, kda-chainweb-miner, kda-chainweb-indexer, reth v2.11.0',
     description:
-      'Run full mainnet01, testnet04, testnet06, development, or 98-chain Revolution EVM networks in Rust. Backed by RocksDB 10.4.2 with Haskell SQLite snapshot import, GPU/Stratum mining, and a GraphQL + REST indexer.',
+      'Operate validating mainnet01, testnet04, testnet06, and hybrid Pact + EVM networks with native Rust binaries. Backed by RocksDB 10.4.2 with Haskell SQLite snapshot import, GPU/Stratum mining, and a real-time GraphQL + REST indexer.',
     highlights: [
       {
         title: 'Byte-Identical Wire Parity',
@@ -487,7 +488,7 @@ evm       = "kda-pact-evm-wasm"         # isolated browser EVM simulator`,
     cliCommand: 'pact devnet start --evm --post-quantum',
     filename: 'chainweb-ops.sh',
     language: 'bash',
-    code: `# Start local 98-chain Revolution EVM devnet with post-quantum Chainweb33
+    code: `# Start local 98-chain Pact + EVM devnet with post-quantum Chainweb33
 pact devnet start --evm --post-quantum
 
 # Snapshot and rewind devnet state in milliseconds
@@ -503,7 +504,7 @@ kda-chainweb-indexer --chainweb-version mainnet01 --node http://127.0.0.1:1848 \
     links: [
       { label: 'Production Operator Runbook', href: '/chainweb/operators' },
       { label: 'Chainweb Node & Snapshots', href: '/chainweb/node' },
-      { label: 'Revolution EVM (98 Chains)', href: '/chainweb/revolution-evm' },
+      { label: 'Hybrid Pact & EVM (98 Chains)', href: '/chainweb/revolution-evm' },
     ],
   },
 ];
@@ -512,17 +513,19 @@ export const PLAYGROUND_SHOWCASE_VIEWS: readonly PlaygroundShowcaseView[] = [
   {
     id: 'preview',
     label: 'Live dApp & Deploy',
-    image: '/screenshots/playground-preview.png',
+    lightImage: '/screenshots/playground-preview-light.png',
+    darkImage: '/screenshots/playground-preview-dark.png',
     alt: 'kadena-rs Browser Playground showing the Todo List React + Vite live preview and multi-chain deploy plan',
     windowTitle: 'playground.kadena-rs · Todo List (React + Vite)',
     statusBadge: 'WASM SIMD128 · 0 INSTALL',
     caption:
-      'Live multi-chain deploy plan (50 sent · 65,200 gas), real-time React dApp preview, and zero-drift templates/starters/ parity running 100% in WebAssembly.',
+      'Live multi-chain deploy plan, real-time React dApp preview, and zero-drift starter parity running 100% in WebAssembly.',
   },
   {
     id: 'ide',
-    label: 'Editor & Interactive REPL',
-    image: '/screenshots/playground-pact-repl.png',
+    label: 'Pact 5 Editor & REPL',
+    lightImage: '/screenshots/playground-pact-repl-light.png',
+    darkImage: '/screenshots/playground-pact-repl-dark.png',
     alt: 'kadena-rs Browser Playground showing Monaco editor with Pact 5 LSP diagnostics and interactive REPL',
     windowTitle: 'playground.kadena-rs · Monaco + Pact 5 LSP + REPL',
     statusBadge: '10 CHAINS · 12 MODULES',
@@ -532,7 +535,8 @@ export const PLAYGROUND_SHOWCASE_VIEWS: readonly PlaygroundShowcaseView[] = [
   {
     id: 'wallet',
     label: 'Dev Wallet & Transactions',
-    image: '/screenshots/playground-wallet.png',
+    lightImage: '/screenshots/playground-wallet-light.png',
+    darkImage: '/screenshots/playground-wallet-dark.png',
     alt: 'kadena-rs Browser Playground showing Dev Wallet accounts and multi-chain transaction explorer',
     windowTitle: 'playground.kadena-rs · Multi-Chain Transactions & Signer',
     statusBadge: '12 DEV ACCOUNTS · EIP-6963',
@@ -987,7 +991,7 @@ export const CHAINWEB_CARDS: readonly ChainwebCard[] = [
     id: 'node',
     binary: 'kda-chainweb-node',
     badge: 'RocksDB 10.4.2',
-    title: 'Full Chainweb Node',
+    title: 'Multi-Chain Validating Node',
     summary:
       'Follows cuts over pinned-peer-ID TLS, validates and mines multi-chain blocks, handles reorgs, and imports Haskell SQLite snapshots cleanly.',
     specs: [
@@ -1002,12 +1006,12 @@ export const CHAINWEB_CARDS: readonly ChainwebCard[] = [
     linkLabel: 'Node Operations Guide',
   },
   {
-    id: 'revolution-evm',
+    id: 'hybrid-evm',
     binary: 'kda-chainweb-reth',
-    badge: '98 Chains · reth v2.11.0',
-    title: 'Chainweb Revolution EVM',
+    badge: 'Pact + EVM · reth v2.11.0',
+    title: 'Hybrid Pact & EVM Execution',
     summary:
-      'Braids 20 Pact chains with EVM execution chains (evm-development & evm-testnet, 98 total chains) using embedded stock reth v2.11.0.',
+      'Braids 20 Pact chains with native EVM chains powered by embedded stock reth v2.11.0, full JSON-RPC 2.0, and trustless cross-chain SPV proofs.',
     specs: [
       '21-field Prague EVM header & RLP/SPV codecs',
       '0x420 SHA-512/256 precompile for Pact SPV',
@@ -1016,7 +1020,7 @@ export const CHAINWEB_CARDS: readonly ChainwebCard[] = [
     ],
     command: 'pact devnet start --evm --post-quantum',
     href: '/chainweb/revolution-evm',
-    linkLabel: 'Revolution EVM Architecture',
+    linkLabel: 'Hybrid Pact & EVM Guide',
   },
   {
     id: 'miner',
@@ -1040,7 +1044,7 @@ export const CHAINWEB_CARDS: readonly ChainwebCard[] = [
     id: 'indexer',
     binary: 'kda-chainweb-indexer',
     badge: 'GraphQL + REST · FTS5',
-    title: 'Canonical Chain Indexer',
+    title: 'Canonical GraphQL Indexer',
     summary:
       'Indexes canonical blocks, transactions, transfers, and events into SQLite WAL with FTS5 search, GraphQL subscriptions, and chainweb-data REST.',
     specs: [

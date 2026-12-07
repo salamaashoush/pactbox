@@ -12,6 +12,47 @@ The wallet stack is split into four clean, framework-agnostic layers so your dAp
 3. **Standalone Dev Wallet (`@pact-toolbox/dev-wallet`)** — Zero-compiler WASM keystore with IndexedDB storage, worker-isolated Argon2id unlock, and a Rust-enforced `mainnet01` refusal gate.
 4. **Shadow DOM UI (`@pact-toolbox/wallet-ui`)** — Drop-in connect button, connect modal, custom elements, 6 theme presets, and the `./dev` wallet panel.
 
+## Live UI Preview
+
+Both `@pact-toolbox/wallet-ui` surfaces render inside isolated Shadow DOM roots and automatically follow your app's light or dark theme:
+
+<div className="kda-doc-preview-grid">
+  <figure className="kda-doc-preview-card">
+    <div className="kda-doc-preview-stage">
+      <img
+        src="/screenshots/wallet-connect-light.png"
+        alt="ConnectModal rendered by @pact-toolbox/wallet-ui in light mode"
+        className="kda-img-light"
+      />
+      <img
+        src="/screenshots/wallet-connect-dark.png"
+        alt="ConnectModal rendered by @pact-toolbox/wallet-ui in dark mode"
+        className="kda-img-dark"
+      />
+    </div>
+    <figcaption className="kda-doc-preview-caption">
+      <strong>ConnectModal</strong> — EIP-6963 wallet discovery with 6 built-in theme presets.
+    </figcaption>
+  </figure>
+  <figure className="kda-doc-preview-card">
+    <div className="kda-doc-preview-stage">
+      <img
+        src="/screenshots/wallet-dev-light.png"
+        alt="DevWallet panel rendered by @pact-toolbox/wallet-ui/dev in light mode"
+        className="kda-img-light"
+      />
+      <img
+        src="/screenshots/wallet-dev-dark.png"
+        alt="DevWallet panel rendered by @pact-toolbox/wallet-ui/dev in dark mode"
+        className="kda-img-dark"
+      />
+    </div>
+    <figcaption className="kda-doc-preview-caption">
+      <strong>DevWallet</strong> — Multi-account local signer, faucet, and signing history.
+    </figcaption>
+  </figure>
+</div>
+
 ## Discovery, Signing & Shadow DOM Flow
 
 ```mermaid

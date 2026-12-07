@@ -48,7 +48,7 @@ export function HeroSection() {
           <Link href="/reference/architecture" className="kda-status-pill">
             <span className="kda-status-dot" aria-hidden="true" />
             <span>
-              PACT 5 · 54 RUST CRATES · REVOLUTION EVM · POST-QUANTUM SLH-DSA
+              PACT 5 · FORMAL VERIFICATION · ZERO-KNOWLEDGE · POST-QUANTUM · MULTI-CHAIN
             </span>
           </Link>
 
@@ -59,11 +59,12 @@ export function HeroSection() {
           </h1>
 
           <p className="kda-hero-lead">
-            The complete, production-grade Rust platform for Kadena: a
-            7.7–23.7× faster Pact 5 compiler &amp; VM, formal SMT verification,
-            BN254 Groth16 &amp; Midnight ZK targets, post-quantum SLH-DSA,
-            TypeScript/React/Shadow DOM wallets, a zero-install Browser
-            Playground, and 98-chain Chainweb + Revolution EVM infrastructure.
+            The complete Rust-native developer platform for Kadena. Build and
+            ship with an 8–24× faster Pact 5 engine, built-in SMT formal
+            verification, zero-knowledge &amp; Midnight compilation, post-quantum
+            cryptography, zero-config TypeScript/React/Wallet SDKs, an instant
+            Browser Playground, and production multi-chain + EVM node
+            infrastructure.
           </p>
 
           <div className="kda-hero-actions">

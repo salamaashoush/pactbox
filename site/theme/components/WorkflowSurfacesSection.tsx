@@ -28,12 +28,12 @@ export function WorkflowSurfacesSection() {
         <div className="kda-section-header">
           <span className="kda-eyebrow">Four Unified Surfaces</span>
           <h2 className="kda-section-title">
-            Every layer of Kadena, compiled from one workspace.
+            Every layer of the Kadena stack, unified.
           </h2>
           <p className="kda-section-desc">
-            The same Rust compiler, VM, and crypto engine powers the{' '}
-            <code>pact</code> CLI, TypeScript &amp; React SDKs, browser
-            Playground, and production Chainweb + Revolution EVM nodes.
+            One deterministic Rust compiler, VM, and cryptographic engine powers
+            the <code>pact</code> CLI, TypeScript &amp; React SDKs, Browser
+            Playground, and production multi-chain Pact + EVM nodes.
           </p>
         </div>
 

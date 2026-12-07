@@ -670,3 +670,85 @@ html.rp-dark .kda-diagram-svg text.noteText tspan,
 html.dark .kda-diagram-svg text.noteText tspan {
   fill: #d1fae5 !important;
 }
+
+/* ==========================================================================
+   Pure-CSS Automatic Light / Dark Screenshots (Zero Flash)
+   ========================================================================== */
+
+.kda-img-dark {
+  display: none;
+}
+
+.kda-img-light {
+  display: block;
+}
+
+html.rp-dark .kda-img-light,
+html.dark .kda-img-light {
+  display: none;
+}
+
+html.rp-dark .kda-img-dark,
+html.dark .kda-img-dark {
+  display: block;
+}
+
+/* Docs Screenshot Preview Cards */
+.kda-doc-preview-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
+  gap: 18px;
+  margin: 20px 0 28px;
+  align-items: stretch;
+}
+
+.kda-doc-preview-card {
+  margin: 0;
+  border-radius: 14px;
+  border: 1px solid var(--kda-border-strong);
+  background: var(--kda-surface);
+  box-shadow: var(--kda-shadow-sm);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.kda-doc-preview-stage {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background-color: var(--kda-surface-muted);
+  background-image: radial-gradient(var(--kda-grid-dot) 1px, transparent 1px);
+  background-size: 18px 18px;
+  min-height: 300px;
+}
+
+.kda-doc-preview-stage img {
+  max-width: 100%;
+  max-height: 340px;
+  width: auto;
+  height: auto;
+  border-radius: 10px;
+  border: 1px solid var(--kda-border);
+  box-shadow: var(--kda-shadow-md);
+}
+
+.kda-doc-preview-caption {
+  padding: 11px 16px;
+  border-top: 1px solid var(--kda-border);
+  background: var(--kda-surface);
+  font-size: 0.82rem;
+  color: var(--kda-ink-muted);
+}
+
+.kda-doc-preview-caption strong {
+  color: var(--kda-ink);
+}
+
+@media (max-width: 780px) {
+  .kda-doc-preview-grid {
+    grid-template-columns: 1fr;
+  }
+}

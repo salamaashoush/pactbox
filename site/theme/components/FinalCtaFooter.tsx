@@ -20,7 +20,7 @@ export function FinalCtaFooter() {
                 Install <code>pact</code> via <code>pactup</code>, launch the
                 zero-install Browser Playground, or run production Chainweb
                 nodes — with formal verification, ZK targets, TypeScript SDKs,
-                and 98-chain Revolution EVM built right in.
+                and hybrid Pact + EVM infrastructure built right in.
               </p>
             </div>
             <div className="kda-cta-actions-col">
@@ -117,7 +117,7 @@ export function FinalCtaFooter() {
               Operators
             </Link>
             <Link href="/chainweb/revolution-evm" className="kda-footer-link">
-              Revolution EVM
+              Multi-Chain EVM
             </Link>
             <Link href="/reference/cli" className="kda-footer-link">
               CLI

@@ -95,9 +95,15 @@ export function PlaygroundEditorsSection() {
 
           <div className="kda-pg-showcase-media">
             <img
-              src={withBase(activeView.image)}
+              src={withBase(activeView.lightImage)}
               alt={activeView.alt}
-              className="kda-showcase-img kda-pg-screenshot"
+              className="kda-showcase-img kda-pg-screenshot kda-img-light"
+              loading="lazy"
+            />
+            <img
+              src={withBase(activeView.darkImage)}
+              alt={activeView.alt}
+              className="kda-showcase-img kda-pg-screenshot kda-img-dark"
               loading="lazy"
             />
           </div>

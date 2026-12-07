@@ -1,3 +1,4 @@
+import { withBase } from '@rspress/core/runtime';
 import { Link } from '@rspress/core/theme';
 import { useState } from 'react';
 import { SDK_STACK_TABS } from '../data/landingData';
@@ -7,44 +8,79 @@ import { handleTabListKeyDown } from './useTabListKeys';
 
 const SDK_TAB_IDS = SDK_STACK_TABS.map((t) => t.id);
 
-const WALLET_PRESETS = [
-  { name: 'kadena', accent: '#10b981' },
-  { name: 'midnight', accent: '#38bdf8' },
-  { name: 'emerald', accent: '#059669' },
-  { name: 'violet', accent: '#8b5cf6' },
-  { name: 'default', accent: '#2563eb' },
-  { name: 'minimal', accent: '#64748b' },
+type WalletViewId = 'connect' | 'dev';
+
+interface WalletUiView {
+  readonly id: WalletViewId;
+  readonly label: string;
+  readonly lightImage: string;
+  readonly darkImage: string;
+  readonly alt: string;
+  readonly caption: string;
+}
+
+const WALLET_UI_VIEWS: readonly WalletUiView[] = [
+  {
+    id: 'connect',
+    label: 'Connect Modal',
+    lightImage: '/screenshots/wallet-connect-light.png',
+    darkImage: '/screenshots/wallet-connect-dark.png',
+    alt: 'Shadow DOM Connect Modal from @pact-toolbox/wallet-ui showing Playground Dev Wallet, eckoWALLET, and Chainweaver',
+    caption: 'Zero-CSS-leak ConnectDialog with automatic EIP-6963 discovery.',
+  },
+  {
+    id: 'dev',
+    label: 'Dev Wallet',
+    lightImage: '/screenshots/wallet-dev-light.png',
+    darkImage: '/screenshots/wallet-dev-dark.png',
+    alt: 'Shadow DOM Dev Wallet panel from @pact-toolbox/wallet-ui/dev showing pre-funded accounts, balances, and signing history',
+    caption: 'Isolated Web Worker keystore with Ed25519 & SLH-DSA signing.',
+  },
 ];
 
-const WALLET_ADAPTERS = [
-  { name: 'Ecko', pkg: '@pact-toolbox/wallet-ecko', kind: 'Extension' },
+const WALLET_VIEW_IDS: readonly WalletViewId[] = WALLET_UI_VIEWS.map(
+  (v) => v.id,
+);
+
+const DEV_WALLET_HIGHLIGHTS = [
   {
-    name: 'Chainweaver',
-    pkg: '@pact-toolbox/wallet-chainweaver',
-    kind: 'Desktop / Web',
+    title: 'Worker-Isolated Argon2id',
+    detail: 'Keys unlock inside a dedicated Web Worker; lock() clears memory.',
   },
   {
-    name: 'WalletConnect',
-    pkg: '@pact-toolbox/wallet-walletconnect',
-    kind: 'QR / Mobile',
+    title: 'Ed25519 (k:) & SLH-DSA (q:)',
+    detail: 'Sign classical and NIST FIPS 205 post-quantum accounts natively.',
   },
-  { name: 'Magic', pkg: '@pact-toolbox/wallet-magic', kind: 'Embedded' },
   {
-    name: 'Dev Wallet',
-    pkg: '@pact-toolbox/wallet-dev',
-    kind: 'Ed25519 + SLH-DSA',
+    title: 'Rust mainnet01 Gate',
+    detail: 'Mainnet signing is unconditionally refused inside Rust WASM.',
   },
 ];
+
+const WALLET_ADAPTER_NAMES = [
+  'eckoWALLET',
+  'Chainweaver',
+  'WalletConnect',
+  'Magic',
+  'Dev Wallet',
+];
+
+const BUNDLER_NAMES = ['Vite', 'Rsbuild', 'Next.js', 'Rspack', 'webpack'];
 
 export function SdkStackSection() {
   const [activeTabId, setActiveTabId] = useState(SDK_STACK_TABS[0]!.id);
+  const [walletViewId, setWalletViewId] = useState<WalletViewId>('connect');
   const codeCopy = useCopyToClipboard();
 
   const activeTab =
     SDK_STACK_TABS.find((t) => t.id === activeTabId) ?? SDK_STACK_TABS[0]!;
+  const activeWalletView =
+    WALLET_UI_VIEWS.find((v) => v.id === walletViewId) ?? WALLET_UI_VIEWS[0]!;
 
   const tabElId = (id: string) => `kda-sdk-tab-${id}`;
   const panelId = 'kda-sdk-panel';
+  const walletTabElId = (id: WalletViewId) => `kda-wallet-ui-tab-${id}`;
+  const walletPanelId = 'kda-wallet-ui-panel';
 
   const selectTab = (id: string) => {
     setActiveTabId(id);
@@ -147,55 +183,133 @@ export function SdkStackSection() {
             </div>
           </div>
 
-          {/* Right: Shadow DOM Wallet & Bundler Matrix Card */}
-          <aside className="kda-sdk-card">
-            <div className="kda-sdk-card-head">
-              <span className="kda-eyebrow">Zero-CSS-Leak UI &amp; Adapters</span>
-              <h3 className="kda-sdk-card-title">
-                Shadow DOM <code>@pact-toolbox/wallet-ui</code>
-              </h3>
-              <p className="kda-sdk-card-desc">
-                Isolated styles never collide with your app CSS. Supports both
-                Ed25519 (<code>k:</code>) and post-quantum SLH-DSA (
-                <code>q:</code>) accounts out of the box.
-              </p>
-            </div>
-
-            <div className="kda-theme-chips" aria-label="6 built-in wallet UI themes">
-              {WALLET_PRESETS.map((preset) => (
-                <span key={preset.name} className="kda-theme-chip">
-                  <span
-                    className="kda-theme-swatch"
-                    style={{ backgroundColor: preset.accent }}
-                    aria-hidden="true"
-                  />
-                  {preset.name}
+          {/* Right: Interactive Shadow DOM Wallet UI Visual Showcase */}
+          <aside className="kda-wallet-showcase">
+            <div className="kda-wallet-bar">
+              <div className="kda-wallet-chrome">
+                <span className="kda-wallet-pkg">
+                  @pact-toolbox/wallet-ui · Shadow DOM
                 </span>
-              ))}
+                <span className="kda-wallet-eip-pill">EIP-6963</span>
+              </div>
+
+              <div
+                className="kda-wallet-tabs"
+                role="tablist"
+                aria-label="Shadow DOM Wallet UI previews"
+              >
+                {WALLET_UI_VIEWS.map((view) => {
+                  const isActive = view.id === activeWalletView.id;
+                  return (
+                    <button
+                      key={view.id}
+                      id={walletTabElId(view.id)}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      aria-controls={walletPanelId}
+                      tabIndex={isActive ? 0 : -1}
+                      className={`kda-wallet-tab${isActive ? ' is-active' : ''}`}
+                      onClick={() => setWalletViewId(view.id)}
+                      onKeyDown={(e) =>
+                        handleTabListKeyDown(
+                          e,
+                          WALLET_VIEW_IDS,
+                          activeWalletView.id,
+                          setWalletViewId,
+                          walletTabElId,
+                        )
+                      }
+                    >
+                      {view.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            <div className="kda-adapter-list">
-              {WALLET_ADAPTERS.map((adapter) => (
-                <div key={adapter.name} className="kda-adapter-row">
-                  <div>
-                    <div className="kda-adapter-name">{adapter.name}</div>
-                    <code className="kda-adapter-pkg">{adapter.pkg}</code>
-                  </div>
-                  <span className="kda-adapter-kind">{adapter.kind}</span>
+            <div
+              id={walletPanelId}
+              role="tabpanel"
+              aria-labelledby={walletTabElId(activeWalletView.id)}
+              className={`kda-wallet-stage${activeWalletView.id === 'dev' ? ' is-dev' : ''}`}
+            >
+              {activeWalletView.id === 'connect' ? (
+                <div className="kda-wallet-frame kda-wallet-frame-connect">
+                  <img
+                    src={withBase(activeWalletView.lightImage)}
+                    alt={activeWalletView.alt}
+                    className="kda-wallet-img kda-img-light"
+                    loading="lazy"
+                  />
+                  <img
+                    src={withBase(activeWalletView.darkImage)}
+                    alt={activeWalletView.alt}
+                    className="kda-wallet-img kda-img-dark"
+                    loading="lazy"
+                  />
                 </div>
-              ))}
+              ) : (
+                <div className="kda-wallet-dev-layout">
+                  <div className="kda-wallet-frame kda-wallet-frame-dev">
+                    <img
+                      src={withBase(activeWalletView.lightImage)}
+                      alt={activeWalletView.alt}
+                      className="kda-wallet-img-dev kda-img-light"
+                      loading="lazy"
+                    />
+                    <img
+                      src={withBase(activeWalletView.darkImage)}
+                      alt={activeWalletView.alt}
+                      className="kda-wallet-img-dev kda-img-dark"
+                      loading="lazy"
+                    />
+                  </div>
+                  <div className="kda-wallet-dev-specs">
+                    {DEV_WALLET_HIGHLIGHTS.map((item) => (
+                      <div key={item.title} className="kda-wallet-spec-card">
+                        <div className="kda-wallet-spec-title">
+                          <span className="kda-highlight-dot" aria-hidden="true" />
+                          <span>{item.title}</span>
+                        </div>
+                        <p className="kda-wallet-spec-detail">{item.detail}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <div className="kda-wallet-stage-caption">
+                <span>{activeWalletView.caption}</span>
+                <Link href="/sdk/wallets" className="kda-inline-link">
+                  Wallet Docs <span aria-hidden="true">→</span>
+                </Link>
+              </div>
             </div>
 
-            <div className="kda-bundler-strip">
-              <span className="kda-bundler-label">Bundlers &amp; Test Runners</span>
-              <div className="kda-bundler-pills">
-                <span>Vite</span>
-                <span>Rsbuild (pluginPactToolbox)</span>
-                <span>Next.js</span>
-                <span>Rspack</span>
-                <span>webpack</span>
-                <span>Vitest</span>
-                <span>Rstest</span>
+            <div className="kda-wallet-footer">
+              <div className="kda-wallet-cap-row">
+                <span className="kda-wallet-cap-label">5 Adapters</span>
+                <div className="kda-wallet-cap-pills">
+                  {WALLET_ADAPTER_NAMES.map((name) => (
+                    <span key={name} className="kda-wallet-cap-pill">
+                      {name}
+                    </span>
+                  ))}
+                  <span className="kda-wallet-cap-pill is-accent">
+                    6 theme presets
+                  </span>
+                </div>
+              </div>
+
+              <div className="kda-wallet-cap-row">
+                <span className="kda-wallet-cap-label">5 Bundlers</span>
+                <div className="kda-wallet-cap-pills">
+                  {BUNDLER_NAMES.map((name) => (
+                    <span key={name} className="kda-wallet-cap-pill">
+                      {name}
+                    </span>
+                  ))}
+                </div>
               </div>
             </div>
           </aside>

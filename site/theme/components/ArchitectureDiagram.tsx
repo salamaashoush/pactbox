@@ -18,21 +18,21 @@ const CORE_ENGINE_STAGES = [
 
 const BOTTOM_TARGETS = [
   {
-    name: '20-Chain Pact',
+    name: 'Multi-Chain Pact',
     badge: 'L1 Parity',
     detail: 'mainnet01 · testnet04 · testnet06 · development',
     accent: 'emerald' as const,
   },
   {
-    name: '98-Chain Revolution EVM',
+    name: 'Native EVM Chains',
     badge: 'reth v2.11.0',
-    detail: 'evm-development & evm-testnet · 0x420 SPV precompile',
+    detail: 'Embedded reth v2.11.0 · JSON-RPC 2.0 · 0x420 SPV',
     accent: 'cyan' as const,
   },
   {
-    name: 'BN254 Groth16 & Midnight',
+    name: 'ZK & Midnight',
     badge: 'Multi-Target ZK',
-    detail: 'R1CS / ACIR Pact verifier & Midnight MoonIr',
+    detail: 'BN254 Groth16 Pact verifier & Midnight MoonIr',
     accent: 'cyan' as const,
   },
   {
@@ -48,15 +48,14 @@ export function ArchitectureDiagram() {
     <section className="kda-section kda-section-alt" id="architecture">
       <div className="kda-container">
         <div className="kda-section-header">
-          <span className="kda-eyebrow">One Implementation Per Concern</span>
+          <span className="kda-eyebrow">Unified Architecture</span>
           <h2 className="kda-section-title">
-            54 Rust crates. Zero shadow parsers. One source of truth.
+            One deterministic engine. Every developer surface.
           </h2>
           <p className="kda-section-desc">
-            Every developer surface flows into one Rust 2024 compiler, VM, and
-            cryptography core — targeting 20-chain Pact, 98-chain Revolution EVM
-            with embedded <code>reth v2.11.0</code>, BN254 Groth16, Midnight{' '}
-            <code>MoonIr</code>, and production Chainweb infrastructure.
+            CLI tools, language servers, TypeScript SDKs, Browser Playground,
+            and production nodes share a single Pact 5 compiler, VM, and
+            cryptographic core.
           </p>
         </div>
 
@@ -207,7 +206,7 @@ export function ArchitectureDiagram() {
             <span aria-hidden="true">→</span>
           </Link>
           <Link href="/chainweb/revolution-evm" className="kda-inline-link">
-            Explore Revolution EVM 98-Chain Graph
+            Explore Hybrid Pact &amp; EVM Graph
             <span aria-hidden="true">→</span>
           </Link>
         </div>

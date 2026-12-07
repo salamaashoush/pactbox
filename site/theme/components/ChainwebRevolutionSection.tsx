@@ -6,16 +6,13 @@ export function ChainwebRevolutionSection() {
     <section className="kda-section kda-section-alt" id="chainweb">
       <div className="kda-container">
         <div className="kda-section-header">
-          <span className="kda-eyebrow">Chainweb &amp; Revolution EVM</span>
+          <span className="kda-eyebrow">Production Infrastructure</span>
           <h2 className="kda-section-title">
-            Complete multi-chain node, EVM, mining, and indexing stack.
+            Run high-throughput multi-chain nodes, miners, and indexers.
           </h2>
           <p className="kda-section-desc">
-            Four production Rust binaries — keeping <code>mainnet01</code>,{' '}
-            <code>testnet04</code>, <code>testnet06</code>, and{' '}
-            <code>development</code> byte-identical to Chainweb 3.2.1 while
-            scaling to 98-chain Revolution EVM with embedded{' '}
-            <code>reth v2.11.0</code>.
+            Production-hardened Rust binaries for operating validating Pact and
+            EVM chains, mining pools, and real-time GraphQL APIs.
           </p>
         </div>
 
@@ -61,7 +58,7 @@ export function ChainwebRevolutionSection() {
             <span aria-hidden="true">→</span>
           </Link>
           <Link href="/chainweb/revolution-evm" className="kda-inline-link">
-            Revolution EVM 98-Chain Spec
+            Hybrid Pact &amp; EVM Architecture
             <span aria-hidden="true">→</span>
           </Link>
           <Link href="/chainweb/node" className="kda-inline-link">
