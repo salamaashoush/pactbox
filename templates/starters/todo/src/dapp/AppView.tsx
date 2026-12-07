@@ -198,7 +198,7 @@ export function AppView() {
         {!isConnected ? (
           <div style={ui.empty}>Connect a wallet to view and manage your on-chain todos.</div>
         ) : error !== null ? (
-          <div style={{ ...ui.empty, color: "#f87171", borderColor: "rgba(239, 68, 68, 0.35)" }}>
+          <div style={{ ...ui.empty, color: "#f87171", border: "1px dashed rgba(239, 68, 68, 0.35)" }}>
             {error.message}
           </div>
         ) : visibleTodos.length === 0 ? (

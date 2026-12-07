@@ -407,7 +407,7 @@ export function AppView() {
                     style={{
                       ...ui.ghostBtn,
                       ...(durationSec === preset.seconds
-                        ? { borderColor: "var(--dapp-accent, #2563eb)", color: "#60a5fa" }
+                        ? { border: "1px solid var(--dapp-accent, #2563eb)", color: "#60a5fa" }
                         : {}),
                     }}
                   >

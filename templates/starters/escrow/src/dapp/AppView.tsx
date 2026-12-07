@@ -290,7 +290,7 @@ export function AppView() {
                 onClick={() => setFilter(kind)}
                 style={{
                   ...ui.ghostBtn,
-                  ...(filter === kind ? { borderColor: "var(--dapp-accent, #2563eb)", color: "#60a5fa" } : {}),
+                  ...(filter === kind ? { border: "1px solid var(--dapp-accent, #2563eb)", color: "#60a5fa" } : {}),
                 }}
               >
                 {kind === "all" ? "All" : kind === "open" ? "Open" : kind === "mine" ? "Mine" : "Settled"}
@@ -354,7 +354,7 @@ export function AppView() {
                     style={{
                       ...ui.ghostBtn,
                       ...(durationSec === opt.seconds
-                        ? { borderColor: "var(--dapp-accent, #2563eb)", color: "#60a5fa" }
+                        ? { border: "1px solid var(--dapp-accent, #2563eb)", color: "#60a5fa" }
                         : {}),
                     }}
                   >

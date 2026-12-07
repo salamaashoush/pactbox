@@ -367,7 +367,7 @@ export function AppView() {
                   ...ui.item,
                   textAlign: "left",
                   cursor: "pointer",
-                  borderColor: isActive ? "var(--dapp-accent, #2563eb)" : "var(--dapp-border, #27272a)",
+                  border: `1px solid ${isActive ? "var(--dapp-accent, #2563eb)" : "var(--dapp-border, #27272a)"}`,
                   background: isActive ? "rgba(37, 99, 235, 0.1)" : "var(--dapp-bg, #09090b)",
                 }}
               >
@@ -622,7 +622,7 @@ export function AppView() {
         {panel === "holders" && (
           <div style={ui.stack}>
             {holdersRead.error !== null ? (
-              <div style={{ ...ui.empty, color: "#f87171", borderColor: "rgba(239, 68, 68, 0.35)" }}>
+              <div style={{ ...ui.empty, color: "#f87171", border: "1px dashed rgba(239, 68, 68, 0.35)" }}>
                 {holdersRead.error.message}
               </div>
             ) : sortedHolders.length === 0 ? (

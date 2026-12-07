@@ -498,7 +498,7 @@ export function AppView() {
           </div>
 
           {nftsRead.error !== null ? (
-            <div style={{ ...ui.empty, color: "#f87171", borderColor: "rgba(239, 68, 68, 0.35)" }}>
+            <div style={{ ...ui.empty, color: "#f87171", border: "1px dashed rgba(239, 68, 68, 0.35)" }}>
               {nftsRead.error.message}
             </div>
           ) : visibleNfts.length === 0 ? (

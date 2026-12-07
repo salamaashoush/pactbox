@@ -2,13 +2,13 @@ import { useCallback, useMemo, useState } from "react";
 import { useAccount, useLocalRead, useSendTransaction } from "@pact-toolbox/react";
 import { type Transaction, keyset } from "@pact-toolbox/wasm";
 
-import { coin, {{camel_name}} } from "../pact/index.js";
+import { coin, {{camel_name}} as todoContract } from "../pact/index.js";
 import type { Todo } from "../pact/{{name}}.js";
 import { type TxStatus, formatTxError, formatTxOutcome } from "./ui.js";
 
 export type { Todo };
 
-export const MAX_TITLE_LENGTH = Number({{camel_name}}.constants.MAX_TITLE_LENGTH);
+export const MAX_TITLE_LENGTH = Number(todoContract.constants.MAX_TITLE_LENGTH);
 
 const MAX_ACTIVITY = 5;
 
@@ -41,7 +41,7 @@ export function useTodos(onRequireWallet: () => void) {
   const [isClearing, setIsClearing] = useState(false);
 
   const read = useLocalRead<readonly Todo[]>(
-    () => (address !== null ? {{camel_name}}.getTodos(address) : null),
+    () => (address !== null ? todoContract.getTodos(address) : null),
     [address],
     { enabled: isConnected && address !== null, keepPreviousData: true },
   );
@@ -61,7 +61,7 @@ export function useTodos(onRequireWallet: () => void) {
       try {
         const tx = call(address, publicKey).signer(publicKey, [
           coin.cap.GAS(),
-          {{camel_name}}.cap.OWNER(address, id),
+          todoContract.cap.OWNER(address, id),
         ]);
         const outcome = await send(tx);
         setStatus(formatTxOutcome(label, outcome));
@@ -88,7 +88,7 @@ export function useTodos(onRequireWallet: () => void) {
       }
       const id = newId();
       return runChange(`Added "${title}"`, id, (owner, key) =>
-        {{camel_name}}.createTodo(owner, id, title, keyset([key])),
+        todoContract.createTodo(owner, id, title, keyset([key])),
       );
     },
     [runChange],
@@ -97,7 +97,7 @@ export function useTodos(onRequireWallet: () => void) {
   const toggle = useCallback(
     (todo: Todo) =>
       runChange(todo.completed ? `Reopened "${todo.title}"` : `Completed "${todo.title}"`, todo.id, (owner) =>
-        {{camel_name}}.toggleTodo(owner, todo.id),
+        todoContract.toggleTodo(owner, todo.id),
       ),
     [runChange],
   );
@@ -112,7 +112,7 @@ export function useTodos(onRequireWallet: () => void) {
       }
       if (title === todo.title) return true;
       return runChange(`Renamed to "${title}"`, todo.id, (owner) =>
-        {{camel_name}}.renameTodo(owner, todo.id, title),
+        todoContract.renameTodo(owner, todo.id, title),
       );
     },
     [runChange],
@@ -120,7 +120,7 @@ export function useTodos(onRequireWallet: () => void) {
 
   const remove = useCallback(
     (todo: Todo) =>
-      runChange(`Removed "${todo.title}"`, todo.id, (owner) => {{camel_name}}.removeTodo(owner, todo.id)),
+      runChange(`Removed "${todo.title}"`, todo.id, (owner) => todoContract.removeTodo(owner, todo.id)),
     [runChange],
   );
 
@@ -136,7 +136,7 @@ export function useTodos(onRequireWallet: () => void) {
       let cleared = 0;
       for (const todo of done) {
         const ok = await runChange(`Cleared "${todo.title}"`, todo.id, (owner) =>
-          {{camel_name}}.removeTodo(owner, todo.id),
+          todoContract.removeTodo(owner, todo.id),
         );
         if (!ok) break;
         cleared += 1;
