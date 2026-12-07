@@ -136,6 +136,7 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
   let mut lock = DevLock::acquire(lock_path, &root)?;
 
   let files = ProjectFiles::load(&root).map_err(|e| e.to_string())?;
+  let mut seen = stamps(&root);
   let name = network(&files.manifest, args.network.as_deref(), true)?;
   let net = files.manifest.networks[&name].clone();
   let NetworkKind::Local(local) = &net.kind else {
@@ -206,9 +207,9 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
   };
   let mut revision: u64 = 0;
   let namespace = deploy_and_sync(&files, &name, &options, &dev, style, &events, &mut revision)?;
-  // Snapshot watched files after the initial deploy + codegen sync so
-  // generated files and deploy journal writes never trigger a redundant pass.
-  let seen = stamps(&root);
+  // Refresh only `.pact/deployments/` stamps written by the deploy itself so
+  // user edits saved while `pact dev` started are still picked up immediately.
+  sync_deployment_stamps(&mut seen, &root);
   events.mark_ready();
   crate::outln!("Watching for changes; Ctrl-C stops the network.");
   let mut watcher = Watcher {
@@ -262,6 +263,7 @@ impl Watcher<'_> {
       if now == self.seen {
         continue;
       }
+      self.seen = now;
       match ProjectFiles::load(self.root) {
         Ok(files) => {
           let deployed = deploy_and_sync(
@@ -276,17 +278,24 @@ impl Watcher<'_> {
           if deployed.is_some() {
             self.namespace = deployed;
           }
-          // Refresh after deploy + codegen so outputs written by sync_project
-          // and the deploy journal do not trigger a second pass 300ms later.
-          self.seen = stamps(self.root);
+          // Refresh only `.pact/deployments/` stamps written by the deploy itself.
+          sync_deployment_stamps(&mut self.seen, self.root);
         },
         Err(e) => {
-          self.seen = now;
           eprintln!("pact: {e}");
           let (file, line, col) = load_error_location(&e);
           self.events.failed(file, line, col, e.to_string());
         },
       }
+    }
+  }
+}
+
+fn sync_deployment_stamps(seen: &mut std::collections::BTreeMap<String, std::time::SystemTime>, root: &Path) {
+  seen.retain(|k, _| !k.starts_with(".pact/deployments/"));
+  for (k, v) in stamps(root) {
+    if k.starts_with(".pact/deployments/") {
+      seen.insert(k, v);
     }
   }
 }
