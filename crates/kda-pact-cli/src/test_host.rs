@@ -484,12 +484,21 @@ fn local_info(files: &ProjectFiles, network: &str, chains: Vec<u32>, namespace: 
   let project = files.manifest.project.as_ref().map_or("", |p| p.name.as_str());
   let home_namespace = files.manifest.project.as_ref().map(|p| p.namespace.clone());
   let mut bindings = BTreeMap::new();
+  if let Ok(Some(resolution)) = kda_pact_packages::locked(&files.root) {
+    for pkg in &resolution.packages {
+      if let Some(meta) = &pkg.package {
+        bindings
+          .entry(meta.namespace.clone())
+          .or_insert_with(|| meta.namespace.clone());
+      }
+    }
+  }
   if let (Some(home), Some(ns)) = (&home_namespace, &namespace) {
     bindings.insert(home.clone(), ns.clone());
   }
   for (alias, target) in &net.bind {
     if let NamespaceTarget::Name(n) = target {
-      bindings.entry(alias.clone()).or_insert_with(|| n.clone());
+      bindings.insert(alias.clone(), n.clone());
     }
   }
   let mut accounts = genesis_accounts();

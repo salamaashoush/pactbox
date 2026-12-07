@@ -303,7 +303,12 @@ export function pactDomain(
     const home = meta?.namespace || meta?.name || playground.project().name;
     const rep = report();
     const namespace = rep !== undefined && "namespace" in rep && rep.namespace ? rep.namespace : home;
-    return { bindings: { [home]: namespace }, namespace };
+    const bindings: Record<string, string> = { [home]: namespace };
+    if (meta?.hasDependencies) {
+      bindings["kip"] = "kip";
+      bindings["marmalade-v2"] = "marmalade-v2";
+    }
+    return { bindings, namespace };
   };
   /** The in-browser node as the preview reaches it, with its development accounts. */
   const localPreviewNetwork = () => {

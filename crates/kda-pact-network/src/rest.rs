@@ -20,7 +20,7 @@ use kda_chainweb_payload::{MinimalPayload, PayloadHash, PayloadWithOutputs};
 #[cfg(feature = "evm")]
 use kda_chainweb_rest::EventProofError;
 use kda_chainweb_rest::{Backend, Internal, Refused, SpvFailure};
-use kda_chainweb_spv::OutputProof;
+use kda_chainweb_spv::{OutputProof, ProofError};
 use kda_chainweb_version::{ChainId, ChainwebVersion, ProviderKind};
 use kda_pact_api::{Command, CommandResult, LocalOptions};
 use kda_pact_crypto::PactHash;
@@ -606,7 +606,17 @@ impl Backend for NetworkBackend {
   fn spv(&self, chain: ChainId, key: &PactHash, target: ChainId) -> Result<OutputProof, SpvFailure> {
     let key = *key;
     self
-      .call(move |net| net.spv_proof(chain, &key, target).map_err(SpvFailure::Proof))
+      .mutate(move |net| match net.spv_proof(chain, &key, target) {
+        Ok(proof) => Ok(proof),
+        Err(ProofError::TargetNotReachable) if matches!(net.mining(), crate::Mining::OnDemand(_)) => {
+          match net.mine_spv_proof(chain, &key, target) {
+            Ok(proof) => Ok(proof),
+            Err(crate::NetworkError::Proof(p)) => Err(SpvFailure::Proof(p)),
+            Err(e) => Err(SpvFailure::Internal(Internal(e.to_string()))),
+          }
+        },
+        Err(p) => Err(SpvFailure::Proof(p)),
+      })
       .map_err(SpvFailure::Internal)?
   }
 

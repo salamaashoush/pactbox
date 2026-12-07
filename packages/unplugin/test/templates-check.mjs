@@ -1,9 +1,10 @@
-// Scaffolds every app template with `pact new`, installs it against the
-// workspace's built packages, builds it for production against testnet
-// with its own bundler, and scans the output for development secrets. The
-// vanilla project is also built through the Rspack and webpack adapters,
-// which no template uses. Needs network access for npm and every package
-// built (`just templates-check` does both).
+// Scaffolds every shell/bundler combination and all 7 full-stack starters with
+// `pact new`, installs them against the workspace's built packages, typechecks
+// with `tsc --noEmit`, runs `pact test` (both `.repl` and Vitest/Rstest JS
+// tests), builds for production against testnet with each template's own
+// bundler (plus Rspack and webpack for vanilla), and scans the output for
+// development secrets. Needs network access for npm and every package built
+// (`just templates-check` does both).
 //
 //   node templates-check.mjs [TEMPLATE]...
 
@@ -19,10 +20,16 @@ const work = join(realpathSync(join(root, "target")), "templates-check");
 const pact = join(root, "packages/toolchain/dist/node/bin/pact.mjs");
 
 const TEMPLATES = {
-  "react-vite": { flags: ["--framework", "react", "--bundler", "vite"], out: ["dist"] },
-  "vanilla-vite": { flags: ["--framework", "vanilla", "--bundler", "vite"], out: ["dist"] },
-  "react-rsbuild": { flags: ["--framework", "react", "--bundler", "rsbuild"], out: ["dist"] },
-  next: { flags: ["--framework", "next"], out: [".next"] },
+  "react-vite": { flags: ["--template", "todo", "--framework", "react", "--bundler", "vite", "--test", "vitest"], out: ["dist"] },
+  "vanilla-vite": { flags: ["--template", "todo", "--framework", "vanilla", "--bundler", "vite", "--test", "vitest"], out: ["dist"] },
+  "react-rsbuild": { flags: ["--template", "todo", "--framework", "react", "--bundler", "rsbuild", "--test", "rstest"], out: ["dist"] },
+  next: { flags: ["--template", "todo", "--framework", "next", "--test", "vitest"], out: [".next"] },
+  token: { flags: ["--template", "token", "--framework", "react", "--bundler", "vite", "--test", "vitest"], out: ["dist"] },
+  nft: { flags: ["--template", "nft", "--framework", "react", "--bundler", "vite", "--test", "vitest"], out: ["dist"] },
+  escrow: { flags: ["--template", "escrow", "--framework", "react", "--bundler", "vite", "--test", "vitest"], out: ["dist"] },
+  crowdfund: { flags: ["--template", "crowdfund", "--framework", "react", "--bundler", "vite", "--test", "vitest"], out: ["dist"] },
+  multisig: { flags: ["--template", "multisig", "--framework", "react", "--bundler", "vite", "--test", "vitest"], out: ["dist"] },
+  amm: { flags: ["--template", "amm", "--framework", "react", "--bundler", "vite", "--test", "vitest"], out: ["dist"] },
 };
 
 const PACKAGES = [
@@ -37,6 +44,9 @@ const PACKAGES = [
   "wallet-ui/dist",
   "dev-wallet/dist",
   "react/dist",
+  "test/dist",
+  "vitest/dist",
+  "rstest/dist",
 ];
 
 // The versions the Rspack and webpack builds of the vanilla project use.
@@ -140,11 +150,13 @@ for (const template of templates) {
   const dir = join(work, name);
   console.log(`\n== ${template}`);
   try {
-    run("node", [pact, "new", name, ...flags, "--test", "none", "--no-install", "--no-git", "-y"], work);
+    run("node", [pact, "new", name, ...flags, "--no-install", "--no-git", "-y"], work);
     appendFileSync(join(dir, "pact.toml"), TESTNET);
     const vanilla = template === "vanilla-vite";
     link(dir, vanilla ? BUNDLERS : {});
     run("npm", ["install", "--no-audit", "--no-fund", "--loglevel=error"], dir);
+    run("npx", ["tsc", "--noEmit"], dir);
+    run("node", [pact, "test"], dir);
     run("npm", ["run", "build"], dir, { PACT_NETWORK: "testnet" });
     const outputs = [...out];
     if (vanilla) {
@@ -161,4 +173,4 @@ if (failures.length > 0) {
   console.error(`\ntemplates failing:\n  ${failures.join("\n  ")}`);
   process.exit(1);
 }
-console.log(`\nall ${templates.length} templates built and scanned clean`);
+console.log(`\nall ${templates.length} templates typechecked, tested, built, and scanned clean`);

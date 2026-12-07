@@ -222,7 +222,7 @@ secrets-check *args: runtime toolchain
 templates-check *templates: runtime toolchain dev-wallet
   #!/usr/bin/env bash
   set -euo pipefail
-  for pkg in wallet wallet-ecko wallet-chainweaver wallet-dev; do
+  for pkg in wallet wallet-ecko wallet-chainweaver wallet-dev test vitest rstest; do
     node "packages/$pkg/build.mjs" --tsc {{tsc}}
   done
   node packages/wallet-ui/build.mjs --tsc {{tsc}}

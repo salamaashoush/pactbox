@@ -9,6 +9,7 @@ import {
 import {
   type Guard,
   type PactDecimal,
+  type Transaction,
   decimal,
   formatDecimal,
   keyset,
@@ -269,7 +270,7 @@ export function AppView() {
     const signer = requireWallet();
     if (!signer) return;
     const vaultId = proposal["vault-id"];
-    const tx =
+    const tx: Transaction<unknown> =
       action === "approve"
         ? {{camel_name}}.approve(proposal.id, signer.account)
         : action === "revoke"

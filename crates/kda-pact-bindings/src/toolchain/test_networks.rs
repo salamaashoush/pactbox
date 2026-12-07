@@ -74,6 +74,10 @@ pub(crate) fn base(files: &BTreeMap<String, String>, now_micros: i64, post_quant
   let project_name = project.manifest.project.as_ref().map_or("", |p| p.name.as_str());
   let home = project.manifest.project.as_ref().map(|p| p.namespace.clone());
   let mut bindings = BTreeMap::new();
+  if super::marmalade::is_needed(&project.manifest) {
+    bindings.insert("kip".to_owned(), "kip".to_owned());
+    bindings.insert("marmalade-v2".to_owned(), "marmalade-v2".to_owned());
+  }
   if let (Some(home), Some(ns)) = (&home, &report.namespace) {
     bindings.insert(home.clone(), ns.clone());
   }

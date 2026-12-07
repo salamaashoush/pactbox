@@ -176,6 +176,21 @@ fn build_network_entry(
   let journal_ns = journal.as_ref().map(Journal::namespaces).unwrap_or_default();
   let resolved_ns = resolve_namespace(home_namespace, &net_cfg.namespace, journal.as_ref(), &journal_ns);
   let mut bindings = std::collections::BTreeMap::new();
+  if let Ok(Some(resolution)) = kda_pact_packages::locked(project_root) {
+    for pkg in &resolution.packages {
+      if let Some(meta) = &pkg.package {
+        let target = if local {
+          meta.namespace.clone()
+        } else {
+          meta
+            .deployed
+            .get(&network_id)
+            .map_or_else(|| meta.namespace.clone(), |d| d.namespace.clone())
+        };
+        bindings.insert(meta.namespace.clone(), Js::String(target));
+      }
+    }
+  }
   for (alias, target) in &journal_ns {
     bindings.insert(alias.clone(), Js::String(target.clone()));
   }

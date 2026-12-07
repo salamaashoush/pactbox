@@ -320,7 +320,7 @@ export function AppView() {
     }
   }
 
-  async function handleListNft(nft: NftRecord) {
+  async function handleListNft(item: NftRecord) {
     const wallet = requireWallet();
     if (wallet === null) return;
 
@@ -332,8 +332,8 @@ export function AppView() {
 
     try {
       const priceDec = decimal(trimmedPrice);
-      const tokenId = nft["token-id"];
-      setStatus({ tone: "info", text: `Listing "${nft.name}" for ${trimmedPrice} KDA…` });
+      const tokenId = item["token-id"];
+      setStatus({ tone: "info", text: `Listing "${item.name}" for ${trimmedPrice} KDA…` });
       const escrow = await localQuery({{camel_name}}.escrowAccount(tokenId));
       const tx = {{camel_name}}
         .listNft(tokenId, wallet.account, priceDec)
@@ -342,37 +342,37 @@ export function AppView() {
           ledger.cap.TRANSFER(tokenId, wallet.account, escrow, decimal("1.0")),
         ]);
       const outcome = await send(tx, { estimateGas: true });
-      setStatus(formatTxOutcome(`Listed "${nft.name}" for ${trimmedPrice} KDA`, outcome));
+      setStatus(formatTxOutcome(`Listed "${item.name}" for ${trimmedPrice} KDA`, outcome));
       setActiveAction(null);
     } catch (err) {
       setStatus(formatTxError(err));
     }
   }
 
-  async function handleCancelListing(nft: NftRecord) {
+  async function handleCancelListing(item: NftRecord) {
     const wallet = requireWallet();
     if (wallet === null) return;
 
     try {
-      const tokenId = nft["token-id"];
-      setStatus({ tone: "info", text: `Cancelling listing for "${nft.name}"…` });
+      const tokenId = item["token-id"];
+      setStatus({ tone: "info", text: `Cancelling listing for "${item.name}"…` });
       const tx = {{camel_name}}
         .cancelListing(tokenId, wallet.account)
         .signer(wallet.key, [coin.cap.GAS(), {{camel_name}}.cap.SELLER(tokenId, wallet.account)]);
       const outcome = await send(tx, { estimateGas: true });
-      setStatus(formatTxOutcome(`Cancelled listing for "${nft.name}"`, outcome));
+      setStatus(formatTxOutcome(`Cancelled listing for "${item.name}"`, outcome));
     } catch (err) {
       setStatus(formatTxError(err));
     }
   }
 
-  async function handleBuyNft(nft: NftRecord) {
+  async function handleBuyNft(item: NftRecord) {
     const wallet = requireWallet();
     if (wallet === null) return;
 
     try {
-      const tokenId = nft["token-id"];
-      setStatus({ tone: "info", text: `Purchasing "${nft.name}"…` });
+      const tokenId = item["token-id"];
+      setStatus({ tone: "info", text: `Purchasing "${item.name}"…` });
       const quote = await localQuery({{camel_name}}.quoteBuy(tokenId, wallet.account));
       const caps: Capability[] = [
         coin.cap.GAS(),
@@ -388,7 +388,7 @@ export function AppView() {
       const outcome = await send(tx, { estimateGas: true });
       setStatus(
         formatTxOutcome(
-          `Bought "${nft.name}" for ${formatDecimal(quote.price, { maxDecimals: 4 })} KDA`,
+          `Bought "${item.name}" for ${formatDecimal(quote.price, { maxDecimals: 4 })} KDA`,
           outcome,
         ),
       );
@@ -397,7 +397,7 @@ export function AppView() {
     }
   }
 
-  async function handleTransferNft(nft: NftRecord) {
+  async function handleTransferNft(item: NftRecord) {
     const wallet = requireWallet();
     if (wallet === null) return;
 
@@ -408,8 +408,8 @@ export function AppView() {
     }
 
     try {
-      const tokenId = nft["token-id"];
-      setStatus({ tone: "info", text: `Transferring "${nft.name}" to ${shortenAccount(recipient)}…` });
+      const tokenId = item["token-id"];
+      setStatus({ tone: "info", text: `Transferring "${item.name}" to ${shortenAccount(recipient)}…` });
       let recipientGuard: Guard;
       try {
         const details = await localQuery(coin.details(recipient));
@@ -428,7 +428,7 @@ export function AppView() {
           ledger.cap.TRANSFER(tokenId, wallet.account, recipient, decimal("1.0")),
         ]);
       const outcome = await send(tx, { estimateGas: true });
-      setStatus(formatTxOutcome(`Transferred "${nft.name}" to ${shortenAccount(recipient)}`, outcome));
+      setStatus(formatTxOutcome(`Transferred "${item.name}" to ${shortenAccount(recipient)}`, outcome));
       setTransferTo("");
       setActiveAction(null);
     } catch (err) {
