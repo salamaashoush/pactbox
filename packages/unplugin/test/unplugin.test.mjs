@@ -232,11 +232,16 @@ describe("@pact-toolbox/unplugin", () => {
         session = await unplugin.ensureDevSession({ root: dir, pactBin, log: () => {} });
         assert.ok(session.endpoint.startsWith("http://127.0.0.1:"));
 
-        // Vite dev virtual modules: network has public accounts only (NO secrets!), dev-wallet has banner hook.
+        // Vite dev virtual modules: network has public accounts only (NO secrets!), exports graphql/explorer & scheme/keysetKey,
+        // and dev-wallet awaits holdDevAccounts before injecting the provider.
         assert.equal(vitePlugin.resolveId?.("virtual:pact-toolbox/network"), "\0virtual:pact-toolbox/network");
         const devNetSrc = vitePlugin.load?.call({ environment: { mode: "dev" } }, "\0virtual:pact-toolbox/network");
         assert.ok(devNetSrc?.includes("http://127.0.0.1:"));
         assert.ok(devNetSrc?.includes("alice"));
+        assert.ok(devNetSrc?.includes("export const graphql ="), "dev virtual network exports graphql");
+        assert.ok(devNetSrc?.includes("export const explorer ="), "dev virtual network exports explorer");
+        assert.ok(devNetSrc?.includes('"scheme":"ED25519"'), "dev public accounts preserve scheme");
+        assert.ok(devNetSrc?.includes('"keysetKey":'), "dev public accounts preserve keysetKey");
         for (const s of info.devSecrets) {
           assert.ok(!devNetSrc?.includes(s), "virtual:pact-toolbox/network must never include secret keys");
         }
@@ -245,6 +250,11 @@ describe("@pact-toolbox/unplugin", () => {
         assert.ok(devWalletSrc?.includes("/dev/events"));
         assert.ok(devWalletSrc?.includes('from "@pact-toolbox/dev-wallet"'), "development builds mount the dev wallet");
         assert.ok(devWalletSrc?.includes("injectDevWalletProvider(wallet"));
+        assert.ok(
+          devWalletSrc.indexOf("await wallet.holdDevAccounts(devAccounts)") <
+            devWalletSrc.indexOf("injectDevWalletProvider(wallet"),
+          "holdDevAccounts must be awaited before injecting the provider so autoReconnect sees populated accounts",
+        );
         assert.ok(
           info.devSecrets.some((s) => devWalletSrc?.includes(s)),
           "the dev wallet holds the local network's published development keys",
@@ -273,7 +283,8 @@ describe("@pact-toolbox/unplugin", () => {
         assert.ok(readFileSync(join(dir, "src/pact/counter.ts"), "utf8").includes("doubleCount"));
         assert.ok(invalidated.includes("\0virtual:pact-toolbox/network"));
 
-        // Break contract syntax -> verify failed SSE reaches Vite hot error overlay.
+        // Break contract syntax -> verify failed SSE reaches Vite hot error overlay,
+        // and fixing the contract sends a full-reload to dismiss the overlay.
         writeFileSync(join(dir, "pact/counter.pact"), "(namespace \"counter\")\n(module counter (");
         const failDeadline = Date.now() + 10_000;
         while (hotErrors.length === 0 && Date.now() < failDeadline) {
@@ -281,6 +292,21 @@ describe("@pact-toolbox/unplugin", () => {
         }
         assert.ok(hotErrors.length >= 1, "Vite error overlay must receive deploy failure");
         assert.equal(hotErrors[0].type, "error");
+
+        const recoverPromise = new Promise((resolve, reject) => {
+          const t = setTimeout(() => reject(new Error("timed out waiting for recovery deployed event")), 10_000);
+          const unsub = session.onDeployed((ev) => {
+            clearTimeout(t);
+            unsub();
+            resolve(ev);
+          });
+        });
+        writeFileSync(join(dir, "pact/counter.pact"), updatedPact);
+        await recoverPromise;
+        assert.ok(
+          hotErrors.some((p) => p.type === "full-reload"),
+          "Vite must send full-reload on deployed after a failed event to dismiss the error overlay",
+        );
 
         // 2. Vite production build (even with NODE_ENV=development!)
         const prevNodeEnv = process.env.NODE_ENV;
@@ -305,6 +331,8 @@ describe("@pact-toolbox/unplugin", () => {
           const prodNetSrc = viteProd.load?.call({ environment: { mode: "build" } }, "\0virtual:pact-toolbox/network");
           assert.ok(prodNetSrc?.includes("testnet06"));
           assert.ok(prodNetSrc?.includes("export const accounts = [];"));
+          assert.ok(prodNetSrc?.includes("export const graphql = null;"));
+          assert.ok(prodNetSrc?.includes("export const explorer = null;"));
           const prodWalletSrc = viteProd.load?.call({ environment: { mode: "build" } }, "\0virtual:pact-toolbox/dev-wallet");
           assert.ok(prodWalletSrc?.includes("return null"));
           assert.ok(!prodWalletSrc?.includes("import "), "production builds import no development wallet code");

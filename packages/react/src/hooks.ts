@@ -14,10 +14,23 @@ import type {
   Wallet,
 } from "@pact-toolbox/wallet";
 import {
+  type AccountRef,
+  type ChainAccount,
   type Command,
+  type Continuation,
+  type CrossChainResult,
+  type CrossChainState,
+  type Guard,
   type LocalOptions,
+  type MetaSpec,
+  type PactDecimal,
+  type PactEvent,
   type Result,
+  Transaction,
   type UnsignedCommand,
+  capability,
+  decimal,
+  decodePayload,
   isSigned,
 } from "@pact-toolbox/wasm";
 
@@ -328,6 +341,12 @@ export interface UseLocalReadOptions {
   readonly enabled?: boolean;
   readonly preflight?: boolean;
   readonly signatureVerification?: boolean;
+  /** Chain ID applied when `buildCommand` returns a `Transaction` without an explicit chainId; defaults to `<PactProvider chainId>`. */
+  readonly chainId?: string | number;
+  /** Automatically re-run the query every `refetchInterval` milliseconds while enabled. */
+  readonly refetchInterval?: number;
+  /** Keep previous `data` and `result` visible while refetching. */
+  readonly keepPreviousData?: boolean;
 }
 
 export interface UseLocalReadResult<R> {
@@ -340,20 +359,28 @@ export interface UseLocalReadResult<R> {
   readonly refetch: () => Promise<void>;
 }
 
+const DEFAULT_LOCAL_READ_GAS_LIMIT = 150_000;
+const RUNTIME_DEFAULT_GAS_LIMIT = 2_500;
+
 /**
  * Declarative read-only `/local` contract query hook. Accepts a builder
- * function returning a typed `Command<R>` (or `null` to skip) and re-runs
- * whenever `deps` change, a transaction lands, or contracts redeploy.
+ * function returning a typed `Command<R>` or `Transaction<R>` (or `null` to
+ * skip) and re-runs whenever `deps` change, a transaction lands, or contracts
+ * redeploy.
  */
 export function useLocalRead<R = unknown>(
-  buildCommand: () => Command<R> | null | undefined,
+  buildCommand: () => Command<R> | Transaction<R> | null | undefined,
   deps: DependencyList = [],
   options: UseLocalReadOptions = {},
 ): UseLocalReadResult<R> {
-  const { client, chainRevision } = usePact();
+  const { client, network, chainId: ctxChainId, chainRevision } = usePact();
+  const { address } = useAccount();
   const enabled = options.enabled ?? true;
   const preflight = options.preflight ?? false;
   const signatureVerification = options.signatureVerification ?? false;
+  const targetChainId = options.chainId !== undefined ? String(options.chainId) : ctxChainId;
+  const refetchInterval = options.refetchInterval;
+  const keepPreviousData = options.keepPreviousData ?? false;
 
   const [data, setData] = useState<R | null>(null);
   const [result, setResult] = useState<Result<R> | null>(null);
@@ -363,140 +390,337 @@ export function useLocalRead<R = unknown>(
   const builderRef = useRef(buildCommand);
   builderRef.current = buildCommand;
   const seqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   const refetch = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     const seq = ++seqRef.current;
+
     if (!enabled) {
       setIsLoading(false);
       return;
     }
-    const cmd = builderRef.current();
-    if (cmd === null || cmd === undefined) {
+
+    const builtOrTx = builderRef.current();
+    if (builtOrTx === null || builtOrTx === undefined) {
       setData(null);
       setResult(null);
       setError(null);
       setIsLoading(false);
       return;
     }
+
+    let cmd: Command<R>;
+    if (builtOrTx instanceof Transaction) {
+      const defaultSender = address ?? "sender00";
+      let probe: Command<R> | null = null;
+      try {
+        probe = builtOrTx.build(network);
+      } catch {
+        probe = null;
+      }
+      if (probe === null) {
+        cmd = builtOrTx
+          .meta({ chainId: targetChainId, sender: defaultSender, gasLimit: DEFAULT_LOCAL_READ_GAS_LIMIT })
+          .build(network);
+      } else {
+        const decoded = decodePayload(probe.cmd);
+        const patch: Partial<MetaSpec> = {
+          ...(decoded.sender === "" ? { sender: defaultSender } : {}),
+          ...(decoded.gasLimit === RUNTIME_DEFAULT_GAS_LIMIT ? { gasLimit: DEFAULT_LOCAL_READ_GAS_LIMIT } : {}),
+        };
+        cmd = Object.keys(patch).length > 0 ? builtOrTx.meta(patch).build(network) : probe;
+      }
+    } else {
+      cmd = builtOrTx;
+    }
+
     setIsLoading(true);
     setError(null);
     try {
-      const localOpts: LocalOptions = { preflight, signatureVerification };
+      const localOpts: LocalOptions & { readonly signal: AbortSignal } = {
+        preflight,
+        signatureVerification,
+        signal: controller.signal,
+      };
       const res = await client.local<R>(cmd, localOpts);
-      if (seq !== seqRef.current) return;
+      if (controller.signal.aborted || seq !== seqRef.current) return;
       setResult(res);
       if (res.result.status === "success") {
         setData(res.result.data);
       } else {
-        setData(null);
+        if (!keepPreviousData) setData(null);
         setError(new Error(res.result.error.message));
       }
     } catch (err) {
-      if (seq !== seqRef.current) return;
-      setData(null);
-      setResult(null);
+      if (controller.signal.aborted || seq !== seqRef.current) return;
+      if (!keepPreviousData) {
+        setData(null);
+        setResult(null);
+      }
       setError(err instanceof Error ? err : new Error(String(err)));
     } finally {
-      if (seq === seqRef.current) setIsLoading(false);
+      if (!controller.signal.aborted && seq === seqRef.current) {
+        setIsLoading(false);
+      }
     }
-  }, [client, enabled, preflight, signatureVerification, ...deps]);
+  }, [
+    client,
+    network,
+    targetChainId,
+    address,
+    enabled,
+    preflight,
+    signatureVerification,
+    keepPreviousData,
+    ...deps,
+  ]);
+
+  const prevRefetchRef = useRef(refetch);
 
   useEffect(() => {
+    if (prevRefetchRef.current !== refetch) {
+      prevRefetchRef.current = refetch;
+      if (!keepPreviousData) {
+        setData(null);
+        setResult(null);
+      }
+    }
     void refetch();
-  }, [refetch, chainRevision]);
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, [refetch, chainRevision, keepPreviousData]);
+
+  useEffect(() => {
+    if (!enabled || refetchInterval === undefined || refetchInterval <= 0) return;
+    const timer = setInterval(() => {
+      void refetch();
+    }, refetchInterval);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [enabled, refetchInterval, refetch]);
 
   return { data, result, isLoading, error, refetch };
 }
 
 export type TransactionStatus = "idle" | "signing" | "sending" | "polling" | "success" | "error";
 
+export interface SendOptions {
+  /** Target chain ID when `input` is a `Transaction` without an explicit chainId; defaults to `<PactProvider chainId>`. */
+  readonly chainId?: string | number;
+  /** Run `client.estimateGas` before signing and apply the estimated gasLimit when `input` is a `Transaction`. */
+  readonly estimateGas?: boolean;
+  /** Safety multiplier forwarded to `client.estimateGas` when `estimateGas` is `true` (defaults to `1.25`). */
+  readonly gasMargin?: number;
+  /** Optional AbortSignal to cancel in-flight send/poll requests. */
+  readonly signal?: AbortSignal;
+}
+
 export interface SendTransactionOutcome<R = unknown> {
   readonly requestKey: string;
   readonly result: Result<R>;
   readonly data: R;
   readonly gas: number;
+  readonly events: readonly PactEvent[];
+  readonly continuation: Continuation | null;
 }
 
-export interface UseSendTransactionResult<R = unknown> {
-  readonly send: (command: Command<R> | UnsignedCommand) => Promise<SendTransactionOutcome<R>>;
+export interface UseSendTransactionResult<DefaultR = unknown> {
+  readonly send: <R = DefaultR>(
+    input: Command<R> | Transaction<R> | UnsignedCommand,
+    options?: SendOptions,
+  ) => Promise<SendTransactionOutcome<R>>;
   readonly status: TransactionStatus;
   readonly isPending: boolean;
-  readonly data: R | null;
-  readonly result: Result<R> | null;
+  readonly data: DefaultR | null;
+  readonly result: Result<DefaultR> | null;
   readonly requestKey: string | null;
   readonly gas: number | null;
+  readonly events: readonly PactEvent[];
+  readonly continuation: Continuation | null;
   readonly error: Error | null;
   readonly reset: () => void;
 }
 
 /**
- * Declarative write-transaction hook: signs an unsigned Pact command through
- * the connected wallet, submits it to Chainweb `/send`, polls `/poll` until
- * mined, and automatically refreshes all `useBalance` & `useLocalRead` hooks
- * under `<PactProvider>`.
+ * Declarative write-transaction hook: accepts a built `Command<R>` or a
+ * `Transaction<R>` (auto-applying `chainId`, `sender`, `coin.GAS`, and
+ * optional gas estimation), signs through the connected wallet unless already
+ * signed, submits to `/send`, polls `/poll` until mined, and refreshes all
+ * read hooks under `<PactProvider>`.
  */
-export function useSendTransaction<R = unknown>(): UseSendTransactionResult<R> {
-  const { client, registry, notifyChainMutated } = usePact();
+export function useSendTransaction<DefaultR = unknown>(): UseSendTransactionResult<DefaultR> {
+  const { client, network, chainId: ctxChainId, registry, notifyChainMutated } = usePact();
   const [status, setStatus] = useState<TransactionStatus>("idle");
-  const [data, setData] = useState<R | null>(null);
-  const [result, setResult] = useState<Result<R> | null>(null);
+  const [data, setData] = useState<DefaultR | null>(null);
+  const [result, setResult] = useState<Result<DefaultR> | null>(null);
   const [requestKey, setRequestKey] = useState<string | null>(null);
   const [gas, setGas] = useState<number | null>(null);
+  const [events, setEvents] = useState<readonly PactEvent[]>([]);
+  const [continuation, setContinuation] = useState<Continuation | null>(null);
   const [error, setError] = useState<Error | null>(null);
 
+  const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, []);
+
   const send = useCallback(
-    async (command: Command<R> | UnsignedCommand): Promise<SendTransactionOutcome<R>> => {
-      setStatus("signing");
+    async <R = DefaultR>(
+      input: Command<R> | Transaction<R> | UnsignedCommand,
+      options: SendOptions = {},
+    ): Promise<SendTransactionOutcome<R>> => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      const onExternalAbort = () => controller.abort(options.signal?.reason);
+      if (options.signal !== undefined) {
+        if (options.signal.aborted) {
+          controller.abort(options.signal.reason);
+        } else {
+          options.signal.addEventListener("abort", onExternalAbort, { once: true });
+        }
+      }
+
       setError(null);
       try {
-        const [signed] = await registry.sign([command]);
-        if (!signed) throw new Error("Wallet did not return a signed command");
-        if (!isSigned(signed)) {
-          throw new Error("Command is missing one or more required signatures");
+        let command: Command<R> | UnsignedCommand;
+        if (input instanceof Transaction) {
+          const targetChainId = options.chainId !== undefined ? String(options.chainId) : ctxChainId;
+          const activeAccount = registry.account;
+          const senderAccount = activeAccount?.accountName ?? null;
+          const signerKey = activeAccount?.keys?.[0]?.keysetKey ?? activeAccount?.publicKeys[0] ?? null;
+
+          let tx: Transaction<R> = input;
+          let probe: Command<R> | null = null;
+          let hasExplicitChain = true;
+          try {
+            probe = tx.build(network);
+          } catch {
+            hasExplicitChain = false;
+            probe = tx.meta({ chainId: targetChainId }).build(network);
+          }
+
+          const decoded = decodePayload(probe.cmd);
+          const metaPatch: Partial<MetaSpec> = {
+            ...(!hasExplicitChain ? { chainId: targetChainId } : {}),
+            ...(decoded.sender === "" && senderAccount !== null ? { sender: senderAccount } : {}),
+          };
+          if (Object.keys(metaPatch).length > 0) {
+            tx = tx.meta(metaPatch);
+          }
+
+          const hasGasCap = decoded.signers.some(
+            (s) => s.caps.length === 0 || s.caps.some((c) => c.name === "coin.GAS"),
+          );
+          if (!hasGasCap && signerKey !== null) {
+            tx = tx.signer(signerKey, [capability("coin.GAS")]);
+          }
+
+          if (options.estimateGas === true) {
+            const probeTx =
+              decoded.gasLimit === RUNTIME_DEFAULT_GAS_LIMIT
+                ? tx.meta({ gasLimit: DEFAULT_LOCAL_READ_GAS_LIMIT })
+                : tx;
+            const estimated = await client.estimateGas(probeTx.build(network), {
+              ...(options.gasMargin !== undefined ? { margin: options.gasMargin } : {}),
+              signal: controller.signal,
+            });
+            tx = tx.meta({ gasLimit: estimated });
+          }
+
+          command = tx.build(network);
+        } else {
+          command = input;
         }
 
-        setStatus("sending");
-        const [descriptor] = await client.send(signed);
-        if (!descriptor) throw new Error("Node did not return a request key");
-        setRequestKey(descriptor.requestKey);
+        let signed: UnsignedCommand;
+        if (isSigned(command)) {
+          signed = command;
+        } else {
+          if (mountedRef.current) setStatus("signing");
+          const [signedCmd] = await registry.sign([command]);
+          if (!signedCmd) throw new Error("Wallet did not return a signed command");
+          if (!isSigned(signedCmd)) {
+            throw new Error("Command is missing one or more required signatures");
+          }
+          signed = signedCmd;
+        }
 
-        setStatus("polling");
-        const polled = await client.poll([descriptor]);
+        if (mountedRef.current) setStatus("sending");
+        const [descriptor] = await client.send(signed, { signal: controller.signal });
+        if (!descriptor) throw new Error("Node did not return a request key");
+        if (mountedRef.current) setRequestKey(descriptor.requestKey);
+
+        if (mountedRef.current) setStatus("polling");
+        const polled = await client.poll([descriptor], { signal: controller.signal });
         const outcome = polled[descriptor.requestKey] as Result<R> | undefined;
         if (!outcome) {
           throw new Error(`No transaction result returned for ${descriptor.requestKey}`);
         }
-        setResult(outcome);
-        setGas(outcome.gas);
+        if (mountedRef.current) {
+          setResult(outcome as unknown as Result<DefaultR>);
+          setGas(outcome.gas);
+          setEvents(outcome.events);
+          setContinuation(outcome.continuation);
+        }
         if (outcome.result.status !== "success") {
           throw new Error(outcome.result.error.message);
         }
 
-        setData(outcome.result.data);
-        setStatus("success");
+        if (mountedRef.current) {
+          setData(outcome.result.data as unknown as DefaultR);
+          setStatus("success");
+        }
         notifyChainMutated();
         return {
           requestKey: descriptor.requestKey,
           result: outcome,
           data: outcome.result.data,
           gas: outcome.gas,
+          events: outcome.events,
+          continuation: outcome.continuation,
         };
       } catch (err) {
         const nextErr = err instanceof Error ? err : new Error(String(err));
-        setError(nextErr);
-        setStatus("error");
+        if (mountedRef.current) {
+          setError(nextErr);
+          setStatus("error");
+        }
         throw nextErr;
+      } finally {
+        options.signal?.removeEventListener("abort", onExternalAbort);
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
       }
     },
-    [client, registry, notifyChainMutated],
+    [client, network, ctxChainId, registry, notifyChainMutated],
   );
 
   const reset = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
     setStatus("idle");
     setData(null);
     setResult(null);
     setRequestKey(null);
     setGas(null);
+    setEvents([]);
+    setContinuation(null);
     setError(null);
   }, []);
 
@@ -508,6 +732,294 @@ export function useSendTransaction<R = unknown>(): UseSendTransactionResult<R> {
     result,
     requestKey,
     gas,
+    events,
+    continuation,
+    error,
+    reset,
+  };
+}
+
+function sumDecimalsExact(values: readonly string[]): string {
+  if (values.length === 0) return "0";
+  let maxScale = 0;
+  const parsed: { readonly neg: boolean; readonly int: string; readonly frac: string }[] = [];
+  for (const raw of values) {
+    const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(raw.trim());
+    if (!match) continue;
+    const frac = (match[3] ?? "").replace(/0+$/, "");
+    if (frac.length > maxScale) maxScale = frac.length;
+    parsed.push({ neg: match[1] === "-", int: match[2] ?? "0", frac });
+  }
+  if (parsed.length === 0) return "0";
+  let total = 0n;
+  for (const item of parsed) {
+    const mag = BigInt(item.int + item.frac.padEnd(maxScale, "0"));
+    total += item.neg ? -mag : mag;
+  }
+  if (total === 0n) return "0";
+  const neg = total < 0n;
+  const digits = (neg ? -total : total).toString().padStart(maxScale + 1, "0");
+  if (maxScale === 0) return `${neg ? "-" : ""}${digits}`;
+  const intPart = digits.slice(0, digits.length - maxScale);
+  const fracPart = digits.slice(digits.length - maxScale).replace(/0+$/, "");
+  return `${neg ? "-" : ""}${intPart}${fracPart.length > 0 ? `.${fracPart}` : ""}`;
+}
+
+export interface UseBalancesResult {
+  /** Per-chain KDA balances (`null` where the account does not exist on that chain). */
+  readonly balances: Readonly<Record<string, string | null>>;
+  /** Raw `ChainAccount` rows returned by `accounts.details`. */
+  readonly details: readonly ChainAccount[];
+  /** Exact decimal sum of balances across all queried chains (zero floating point). */
+  readonly total: string;
+  /** Formatted total KDA string (e.g. `"1,250.00 KDA"`). */
+  readonly formattedTotal: string;
+  readonly isLoading: boolean;
+  readonly error: Error | null;
+  readonly refetch: () => Promise<void>;
+}
+
+/**
+ * Reads an account's KDA balance across multiple Chainweb chains via
+ * `accounts.details` and refreshes automatically on account changes,
+ * transactions, and hot redeploys.
+ */
+export function useBalances(
+  account?: string | null,
+  chains?: readonly (string | number)[],
+): UseBalancesResult {
+  const { accounts, chains: ctxChains, chainRevision } = usePact();
+  const { address } = useAccount();
+
+  const targetAccount = account !== undefined ? account : address;
+  const chainsKey = chains !== undefined ? chains.map((c) => String(c)).join("\0") : ctxChains.join("\0");
+
+  const [details, setDetails] = useState<readonly ChainAccount[]>([]);
+  const [balances, setBalances] = useState<Readonly<Record<string, string | null>>>({});
+  const [total, setTotal] = useState<string>("0");
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<Error | null>(null);
+  const seqRef = useRef(0);
+
+  const refetch = useCallback(async () => {
+    const seq = ++seqRef.current;
+    const targetChains = chainsKey.length > 0 ? chainsKey.split("\0") : [];
+    if (!targetAccount || targetChains.length === 0) {
+      setDetails([]);
+      setBalances({});
+      setTotal("0");
+      setError(null);
+      setIsLoading(false);
+      return;
+    }
+    setIsLoading(true);
+    setError(null);
+    try {
+      const rows = await accounts.details(targetAccount, targetChains);
+      if (seq !== seqRef.current) return;
+      const map: Record<string, string | null> = {};
+      const present: string[] = [];
+      for (const row of rows) {
+        const bal = row.details?.balance ?? null;
+        map[row.chain] = bal;
+        if (bal !== null) present.push(bal);
+      }
+      setDetails(rows);
+      setBalances(map);
+      setTotal(sumDecimalsExact(present));
+    } catch (err) {
+      if (seq !== seqRef.current) return;
+      setError(err instanceof Error ? err : new Error(String(err)));
+      setDetails([]);
+      setBalances({});
+      setTotal("0");
+    } finally {
+      if (seq === seqRef.current) setIsLoading(false);
+    }
+  }, [accounts, targetAccount, chainsKey]);
+
+  useEffect(() => {
+    void refetch();
+  }, [refetch, chainRevision]);
+
+  return {
+    balances,
+    details,
+    total,
+    formattedTotal: formatKdaBalance(total) ?? "0.00 KDA",
+    isLoading,
+    error,
+    refetch,
+  };
+}
+
+export type CrossChainStep = "idle" | "starting" | "spv" | "finishing" | "complete" | "error";
+
+export interface CrossChainTransferParams {
+  /** Source account; defaults to the connected wallet's active account. */
+  readonly from?: string;
+  /** Signing key for `from`; defaults to the connected wallet's primary key. */
+  readonly publicKey?: string;
+  readonly to: string;
+  readonly toGuard?: Guard;
+  readonly amount: PactDecimal | string;
+  /** Source chain ID; defaults to `<PactProvider chainId>`. */
+  readonly fromChain?: string | number;
+  /** Target chain ID. */
+  readonly toChain: string | number;
+  readonly payer?: AccountRef;
+  readonly onState?: (state: CrossChainState) => void;
+}
+
+export interface UseCrossChainTransferResult {
+  readonly transfer: (params: CrossChainTransferParams) => Promise<CrossChainResult>;
+  readonly resume: (
+    savedState?: CrossChainState,
+    options?: { readonly payer?: AccountRef; readonly onState?: (state: CrossChainState) => void },
+  ) => Promise<CrossChainResult>;
+  readonly step: CrossChainStep;
+  readonly state: CrossChainState | null;
+  readonly result: CrossChainResult | null;
+  readonly isPending: boolean;
+  readonly error: Error | null;
+  readonly reset: () => void;
+}
+
+function stepFromCrossChainState(state: CrossChainState): CrossChainStep {
+  if (state.finish !== null || state.proof !== null) return "finishing";
+  if (state.start !== null || state.pactId !== null) return "spv";
+  return "starting";
+}
+
+/**
+ * Declarative cross-chain KDA transfer hook wrapping `accounts.transfer({ toChain, onState })`
+ * and `accounts.resume(state)` with step-by-step progress tracking.
+ */
+export function useCrossChainTransfer(): UseCrossChainTransferResult {
+  const { accounts, chainId: defaultChainId, registry, notifyChainMutated } = usePact();
+  const [step, setStep] = useState<CrossChainStep>("idle");
+  const [state, setState] = useState<CrossChainState | null>(null);
+  const [result, setResult] = useState<CrossChainResult | null>(null);
+  const [error, setError] = useState<Error | null>(null);
+  const stateRef = useRef<CrossChainState | null>(null);
+
+  const transfer = useCallback(
+    async (params: CrossChainTransferParams): Promise<CrossChainResult> => {
+      const activeAccount = registry.account;
+      const from = params.from ?? activeAccount?.accountName;
+      if (!from) {
+        const err = new Error("No source account provided and no wallet account is connected");
+        setError(err);
+        setStep("error");
+        throw err;
+      }
+      const publicKey =
+        params.publicKey ?? activeAccount?.keys?.[0]?.keysetKey ?? activeAccount?.publicKeys[0];
+      if (!publicKey) {
+        const err = new Error("No signing public key available for cross-chain transfer");
+        setError(err);
+        setStep("error");
+        throw err;
+      }
+
+      const chain = params.fromChain !== undefined ? String(params.fromChain) : defaultChainId;
+      const toChain = String(params.toChain);
+      const amount = typeof params.amount === "string" ? decimal(params.amount) : params.amount;
+
+      setError(null);
+      setResult(null);
+      setState(null);
+      stateRef.current = null;
+      setStep("starting");
+
+      try {
+        const res = await accounts.transfer({
+          from,
+          publicKey,
+          to: params.to,
+          amount,
+          chain,
+          toChain,
+          ...(params.toGuard !== undefined ? { toGuard: params.toGuard } : {}),
+          ...(params.payer !== undefined ? { payer: params.payer } : {}),
+          onState: (next) => {
+            stateRef.current = next;
+            setState(next);
+            setStep(stepFromCrossChainState(next));
+            params.onState?.(next);
+          },
+        });
+        setResult(res);
+        setStep("complete");
+        notifyChainMutated();
+        return res;
+      } catch (err) {
+        const nextErr = err instanceof Error ? err : new Error(String(err));
+        setError(nextErr);
+        setStep("error");
+        throw nextErr;
+      }
+    },
+    [accounts, defaultChainId, registry, notifyChainMutated],
+  );
+
+  const resume = useCallback(
+    async (
+      savedState?: CrossChainState,
+      options: { readonly payer?: AccountRef; readonly onState?: (state: CrossChainState) => void } = {},
+    ): Promise<CrossChainResult> => {
+      const target = savedState ?? stateRef.current;
+      if (target === null) {
+        const err = new Error("No cross-chain transfer state available to resume");
+        setError(err);
+        setStep("error");
+        throw err;
+      }
+
+      setError(null);
+      stateRef.current = target;
+      setState(target);
+      setStep(stepFromCrossChainState(target));
+
+      try {
+        const res = await accounts.resume(target, {
+          ...(options.payer !== undefined ? { payer: options.payer } : {}),
+          onState: (next) => {
+            stateRef.current = next;
+            setState(next);
+            setStep(stepFromCrossChainState(next));
+            options.onState?.(next);
+          },
+        });
+        setResult(res);
+        setStep("complete");
+        notifyChainMutated();
+        return res;
+      } catch (err) {
+        const nextErr = err instanceof Error ? err : new Error(String(err));
+        setError(nextErr);
+        setStep("error");
+        throw nextErr;
+      }
+    },
+    [accounts, notifyChainMutated],
+  );
+
+  const reset = useCallback(() => {
+    stateRef.current = null;
+    setStep("idle");
+    setState(null);
+    setResult(null);
+    setError(null);
+  }, []);
+
+  return {
+    transfer,
+    resume,
+    step,
+    state,
+    result,
+    isPending: step === "starting" || step === "spv" || step === "finishing",
     error,
     reset,
   };

@@ -79,10 +79,19 @@ interface ViteDevServerLike {
     invalidateModule?(mod: unknown): void;
   };
   readonly hot?: {
-    send(payload: {
-      type: "error";
-      err: { message: string; stack: string; plugin?: string; loc?: { file?: string; line?: number; column?: number } };
-    }): void;
+    send(
+      payload:
+        | {
+            type: "error";
+            err: {
+              message: string;
+              stack: string;
+              plugin?: string;
+              loc?: { file?: string; line?: number; column?: number };
+            };
+          }
+        | { type: "full-reload"; path?: string },
+    ): void;
   };
   readonly httpServer?: { once?(event: string, listener: () => void): void } | null;
 }
@@ -177,11 +186,18 @@ export function pactToolbox(options: PactToolboxPluginOptions = {}): VitePluginL
         }
       };
 
+      let hadErrorOverlay = false;
+
       const unsubDeployed = session.onDeployed(() => {
         invalidateVirtuals();
+        if (hadErrorOverlay) {
+          hadErrorOverlay = false;
+          server.hot?.send({ type: "full-reload" });
+        }
       });
 
       const unsubFail = session.onFailed((ev) => {
+        hadErrorOverlay = true;
         server.hot?.send({
           type: "error",
           err: {

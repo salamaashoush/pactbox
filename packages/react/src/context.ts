@@ -14,6 +14,8 @@ import {
   type Wallet,
   WalletRegistry,
   type WalletRegistryOptions,
+  discoverKadenaProviders,
+  providerToWallet,
 } from "@pact-toolbox/wallet";
 import type {
   WalletThemePresetName,
@@ -35,6 +37,8 @@ export interface PactContextValue {
   readonly accounts: Accounts;
   readonly registry: WalletRegistry;
   readonly chainId: string;
+  readonly chains: readonly string[];
+  readonly setChainId: (chainId: string) => void;
   readonly theme?: WalletUiTheme | WalletThemePresetName;
   readonly branding?: WalletUiBranding;
   /** Monotonically increments after successful transactions or hot redeploys so read hooks auto-refresh. */
@@ -60,6 +64,8 @@ export interface PactProviderProps {
   readonly registryOptions?: WalletRegistryOptions;
   /** Default Chainweb chain ID used by `useBalance`, `useLocalRead`, and `useSendTransaction` (defaults to `"0"`). */
   readonly chainId?: string | number;
+  /** Available Chainweb chain IDs for multi-chain apps (e.g. `chains` from `virtual:pact-toolbox/network`). Defaults to `[chainId]`. */
+  readonly chains?: readonly (string | number)[];
   /** Reconnect the previously chosen wallet on mount (defaults to `true`). */
   readonly autoReconnect?: boolean;
   /** Default wallet UI theme preset or token overrides inherited by `<ConnectButton>` and `<ConnectModal>`. */
@@ -86,6 +92,7 @@ export function PactProvider(props: PactProviderProps): ReactElement {
     wallets,
     registryOptions,
     chainId: rawChainId = "0",
+    chains: rawChains,
     autoReconnect = true,
     theme,
     branding,
@@ -93,8 +100,25 @@ export function PactProvider(props: PactProviderProps): ReactElement {
     children,
   } = props;
 
-  const chainId = String(rawChainId);
+  const propChainId = String(rawChainId);
+  const [chainId, setChainIdState] = useState<string>(propChainId);
   const [chainRevision, setChainRevision] = useState(0);
+
+  useEffect(() => {
+    setChainIdState(propChainId);
+  }, [propChainId]);
+
+  const setChainId = useCallback((next: string) => {
+    setChainIdState(String(next));
+  }, []);
+
+  const chainsKey = rawChains !== undefined ? rawChains.map((c) => String(c)).join("\0") : "";
+  const chains = useMemo<readonly string[]>(() => {
+    if (chainsKey.length > 0) {
+      return chainsKey.split("\0");
+    }
+    return [chainId];
+  }, [chainsKey, chainId]);
 
   const notifyChainMutated = useCallback(() => {
     setChainRevision((n) => n + 1);
@@ -104,17 +128,30 @@ export function PactProvider(props: PactProviderProps): ReactElement {
   const registry = useMemo(() => {
     if (providedRegistry !== undefined) return providedRegistry;
     if (ownedRegistryRef.current === null) {
-      ownedRegistryRef.current = new WalletRegistry(wallets ?? [], registryOptions);
+      ownedRegistryRef.current = new WalletRegistry(wallets ?? [], {
+        ...registryOptions,
+        discover: false,
+      });
     }
     return ownedRegistryRef.current;
   }, [providedRegistry]);
 
+  // Manage EIP-6963 provider discovery inside an effect rather than the
+  // constructor so React 18/19 StrictMode unmount+remount cleanly stops and
+  // restarts discovery on the same WalletRegistry instance.
+  const discoverEnabled = providedRegistry === undefined && (registryOptions?.discover ?? true);
+  const discoveryRuntime = registryOptions?.runtime;
+  const discoveryWindow = registryOptions?.targetWindow;
+
   useEffect(() => {
-    return () => {
-      ownedRegistryRef.current?.dispose();
-      ownedRegistryRef.current = null;
-    };
-  }, []);
+    if (!discoverEnabled) return;
+    return discoverKadenaProviders((detail) => {
+      if (registry.get(detail.info.id) !== undefined) return;
+      registry.register(
+        providerToWallet(detail, discoveryRuntime !== undefined ? { runtime: discoveryRuntime } : {}),
+      );
+    }, discoveryWindow);
+  }, [discoverEnabled, registry, discoveryRuntime, discoveryWindow]);
 
   const client = useMemo(() => {
     if (providedClient !== undefined) return providedClient;
@@ -122,8 +159,18 @@ export function PactProvider(props: PactProviderProps): ReactElement {
   }, [providedClient, network, customFetch]);
 
   const accounts = useMemo(
-    () => accountsOn(network, customFetch !== undefined ? { fetch: customFetch } : {}),
-    [network, customFetch],
+    () =>
+      accountsOn(network, {
+        ...(customFetch !== undefined ? { fetch: customFetch } : {}),
+        sign: async (command) => {
+          const [signed] = await registry.sign([command]);
+          if (signed === undefined) {
+            throw new Error("Wallet did not return a signed command");
+          }
+          return signed;
+        },
+      }),
+    [network, customFetch, registry],
   );
 
   useEffect(() => {
@@ -135,7 +182,18 @@ export function PactProvider(props: PactProviderProps): ReactElement {
 
   useEffect(() => {
     if (!autoReconnect) return;
-    void registry.reconnect(network.id).catch(() => {});
+    let attemptedKey: string | null = null;
+    const tryReconnect = () => {
+      if (registry.active !== null) return;
+      const last = registry.lastWalletId;
+      if (last === null || registry.get(last) === undefined) return;
+      const attemptKey = `${network.id}\0${last}`;
+      if (attemptedKey === attemptKey) return;
+      attemptedKey = attemptKey;
+      void registry.reconnect(network.id).catch(() => {});
+    };
+    tryReconnect();
+    return registry.onChange(tryReconnect);
   }, [autoReconnect, registry, network.id]);
 
   useEffect(() => {
@@ -152,12 +210,26 @@ export function PactProvider(props: PactProviderProps): ReactElement {
       accounts,
       registry,
       chainId,
+      chains,
+      setChainId,
       ...(theme !== undefined ? { theme } : {}),
       ...(branding !== undefined ? { branding } : {}),
       chainRevision,
       notifyChainMutated,
     }),
-    [network, client, accounts, registry, chainId, theme, branding, chainRevision, notifyChainMutated],
+    [
+      network,
+      client,
+      accounts,
+      registry,
+      chainId,
+      chains,
+      setChainId,
+      theme,
+      branding,
+      chainRevision,
+      notifyChainMutated,
+    ],
   );
 
   return createElement(PactContext.Provider, { value }, children);

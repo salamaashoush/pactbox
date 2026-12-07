@@ -1,8 +1,8 @@
 import { native } from "#native";
 
 import { guarded } from "./errors.js";
-import type { PactEvent } from "./native.js";
-import { type Capability, Transaction } from "./transaction.js";
+import type { PactEvent, PactValue } from "./native.js";
+import { type Capability, Transaction, cont } from "./transaction.js";
 import type { BoundModRef, ModRef } from "./values.js";
 
 /** A defpact as generated code types it: how it starts, and whether each step has a rollback. */
@@ -46,11 +46,22 @@ type Calls<F extends Record<string, Callable>> = {
   readonly [K in keyof F]: (...args: RefArgs<Parameters<F[K]>>) => Transaction<ReturnType<F[K]>>;
 };
 
+export interface PactContOptions {
+  readonly proof?: string | null;
+  readonly data?: Readonly<Record<string, PactValue>>;
+}
+
+export interface PactCaller<Start extends Callable> {
+  (...args: RefArgs<Parameters<Start>>): Transaction<ReturnType<Start>>;
+  /** Continues a running defpact at `step` (`rollback: false`). */
+  continue(pactId: string, step: number, options?: PactContOptions): Transaction<unknown>;
+  /** Rolls back a running defpact at `step` (`rollback: true`). */
+  rollback(pactId: string, step: number, options?: PactContOptions): Transaction<unknown>;
+}
+
 export type Members<S extends Omit<ModuleSpec, "implements" | "bound">> = Calls<S["functions"]> & {
   readonly pact: {
-    readonly [K in keyof S["pacts"]]: (
-      ...args: RefArgs<Parameters<S["pacts"][K]["start"]>>
-    ) => Transaction<ReturnType<S["pacts"][K]["start"]>>;
+    readonly [K in keyof S["pacts"]]: PactCaller<S["pacts"][K]["start"]>;
   };
   readonly cap: {
     readonly [K in keyof S["capabilities"]]: (
@@ -83,6 +94,21 @@ const JS_META_KEYS = new Set([
   "inspect",
 ]);
 
+function buildCont(pactId: string, step: number, rollback: boolean, options?: PactContOptions): Transaction<unknown> {
+  let tx = cont({
+    pactId,
+    step,
+    rollback,
+    ...(typeof options?.proof === "string" ? { proof: options.proof } : {}),
+  });
+  if (options?.data !== undefined) {
+    for (const [key, value] of Object.entries(options.data)) {
+      tx = tx.data(key, value);
+    }
+  }
+  return tx;
+}
+
 /** Property access on a generated module, turned into calls the client builds in Rust. */
 function members(descriptor: string, at?: ModRef | BoundModRef): object {
   const named = (make: (member: string) => unknown) =>
@@ -94,11 +120,14 @@ function members(descriptor: string, at?: ModRef | BoundModRef): object {
       },
     );
   const own: Record<string, unknown> = {
-    pact: named(
-      (member) =>
-        (...args: unknown[]) =>
-          Transaction.call({ descriptor, member, kind: "pact", args, ...(at && { at }) }),
-    ),
+    pact: named((member) => {
+      const start = (...args: unknown[]) =>
+        Transaction.call({ descriptor, member, kind: "pact", args, ...(at && { at }) });
+      return Object.assign(start, {
+        continue: (pactId: string, step: number, options?: PactContOptions) => buildCont(pactId, step, false, options),
+        rollback: (pactId: string, step: number, options?: PactContOptions) => buildCont(pactId, step, true, options),
+      });
+    }),
     cap: named(
       (member) =>
         (...args: unknown[]): Capability =>

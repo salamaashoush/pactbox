@@ -179,6 +179,17 @@ describe("@pact-toolbox/test + @pact-toolbox/toolchain startHost", () => {
       const resetVal = await readLocal(ctx, `(${ns}.counter.get-value "k")`);
       assert.equal(resetVal.result.data, 0n);
 
+      // Generated EventMatcher on a bound namespace picks up active worker bindings automatically in toEmit!
+      const generatedCounterDesc = JSON.parse(
+        /}>\((".*")\);\n$/s.exec(readFileSync(join(dir, "src/pact/counter.ts"), "utf8"))[1],
+      );
+      const counterMod = runtime.defineModule(generatedCounterDesc);
+      const boundSnap = await ctx.snapshot.take();
+      const boundBump = await execAndPoll(ctx, ctx.accounts.alice, `(${ns}.counter.bump "bound" 5)`);
+      assert.equal(matchToEmit(boundBump, counterMod.event.INCREMENTED, ["bound", 5n]).pass, true);
+      assert.equal(pactMatchers.toEmit(boundBump, counterMod.event.INCREMENTED, ["bound", 5n]).pass, true);
+      await ctx.snapshot.revert(boundSnap);
+
       // Matchers: toFail checks Pact failures cleanly.
       const bad = await readLocal(ctx, `(/ 1 0)`);
       assert.equal(matchToFail(bad).pass, true);
@@ -232,20 +243,27 @@ describe("@pact-toolbox/test + @pact-toolbox/toolchain startHost", () => {
       await ctx.snapshot.revert(tSnap);
       assert.ok(Math.abs(ctx.time.now() - Date.now()) < 10_000, "clock offset reverted with snapshot");
 
-      // accounts.create funds a fresh keypair account, and fund: "0" creates with 0 balance.
+      // accounts.create, accounts.balance, accounts.fund, and accounts.transfer work end-to-end.
       const charlie = await ctx.accounts.create("charlie", { chain: "0", fund: "50.0" });
       assert.ok(charlie.account.startsWith("k:"));
-      const bal = await readLocal(ctx, `(coin.get-balance "${charlie.account}")`);
-      assert.equal(matchToSucceed(bal).pass, true);
-      const balText =
-        typeof bal.result.data === "object" && bal.result.data !== null && "decimal" in bal.result.data
-          ? bal.result.data.decimal
-          : String(bal.result.data);
-      assert.equal(balText, "50.0");
+      assert.equal(await ctx.accounts.balance(charlie, "0"), "50.0");
+      assert.equal(await ctx.accounts.balance(charlie.account, "1"), null);
+
+      const funded = await ctx.accounts.fund(charlie, { chain: "0", amount: "25.0" });
+      assert.equal(matchToSucceed(funded).pass, true, matchToSucceed(funded).message());
+      assert.equal(await ctx.accounts.balance(charlie, "0"), "75.0");
 
       const zeroAcct = await ctx.accounts.create("zero-user", { chain: "0", fund: "0" });
-      const zeroBal = await readLocal(ctx, `(coin.get-balance "${zeroAcct.account}")`);
-      assert.equal(matchToSucceed(zeroBal).pass, true);
+      assert.equal(await ctx.accounts.balance(zeroAcct, "0"), "0.0");
+
+      const xfer = await ctx.accounts.transfer({
+        from: charlie,
+        to: zeroAcct,
+        amount: "12.5",
+        chain: "0",
+      });
+      assert.equal(matchToSucceed(xfer).pass, true, matchToSucceed(xfer).message());
+      assert.equal(await ctx.accounts.balance(zeroAcct, "0"), "12.5");
 
       // time.set(Date) and snapshot.release() work cleanly.
       const setSnap = await ctx.snapshot.take();
@@ -321,6 +339,31 @@ describe("@pact-toolbox/test + @pact-toolbox/toolchain startHost", () => {
     assert.equal(matchToEmit(resultWithEvents, coin.event.TRANSFER).pass, true);
     assert.equal(matchToEmit(resultWithEvents, coin.event.TRANSFER, ["k:a", "k:b", "2.5"]).pass, true);
     assert.equal(matchToEmit(resultWithEvents, coin.event.TRANSFER, ["k:a", "k:b", "9.9"]).pass, false);
+
+    // EventMatcher receives matcher-context / explicit bindings in toEmit and matchToEmit.
+    const seenBindings = [];
+    const bindingAwareMatcher = {
+      name: "INCREMENTED",
+      match(events, bindings) {
+        seenBindings.push(bindings);
+        const ns = bindings?.home;
+        if (!ns) return [];
+        return events.filter((e) => e.module === `${ns}.counter` && e.name === "INCREMENTED").map((e) => e.params);
+      },
+    };
+    const boundEventRes = {
+      result: { status: "success", data: 10n },
+      events: [{ name: "INCREMENTED", module: "n_bound123.counter", moduleHash: "h3", params: ["k", 10n] }],
+    };
+    assert.equal(
+      pactMatchers.toEmit.call({ bindings: { home: "n_bound123" } }, boundEventRes, bindingAwareMatcher, ["k", 10n]).pass,
+      true,
+    );
+    assert.equal(
+      matchToEmit(boundEventRes, bindingAwareMatcher, ["k", 10n], undefined, { home: "n_bound123" }).pass,
+      true,
+    );
+    assert.deepEqual(seenBindings, [{ home: "n_bound123" }, { home: "n_bound123" }]);
 
     // Module-qualified descriptor does NOT falsely match another module's same-named event.
     const onlyOther = {

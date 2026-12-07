@@ -127,6 +127,8 @@ export interface ConnectButtonProps {
   readonly chainId?: string | number;
   /** Pass `false` to disable automatic balance fetching for the trigger pill. */
   readonly showBalance?: boolean;
+  /** Optional subtitle rendered under the balance in the wallet trigger/menu. */
+  readonly balanceDetail?: string;
   readonly pairingUri?: string | null;
   readonly connectOpen?: boolean;
   readonly onConnectOpenChange?: (open: boolean) => void;
@@ -209,6 +211,7 @@ export function ConnectButton(props: ConnectButtonProps): ReactElement {
   return createElement(ShadowConnectButton, {
     networkId,
     balance: showBalance && balance !== null ? balance : undefined,
+    balanceDetail: props.balanceDetail,
     connectOpen: isOpen,
     onConnectOpenChange: setOpen,
     pairingUri: props.pairingUri,
@@ -224,6 +227,7 @@ function ShadowConnectButton(props: {
   readonly registry: ReturnType<typeof usePact>["registry"];
   readonly networkId: string;
   readonly balance?: string | undefined;
+  readonly balanceDetail?: string | undefined;
   readonly connectOpen: boolean;
   readonly onConnectOpenChange: (open: boolean) => void;
   readonly pairingUri?: string | null | undefined;
@@ -241,6 +245,7 @@ function ShadowConnectButton(props: {
     connectOpen: props.connectOpen,
     onConnectOpenChange: props.onConnectOpenChange,
     ...(props.balance !== undefined ? { balance: props.balance } : {}),
+    ...(props.balanceDetail !== undefined ? { balanceDetail: props.balanceDetail } : {}),
     ...(props.pairingUri !== undefined ? { pairingUri: props.pairingUri } : {}),
     ...(props.branding !== undefined ? { branding: props.branding } : {}),
     ...(props.theme !== undefined ? { theme: props.theme } : {}),
@@ -251,6 +256,7 @@ function ShadowConnectButton(props: {
     connectOpen: props.connectOpen,
     onConnectOpenChange: props.onConnectOpenChange,
     ...(props.balance !== undefined ? { balance: props.balance } : {}),
+    ...(props.balanceDetail !== undefined ? { balanceDetail: props.balanceDetail } : {}),
     ...(props.pairingUri !== undefined ? { pairingUri: props.pairingUri } : {}),
     ...(props.branding !== undefined ? { branding: props.branding } : {}),
     ...(props.theme !== undefined ? { theme: props.theme } : {}),
@@ -273,18 +279,22 @@ function ShadowConnectButton(props: {
   }, [props.registry]);
 
   useEffect(() => {
+    // Always include `balance` and `balanceDetail` (even when `undefined`) so
+    // disconnecting or switching to an unfunded account clears stale values.
     handleRef.current?.update({
       networkId: props.networkId,
       connectOpen: props.connectOpen,
       onConnectOpenChange: props.onConnectOpenChange,
-      ...(props.balance !== undefined ? { balance: props.balance } : {}),
+      balance: props.balance,
+      balanceDetail: props.balanceDetail,
       ...(props.pairingUri !== undefined ? { pairingUri: props.pairingUri } : {}),
       ...(props.branding !== undefined ? { branding: props.branding } : {}),
       ...(props.theme !== undefined ? { theme: props.theme } : {}),
-    });
+    } as Partial<WalletButtonProps>);
   }, [
     props.networkId,
     props.balance,
+    props.balanceDetail,
     props.connectOpen,
     props.onConnectOpenChange,
     props.pairingUri,

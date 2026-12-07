@@ -172,6 +172,84 @@ describe("values", () => {
     assert.throws(() => rt.time(""), rt.ValueError);
   });
 
+  test("keyset, keysetRef, decimal formatting/comparison, time helpers, and shortenAccount", () => {
+    assert.deepEqual(rt.keyset(["k1", "k2"]), { keys: ["k1", "k2"], pred: "keys-all" });
+    assert.deepEqual(rt.keyset(["k1"], "keys-any"), { keys: ["k1"], pred: "keys-any" });
+    assert.deepEqual(rt.keysetRef("admin"), { keysetref: "admin" });
+    assert.deepEqual(rt.keysetRef("admin", "free"), { keysetref: { ns: "free", ksn: "admin" } });
+
+    // Pure string decimal formatting (exact, arbitrary precision, no floats).
+    assert.equal(rt.formatDecimal("1000.0"), "1,000");
+    assert.equal(rt.formatDecimal("1000.0", { minDecimals: 2 }), "1,000.00");
+    assert.equal(rt.formatDecimal("1234.5678", { maxDecimals: 2 }), "1,234.57");
+    assert.equal(rt.formatDecimal("9.999", { maxDecimals: 2, minDecimals: 2 }), "10.00");
+    assert.equal(rt.formatDecimal("-0.004", { maxDecimals: 2 }), "0");
+    assert.equal(
+      rt.formatDecimal("123456789012345678901234567890.12345678901234567890"),
+      "123,456,789,012,345,678,901,234,567,890.1234567890123456789",
+    );
+    assert.equal(rt.formatDecimal("1500", { compact: true }), "1.5K");
+    assert.equal(rt.formatDecimal("2500000", { compact: true }), "2.5M");
+    assert.equal(rt.formatDecimal("1234567890", { compact: true, maxDecimals: 2 }), "1.23B");
+    assert.equal(rt.formatDecimal("999999.99", { compact: true, maxDecimals: 1 }), "1M");
+    assert.throws(() => rt.formatDecimal("1e5"), rt.ValueError);
+
+    // Pure BigInt/string decimal comparison.
+    assert.equal(rt.compareDecimal("0", "-0.000"), 0);
+    assert.equal(rt.compareDecimal("1.5", "1.5000"), 0);
+    assert.equal(rt.compareDecimal("-1.5", "-1.25"), -1);
+    assert.equal(rt.compareDecimal("-1.25", "-1.5"), 1);
+    assert.equal(
+      rt.compareDecimal("999999999999999999999999999999.000000000000000000001", "999999999999999999999999999999.000000000000000000002"),
+      -1,
+    );
+    assert.throws(() => rt.compareDecimal("abc", "1"), rt.ValueError);
+
+    // Time helpers.
+    const base = new Date(Date.UTC(2025, 4, 1, 12, 0, 0));
+    const later = rt.timeFromNow(90, base);
+    assert.equal(later, "2025-05-01T12:01:30Z");
+    assert.equal(rt.parseTime(later).getTime(), base.getTime() + 90_000);
+    assert.equal(rt.parseTime(rt.time("2024-01-01T00:00:00.123456Z")).getUTCMilliseconds(), 123);
+    assert.throws(() => rt.parseTime(""), rt.ValueError);
+    assert.throws(() => rt.timeFromNow(Number.NaN, base), rt.ValueError);
+
+    // Account shortening.
+    assert.equal(rt.shortenAccount("alice"), "alice");
+    assert.equal(
+      rt.shortenAccount("k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"),
+      "k:368820…3cca",
+    );
+    assert.equal(
+      rt.shortenAccount("q:abcdef1234567890abcdef1234567890", 4, 4),
+      "q:abcd…7890",
+    );
+  });
+
+  test("defpact continuation helpers (.continue and .rollback) build cont transactions", () => {
+    const local = rt.network("development", { url: "http://x" });
+    const contTx = coin.pact.transferCrosschain
+      .continue("pact-id-1", 1, { proof: "spv-proof-b64", data: { note: "step1" } })
+      .meta({ chainId: "1", sender: "sender00" })
+      .build(local);
+    const contPayload = rt.decodePayload(contTx.cmd);
+    assert.equal(contPayload.cont.pactId, "pact-id-1");
+    assert.equal(contPayload.cont.step, 1);
+    assert.equal(contPayload.cont.rollback, false);
+    assert.equal(contPayload.cont.proof, "spv-proof-b64");
+    assert.deepEqual(contPayload.cont.data, { note: "step1" });
+
+    const rbTx = coin.pact.transferCrosschain
+      .rollback("pact-id-1", 0, { proof: null })
+      .meta({ chainId: "0", sender: "sender00" })
+      .build(local);
+    const rbPayload = rt.decodePayload(rbTx.cmd);
+    assert.equal(rbPayload.cont.pactId, "pact-id-1");
+    assert.equal(rbPayload.cont.step, 0);
+    assert.equal(rbPayload.cont.rollback, true);
+    assert.equal(rbPayload.cont.proof, null);
+  });
+
   test("module proxies are not accidental thenables", async () => {
     assert.equal(coin.then, undefined);
     assert.equal(coin.pact.then, undefined);
@@ -377,6 +455,146 @@ describe("the client's transport", () => {
         ["1", c1b.hash],
       ],
     );
+  });
+
+  test("poll, status, and listen retype generated command results via descriptor WeakMap", async () => {
+    const localNet = rt.network("development", { url: "http://node.example" });
+    const signed = rt.signWithKey(
+      coin.getBalance(SENDER00.account).signer(SENDER00.public).meta({ chainId: "0" }).build(localNet),
+      SENDER00.secret,
+    );
+    const rawResult = {
+      reqKey: signed.hash,
+      txId: 1,
+      result: { status: "success", data: { decimal: "42.5" } },
+      gas: 100,
+      logs: null,
+      continuation: null,
+      metaData: null,
+      events: [],
+    };
+    const client = rt.createClient(localNet, {
+      fetch: async (url) => {
+        if (url.endsWith("/send")) {
+          return new Response(JSON.stringify({ requestKeys: [signed.hash] }), { status: 200 });
+        }
+        if (url.endsWith("/poll")) {
+          return new Response(JSON.stringify({ [signed.hash]: rawResult }), { status: 200 });
+        }
+        if (url.endsWith("/listen")) {
+          return new Response(JSON.stringify(rawResult), { status: 200 });
+        }
+        throw new Error(`unexpected url ${url}`);
+      },
+    });
+    const [desc] = await client.send(signed);
+    assert.deepEqual(Object.keys(desc).sort(), ["chainId", "networkId", "requestKey"]);
+
+    const statusRes = await client.status([desc]);
+    assert.equal(statusRes[desc.requestKey].result.data, "42.5");
+
+    const polledRes = await client.poll([desc]);
+    assert.equal(polledRes[desc.requestKey].result.data, "42.5");
+
+    const listenRes = await client.listen(desc);
+    assert.equal(listenRes.result.data, "42.5");
+  });
+
+  test("waitForSpv polls until ready, respects timeout, honors AbortSignal, and fails fast on ValueError", async () => {
+    const localNet = rt.network("development", { url: "http://node.example" });
+    const validKey = rt.hash("spv-test");
+    let attempts = 0;
+    const client = rt.createClient(localNet, {
+      fetch: async () => {
+        attempts += 1;
+        if (attempts < 3) {
+          return new Response("SPV target not reachable", { status: 400 });
+        }
+        return new Response(JSON.stringify("proof-payload"), { status: 200 });
+      },
+    });
+    const desc = { requestKey: validKey, chainId: "0", networkId: "development" };
+    const proof = await client.waitForSpv(desc, "1", { intervalMs: 1, timeoutMs: 2_000 });
+    assert.equal(proof, "proof-payload");
+    assert.equal(attempts, 3);
+
+    // Invalid requestKey fails fast with ValueError instead of waiting for Timeout.
+    await assert.rejects(
+      client.waitForSpv({ requestKey: "not-a-key", chainId: "0", networkId: "development" }, "1", {
+        intervalMs: 100,
+        timeoutMs: 5_000,
+      }),
+      rt.ValueError,
+    );
+
+    const slowClient = rt.createClient(localNet, {
+      fetch: async () => new Response("SPV target not reachable", { status: 400 }),
+    });
+    await assert.rejects(
+      slowClient.waitForSpv(desc, "1", { intervalMs: 5, timeoutMs: 15 }),
+      rt.Timeout,
+    );
+
+    const controller = new AbortController();
+    controller.abort(new Error("user cancelled"));
+    await assert.rejects(
+      slowClient.waitForSpv(desc, "1", { intervalMs: 5, timeoutMs: 5_000, signal: controller.signal }),
+      /user cancelled/,
+    );
+  });
+
+  test("estimateGas runs preflight local without sig verification, applies margin and floor, and throws on failure", async () => {
+    const localNet = rt.network("development", { url: "http://node.example" });
+    const seenUrls = [];
+    let nextResponse;
+    const client = rt.createClient(localNet, {
+      fetch: async (url) => {
+        seenUrls.push(url);
+        return nextResponse();
+      },
+    });
+    const cmd = rt.exec("(+ 1 2)").meta({ chainId: "0" }).build(localNet);
+    const preflightBody = (preflightResult) =>
+      new Response(JSON.stringify({ preflightResult, preflightWarnings: [] }), { status: 200 });
+
+    nextResponse = () =>
+      preflightBody({
+        reqKey: cmd.hash,
+        result: { status: "success", data: 3 },
+        gas: 400,
+        logs: null,
+        continuation: null,
+        metaData: null,
+        events: [],
+      });
+    assert.equal(await client.estimateGas(cmd), 1500);
+    assert.match(seenUrls[0], /preflight=true/);
+    assert.match(seenUrls[0], /signatureVerification=false/);
+
+    nextResponse = () =>
+      preflightBody({
+        reqKey: cmd.hash,
+        result: { status: "success", data: 3 },
+        gas: 4000,
+        logs: null,
+        continuation: null,
+        metaData: null,
+        events: [],
+      });
+    assert.equal(await client.estimateGas(cmd), 5000);
+    assert.equal(await client.estimateGas(cmd, { margin: 1.5 }), 6000);
+
+    nextResponse = () =>
+      preflightBody({
+        reqKey: cmd.hash,
+        result: { status: "failure", error: { type: "EvalError", message: "boom", info: "<toplevel>:1", callStack: [] } },
+        gas: 50,
+        logs: null,
+        continuation: null,
+        metaData: null,
+        events: [],
+      });
+    await assert.rejects(client.estimateGas(cmd), (e) => e instanceof rt.PactFailure && e.message === "boom");
   });
 
   test("createClient honors explicit options.clock for poll deadline", async () => {

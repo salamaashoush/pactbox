@@ -10,6 +10,8 @@ declare module "virtual:pact-toolbox/network" {
     readonly name: string;
     readonly account: string;
     readonly publicKey: string;
+    readonly scheme: string;
+    readonly keysetKey: string;
   }
 
   export interface DeployedEvent {
@@ -21,6 +23,8 @@ declare module "virtual:pact-toolbox/network" {
   export const networks: Readonly<Record<string, PactNetworkLike>>;
   export const chains: readonly number[];
   export const namespace: string | null;
+  export const graphql: string | null;
+  export const explorer: string | null;
   export const accounts: readonly PublicDevAccount[];
   export function onDeployed(callback: (event: DeployedEvent) => void): () => void;
 }
@@ -31,6 +35,8 @@ declare module "virtual:pact-toolbox/dev-wallet" {
     readonly account: string;
     readonly public: string;
     readonly secret: string;
+    readonly scheme?: string;
+    readonly keysetKey?: string;
   }
 
   export const devAccounts: readonly DevAccountEntry[];

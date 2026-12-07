@@ -1,6 +1,6 @@
 import { native } from "#native";
 
-import { SignatureError, Timeout, guarded } from "./errors.js";
+import { PactFailure, SignatureError, Timeout, ValueError, guarded } from "./errors.js";
 import type {
   AccountStep,
   CallStep,
@@ -12,7 +12,7 @@ import type {
   UnsignedCommand,
 } from "./native.js";
 import type { Clock, Network } from "./network.js";
-import { type Command, callSource } from "./transaction.js";
+import { type CallSource, type Command, callSource } from "./transaction.js";
 
 /** A result, its data typed by the generated call that made the command. */
 export type Result<R = unknown> = Omit<CommandResult, "result"> & {
@@ -32,6 +32,18 @@ export interface PollOptions extends CallOptions {
   readonly onPoll?: (pending: readonly string[]) => void;
 }
 
+export interface WaitForSpvOptions extends CallOptions {
+  /** Maximum total wait in milliseconds before throwing `Timeout`. */
+  readonly timeoutMs?: number;
+  /** Milliseconds to wait between SPV attempts when the proof is not ready yet. */
+  readonly intervalMs?: number;
+}
+
+export interface EstimateGasOptions extends CallOptions {
+  /** Safety multiplier applied to observed gas usage (defaults to `1.25`). */
+  readonly margin?: number;
+}
+
 export interface Client {
   /** Runs a command without keeping anything; with `preflight`, as the chain would, gas included. */
   local<R>(command: Command<R>, options?: LocalOptions & CallOptions): Promise<Result<R>>;
@@ -42,9 +54,13 @@ export interface Client {
   /** Polls until every command has a result, waiting by the network's schedule. */
   poll(descriptors: readonly RequestDescriptor[], options?: PollOptions): Promise<Readonly<Record<string, Result>>>;
   /** Waits on one long request for one command's result. */
-  listen(descriptor: RequestDescriptor, options?: CallOptions): Promise<Result>;
+  listen<R = unknown>(descriptor: RequestDescriptor, options?: CallOptions): Promise<Result<R>>;
   /** The SPV proof of a cross-chain step, for its continuation on `targetChain`. */
   spv(descriptor: RequestDescriptor, targetChain: string, options?: CallOptions): Promise<string>;
+  /** Polls `spv` until the cross-chain proof is ready, or throws `Timeout` / aborts. */
+  waitForSpv(descriptor: RequestDescriptor, targetChain: string, options?: WaitForSpvOptions): Promise<string>;
+  /** Estimates a safe gas limit by running a preflight `/local` without signature checks. */
+  estimateGas(command: UnsignedCommand, options?: EstimateGasOptions): Promise<number>;
   /** The node's current cut. */
   cut(options?: CallOptions & { readonly maxHeight?: number }): Promise<unknown>;
   /** Releases cached native/WASM node client handles held by this client. */
@@ -133,8 +149,9 @@ export async function drive(
   }
 }
 
-function typed<R>(command: object, result: CommandResult): Result<R> {
-  const source = callSource(command);
+const descriptorSources = new WeakMap<RequestDescriptor, CallSource>();
+
+function typed<R>(source: CallSource | undefined, result: CommandResult): Result<R> {
   if (source === undefined || result.result.status !== "success") return result as Result<R>;
   const data = guarded(() =>
     native.retype(result.result.status === "success" ? result.result.data : null, source.descriptor, {
@@ -178,9 +195,19 @@ export function createClient(
   const run = (chain: string, make: (n: NodeClient) => ClientCall, signal?: AbortSignal) =>
     drive(guarded(() => make(node(chain))), send, signal, undefined, clock);
 
+  const localCall: Client["local"] = async (command, opts = {}) => {
+    const chain = chainOf(command);
+    const { signal, ...flags } = opts;
+    const result = (await run(chain, (n) => n.local(chain, command, flags), signal)) as CommandResult;
+    return typed(callSource(command), result);
+  };
+
   const status: Client["status"] = async (descriptors, opts = {}) => {
     const byChain = new Map<string, string[]>();
+    const sourceByKey = new Map<string, CallSource>();
     for (const d of descriptors) {
+      const source = descriptorSources.get(d);
+      if (source !== undefined) sourceByKey.set(d.requestKey, source);
       const chain = d.chainId ?? "0";
       let list = byChain.get(chain);
       if (list === undefined) {
@@ -194,9 +221,16 @@ export function createClient(
       [...byChain.entries()].map(([chain, keys]) => run(chain, (n) => n.poll(chain, keys), opts.signal)),
     );
     for (const batch of batches) {
-      Object.assign(found, batch);
+      for (const [key, res] of Object.entries(batch as Record<string, CommandResult>)) {
+        found[key] = typed(sourceByKey.get(key), res);
+      }
     }
     return found;
+  };
+
+  const spvCall: Client["spv"] = async (descriptor, targetChain, opts = {}) => {
+    const chain = descriptor.chainId ?? "0";
+    return (await run(chain, (n) => n.spv(chain, descriptor.requestKey, targetChain), opts.signal)) as string;
   };
 
   const close = (): void => {
@@ -207,12 +241,7 @@ export function createClient(
   };
 
   return {
-    async local(command, opts = {}) {
-      const chain = chainOf(command);
-      const { signal, ...flags } = opts;
-      const result = (await run(chain, (n) => n.local(chain, command, flags), signal)) as CommandResult;
-      return typed(command, result);
-    },
+    local: localCall,
     async send(commands, opts = {}) {
       const list = Array.isArray(commands) ? commands : [commands as UnsignedCommand];
       const byChain = new Map<string, { indices: number[]; cmds: UnsignedCommand[] }>();
@@ -232,7 +261,10 @@ export function createClient(
         [...byChain.entries()].map(async ([chain, group]) => {
           const descs = (await run(chain, (n) => n.send(chain, group.cmds), opts.signal)) as RequestDescriptor[];
           for (let j = 0; j < group.indices.length; j++) {
-            sent[group.indices[j]!] = descs[j]!;
+            const desc = descs[j]!;
+            const source = callSource(group.cmds[j]!);
+            if (source !== undefined) descriptorSources.set(desc, source);
+            sent[group.indices[j]!] = desc;
           }
         }),
       );
@@ -252,13 +284,54 @@ export function createClient(
         if (still.length === 0) return found;
       }
     },
-    async listen(descriptor, opts = {}) {
+    async listen<R = unknown>(descriptor: RequestDescriptor, opts: CallOptions = {}): Promise<Result<R>> {
       const chain = descriptor.chainId ?? "0";
-      return (await run(chain, (n) => n.listen(chain, descriptor.requestKey), opts.signal)) as Result;
+      const result = (await run(chain, (n) => n.listen(chain, descriptor.requestKey), opts.signal)) as CommandResult;
+      return typed<R>(descriptorSources.get(descriptor), result);
     },
-    async spv(descriptor, targetChain, opts = {}) {
-      const chain = descriptor.chainId ?? "0";
-      return (await run(chain, (n) => n.spv(chain, descriptor.requestKey, targetChain), opts.signal)) as string;
+    spv: spvCall,
+    async waitForSpv(descriptor, targetChain, opts = {}) {
+      const timeoutMs = opts.timeoutMs ?? (local ? 15_000 : 120_000);
+      const intervalMs = opts.intervalMs ?? (local ? 250 : 2_000);
+      if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
+        throw new ValueError("waitForSpv timeoutMs must be a non-negative finite number");
+      }
+      if (!Number.isFinite(intervalMs) || intervalMs < 0) {
+        throw new ValueError("waitForSpv intervalMs must be a non-negative finite number");
+      }
+      const deadline = clock() + timeoutMs;
+      for (;;) {
+        if (opts.signal?.aborted) throw opts.signal.reason;
+        try {
+          return await spvCall(descriptor, targetChain, opts.signal !== undefined ? { signal: opts.signal } : {});
+        } catch (err) {
+          if (opts.signal?.aborted || err instanceof ValueError) throw err;
+          const remaining = deadline - clock();
+          if (remaining <= 0) {
+            throw new Timeout(
+              `SPV proof for ${descriptor.requestKey} to chain ${targetChain} was not ready before the timeout`,
+              {},
+              err instanceof Error ? { cause: err } : undefined,
+            );
+          }
+          await sleep(Math.min(intervalMs, remaining), opts.signal);
+        }
+      }
+    },
+    async estimateGas(command, opts = {}) {
+      const margin = opts.margin ?? 1.25;
+      if (!Number.isFinite(margin) || margin <= 0) {
+        throw new ValueError("estimateGas margin must be a positive finite number");
+      }
+      const result = await localCall(command, {
+        preflight: true,
+        signatureVerification: false,
+        ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+      });
+      if (result.result.status !== "success") {
+        throw new PactFailure(result.result.error.message, { result });
+      }
+      return Math.max(1500, Math.ceil(result.gas * margin));
     },
     async cut(opts = {}) {
       return run("0", (n) => n.cut(opts.maxHeight ?? null), opts.signal);

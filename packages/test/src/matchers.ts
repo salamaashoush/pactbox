@@ -1,5 +1,7 @@
 /** Runner-agnostic assertion matchers over Pact command results. */
 
+import { getActiveWorkerSession } from "./context.js";
+
 export interface PactEventLike {
   readonly name: string;
   readonly module: string | { readonly name: string; readonly namespace: string | null };
@@ -34,6 +36,7 @@ export interface MatcherOutcome {
 
 export interface MatcherContext {
   readonly equals?: (a: unknown, b: unknown) => boolean;
+  readonly bindings?: Readonly<Record<string, string>>;
 }
 
 function isResultLike(value: unknown): value is CommandResultLike {
@@ -179,6 +182,7 @@ export function matchToEmit(
   event: string | EventMatcherLike,
   params?: readonly unknown[],
   equals: (a: unknown, b: unknown) => boolean = deepEqual,
+  bindings?: Readonly<Record<string, string>>,
 ): MatcherOutcome {
   if (!isResultLike(received)) {
     return {
@@ -194,9 +198,13 @@ export function matchToEmit(
 
   let pass = false;
   if (typeof event !== "string" && typeof event.match === "function") {
-    // Generated runtime EventMatchers take `events: readonly PactEvent[]` and return matched param tuples.
-    // Custom predicates take a single `PactEventLike` and return a boolean.
-    const batchResult = (event.match as (input: unknown) => unknown)(events);
+    // Generated runtime EventMatchers take `events: readonly PactEvent[]` and optional `bindings`,
+    // returning matched param tuples. Custom predicates take a single `PactEventLike` and return a boolean.
+    const activeBindings = bindings ?? getActiveWorkerSession()?.network.bindings;
+    const batchResult =
+      activeBindings !== undefined
+        ? (event.match as (input: unknown, bindings?: Readonly<Record<string, string>>) => unknown)(events, activeBindings)
+        : (event.match as (input: unknown) => unknown)(events);
     if (Array.isArray(batchResult)) {
       pass =
         params === undefined
@@ -254,6 +262,7 @@ export const pactMatchers = {
     params?: readonly unknown[],
   ): MatcherOutcome {
     const eq = typeof this?.equals === "function" ? this.equals.bind(this) : deepEqual;
-    return matchToEmit(received, event, params, eq);
+    const bindings = this?.bindings ?? getActiveWorkerSession()?.network.bindings;
+    return matchToEmit(received, event, params, eq, bindings);
   },
 };

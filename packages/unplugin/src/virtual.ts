@@ -78,17 +78,25 @@ export function renderNetworkModule(opts: RenderNetworkOptions): string {
     const networkId = dev?.["network-id"] ?? localEntry?.networkId ?? "development";
     const chains = dev?.chains ?? localEntry?.chains ?? [0];
     const namespace = dev?.namespace ?? localEntry?.namespace ?? null;
+    const graphql = dev?.graphql ?? null;
+    const explorer = dev?.explorer ?? null;
     const bindings: Record<string, string> = { ...(localEntry?.bindings ?? {}) };
     if (opts.project.homeNamespace && namespace) {
       bindings[opts.project.homeNamespace] = namespace;
     }
 
     // Public half only: never embed development secret keys in virtual:pact-toolbox/network.
-    const publicAccounts = (dev?.accounts ?? []).map((a) => ({
-      name: a.name,
-      account: a.account,
-      publicKey: a.public,
-    }));
+    const publicAccounts = (dev?.accounts ?? []).map((a) => {
+      const scheme = a.scheme ?? "ED25519";
+      const keysetKey = a.keysetKey ?? (scheme.startsWith("SLH-DSA") ? `q${a.public}` : a.public);
+      return {
+        name: a.name,
+        account: a.account,
+        publicKey: a.public,
+        scheme,
+        keysetKey,
+      };
+    });
 
     const networksObj: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(opts.project.networks)) {
@@ -115,6 +123,8 @@ export function renderNetworkModule(opts: RenderNetworkOptions): string {
       `export const networks = Object.fromEntries(Object.entries(${JSON.stringify(networksObj)}).map(([k, v]) => [k, createNetwork(v.id, { url: v.url, bindings: v.bindings, local: v.local })]));`,
       `export const chains = ${JSON.stringify(chains)};`,
       `export const namespace = ${JSON.stringify(namespace)};`,
+      `export const graphql = ${JSON.stringify(graphql)};`,
+      `export const explorer = ${JSON.stringify(explorer)};`,
       `export const accounts = ${JSON.stringify(publicAccounts)};`,
       `export const onDeployed = (cb) => subscribeDeployed(network, cb);`,
       "",
@@ -139,6 +149,8 @@ export function renderNetworkModule(opts: RenderNetworkOptions): string {
     `export const networks = Object.fromEntries(Object.entries(${JSON.stringify(networksObj)}).map(([k, v]) => [k, createNetwork(v.id, { url: v.url, bindings: v.bindings, local: v.local })]));`,
     `export const chains = ${JSON.stringify(target.chains)};`,
     `export const namespace = ${JSON.stringify(target.namespace)};`,
+    `export const graphql = null;`,
+    `export const explorer = null;`,
     `export const accounts = [];`,
     `export const onDeployed = () => () => {};`,
     "",
@@ -171,7 +183,14 @@ export function renderDevWalletModule(mode: "dev" | "prod", devJson?: DevJson | 
   // The local network's published development keys: the development wallet
   // signs with them, and the production scan refuses any bundle holding one.
   const accountsPayload = JSON.stringify(
-    devJson.accounts.map((a) => ({ name: a.name, account: a.account, public: a.public, secret: a.secret })),
+    devJson.accounts.map((a) => ({
+      name: a.name,
+      account: a.account,
+      public: a.public,
+      secret: a.secret,
+      ...(a.scheme !== undefined ? { scheme: a.scheme } : {}),
+      ...(a.keysetKey !== undefined ? { keysetKey: a.keysetKey } : {}),
+    })),
   );
   const endpointJson = JSON.stringify(endpoint);
   const networkIdJson = JSON.stringify(devJson["network-id"]);
@@ -188,10 +207,19 @@ export function renderDevWalletModule(mode: "dev" | "prod", devJson?: DevJson | 
     `  if (mounted || typeof window === "undefined" || typeof document === "undefined") return;`,
     `  mounted = true;`,
     `  const wallet = new DevWallet({ local: devNetworkId, settingsStorage: null });`,
-    `  const detachProvider = injectDevWalletProvider(wallet, { urls: [devEndpoint] });`,
-    `  wallet.holdDevAccounts(devAccounts).catch((error) => console.error("[pact-toolbox] development wallet:", error));`,
+    `  let disposed = false;`,
+    `  let detachProvider = null;`,
+    `  (async () => {`,
+    `    try {`,
+    `      await wallet.holdDevAccounts(devAccounts);`,
+    `      if (disposed) return;`,
+    `      detachProvider = injectDevWalletProvider(wallet, { urls: [devEndpoint] });`,
+    `    } catch (error) {`,
+    `      console.error("[pact-toolbox] development wallet:", error);`,
+    `    }`,
+    `  })();`,
     `  if (import.meta.hot) {`,
-    `    import.meta.hot.dispose(() => { detachProvider(); });`,
+    `    import.meta.hot.dispose(() => { disposed = true; detachProvider?.(); });`,
     `  }`,
     `  if (typeof EventSource === "undefined") return;`,
     `  if (window.__PACT_TOOLBOX_DEV_ES__) {`,

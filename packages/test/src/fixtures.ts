@@ -33,25 +33,95 @@ export interface UnsignedCommandLike {
   readonly cmd: string;
 }
 
+/** Extracts the result type `R` carried by a runtime `Command<R>`, defaulting to `unknown`. */
+export type CommandResultData<C> =
+  Exclude<keyof C, keyof UnsignedCommandLike> extends never
+    ? unknown
+    : Required<C>[Exclude<keyof C, keyof UnsignedCommandLike>];
+
+export type ResultLike<R = unknown> = Omit<CommandResultLike, "result"> & {
+  readonly result:
+    | { readonly status: "success"; readonly data: R }
+    | { readonly status: "failure"; readonly error: { readonly message: string; readonly type?: string } };
+};
+
+export interface RequestDescriptorLike {
+  readonly requestKey: string;
+  readonly chainId?: string | null;
+  readonly networkId?: string;
+}
+
 export interface ClientLike {
-  local<R = unknown>(command: UnsignedCommandLike, options?: Record<string, unknown>): Promise<CommandResultLike & { readonly result: { readonly status: "success"; readonly data: R } | { readonly status: "failure"; readonly error: { readonly message: string } } }>;
-  send(commands: UnsignedCommandLike | readonly UnsignedCommandLike[], options?: Record<string, unknown>): Promise<readonly { readonly requestKey: string; readonly chainId?: string }[]>;
-  status(descriptors: readonly { readonly requestKey: string; readonly chainId?: string }[], options?: Record<string, unknown>): Promise<Readonly<Record<string, CommandResultLike>>>;
-  poll(descriptors: readonly { readonly requestKey: string; readonly chainId?: string }[], options?: Record<string, unknown>): Promise<Readonly<Record<string, CommandResultLike>>>;
-  listen(descriptor: { readonly requestKey: string; readonly chainId?: string }, options?: Record<string, unknown>): Promise<CommandResultLike>;
-  spv(descriptor: { readonly requestKey: string; readonly chainId?: string }, targetChain: string, options?: Record<string, unknown>): Promise<string>;
+  local<C extends UnsignedCommandLike>(
+    command: C,
+    options?: Record<string, unknown>,
+  ): Promise<ResultLike<CommandResultData<C>>>;
+  local<R = unknown>(command: UnsignedCommandLike, options?: Record<string, unknown>): Promise<ResultLike<R>>;
+  send(
+    commands: UnsignedCommandLike | readonly UnsignedCommandLike[],
+    options?: Record<string, unknown>,
+  ): Promise<readonly RequestDescriptorLike[]>;
+  status(
+    descriptors: readonly RequestDescriptorLike[],
+    options?: Record<string, unknown>,
+  ): Promise<Readonly<Record<string, ResultLike>>>;
+  poll(
+    descriptors: readonly RequestDescriptorLike[],
+    options?: Record<string, unknown>,
+  ): Promise<Readonly<Record<string, ResultLike>>>;
+  listen<R = unknown>(
+    descriptor: RequestDescriptorLike,
+    options?: Record<string, unknown>,
+  ): Promise<ResultLike<R>>;
+  spv(descriptor: RequestDescriptorLike, targetChain: string, options?: Record<string, unknown>): Promise<string>;
+  waitForSpv?(
+    descriptor: RequestDescriptorLike,
+    targetChain: string,
+    options?: Record<string, unknown>,
+  ): Promise<string>;
+  estimateGas?(command: UnsignedCommandLike, options?: Record<string, unknown>): Promise<number>;
   cut(options?: Record<string, unknown>): Promise<unknown>;
 }
 
+export interface CrossChainResultLike {
+  readonly start: CommandResultLike;
+  readonly finish: CommandResultLike;
+}
+
 export interface AccountsToolkitLike {
+  details?(
+    account: string,
+    chains: readonly string[],
+  ): Promise<
+    readonly {
+      readonly chain: string;
+      readonly details: { readonly account: string; readonly balance: string; readonly guard: unknown } | null;
+    }[]
+  >;
   create?(
     account: string,
     options: { readonly chain: string; readonly guard?: unknown },
   ): Promise<CommandResultLike>;
   fund(
     account: string,
-    options: { readonly chain: string; readonly amount?: string; readonly guard?: unknown },
+    options: {
+      readonly chain: string;
+      readonly amount?: string;
+      readonly guard?: unknown;
+      readonly from?: { readonly account: string; readonly publicKey: string };
+    },
   ): Promise<CommandResultLike>;
+  transfer?(spec: {
+    readonly from: string;
+    readonly publicKey: string;
+    readonly to: string;
+    readonly toGuard?: unknown;
+    readonly amount: string;
+    readonly chain: string;
+    readonly toChain?: string;
+    readonly payer?: { readonly account: string; readonly publicKey: string };
+    readonly onState?: (state: unknown) => void;
+  }): Promise<CommandResultLike | CrossChainResultLike>;
 }
 
 export interface TestRuntime {
@@ -130,9 +200,37 @@ export interface CreateAccountOptions {
   readonly scheme?: SigningScheme;
 }
 
+export interface FundAccountOptions {
+  readonly chain?: string;
+  readonly amount?: string;
+  readonly guard?: unknown;
+}
+
+export interface TestTransferSpec {
+  readonly from: string | TestAccount;
+  /** Signing key for `from`; inferred automatically when `from` is a `TestAccount` or known fixture account. */
+  readonly publicKey?: string;
+  readonly to: string | TestAccount;
+  readonly toGuard?: unknown;
+  readonly amount: string;
+  /** Source chain ID (defaults to the lease's first chain, usually `"0"`). */
+  readonly chain?: string;
+  /** Target chain ID for cross-chain transfers. */
+  readonly toChain?: string;
+  readonly payer?: { readonly account: string; readonly publicKey: string };
+  readonly onState?: (state: unknown) => void;
+}
+
 export type TestAccounts = Readonly<Record<string, TestAccount>> & {
   /** Generates a fresh keypair account, funds it on `chain` (default `"0"`), and returns its signer. */
   create(name: string, options?: CreateAccountOptions): Promise<TestAccount>;
+  /** Returns an account's KDA balance string on `chain` (default first lease chain), or `null` if absent. */
+  balance(account: string | TestAccount, chain?: string): Promise<string | null>;
+  /** Funds `account` on `chain` (default first lease chain), creating it if needed. */
+  fund(account: string | TestAccount, options?: FundAccountOptions): Promise<CommandResultLike>;
+  /** Transfers KDA between accounts on the same chain or across chains (`toChain`). */
+  transfer(spec: TestTransferSpec & { readonly toChain?: undefined }): Promise<CommandResultLike>;
+  transfer(spec: TestTransferSpec & { readonly toChain: string }): Promise<CrossChainResultLike>;
 };
 
 export interface TimeControl {
@@ -277,11 +375,17 @@ export async function createWorkerSession(
     return signed;
   };
   const accountsToolkit = runtime.accounts(net, { fetch: fetchFn, clock, sign });
+  const defaultChain = (): string => String(lease.chains[0] ?? 0);
+  const findHeldAccount = (id: string): TestAccount | undefined => {
+    const byName = acctMap[id];
+    if (byName !== undefined) return byName;
+    return Object.values(acctMap).find((a) => a.account === id);
+  };
   const accountsObj = Object.assign(acctMap, {
     async create(name: string, opts: CreateAccountOptions = {}): Promise<TestAccount> {
       const pair = runtime.keygen(opts.scheme);
       const account = pair.account;
-      const chain = opts.chain ?? String(lease.chains[0] ?? 0);
+      const chain = opts.chain ?? defaultChain();
       const amount = opts.fund ?? "100.0";
       const guard = { keys: [pair.keysetKey], pred: "keys-all" };
       const isZero = Number(amount) === 0;
@@ -293,6 +397,7 @@ export async function createWorkerSession(
         const msg = res.result?.status === "failure" ? res.result.error.message : "unknown failure";
         throw new Error(`accounts.create(${name}) failed to fund ${account} on chain ${chain}: ${msg}`);
       }
+      held.set(pair.publicKey, { secretKey: pair.secretKey, scheme: pair.scheme });
       return {
         name,
         account,
@@ -304,6 +409,56 @@ export async function createWorkerSession(
           return runtime.signWithKey(command, { secretKey: pair.secretKey, scheme: pair.scheme });
         },
       };
+    },
+    async balance(account: string | TestAccount, chain?: string): Promise<string | null> {
+      if (typeof accountsToolkit.details !== "function") {
+        throw new Error("Test runtime accounts toolkit does not implement details()");
+      }
+      const accountName = typeof account === "string" ? account : account.account;
+      const [row] = await accountsToolkit.details(accountName, [chain ?? defaultChain()]);
+      return row?.details?.balance ?? null;
+    },
+    async fund(account: string | TestAccount, opts: FundAccountOptions = {}): Promise<CommandResultLike> {
+      const accountName = typeof account === "string" ? account : account.account;
+      const chain = opts.chain ?? defaultChain();
+      const amount = opts.amount ?? "100.0";
+      const guard =
+        opts.guard ??
+        (typeof account !== "string" ? { keys: [account.keysetKey], pred: "keys-all" } : undefined);
+      return accountsToolkit.fund(accountName, {
+        chain,
+        amount,
+        ...(guard !== undefined ? { guard } : {}),
+      });
+    },
+    async transfer(spec: TestTransferSpec): Promise<CommandResultLike | CrossChainResultLike> {
+      if (typeof accountsToolkit.transfer !== "function") {
+        throw new Error("Test runtime accounts toolkit does not implement transfer()");
+      }
+      const fromAcct = typeof spec.from === "string" ? findHeldAccount(spec.from) : spec.from;
+      if (fromAcct !== undefined && !held.has(fromAcct.publicKey)) {
+        held.set(fromAcct.publicKey, { secretKey: fromAcct.secretKey, scheme: fromAcct.scheme });
+      }
+      const fromName = typeof spec.from === "string" ? spec.from : spec.from.account;
+      const publicKey = spec.publicKey ?? fromAcct?.keysetKey;
+      if (publicKey === undefined) {
+        throw new Error(`accounts.transfer() requires publicKey when transferring from unknown account "${fromName}"`);
+      }
+      const toName = typeof spec.to === "string" ? spec.to : spec.to.account;
+      const toGuard =
+        spec.toGuard ??
+        (typeof spec.to !== "string" ? { keys: [spec.to.keysetKey], pred: "keys-all" } : undefined);
+      return accountsToolkit.transfer({
+        from: fromName,
+        publicKey,
+        to: toName,
+        amount: spec.amount,
+        chain: spec.chain ?? defaultChain(),
+        ...(toGuard !== undefined ? { toGuard } : {}),
+        ...(spec.toChain !== undefined ? { toChain: spec.toChain } : {}),
+        ...(spec.payer !== undefined ? { payer: spec.payer } : {}),
+        ...(spec.onState !== undefined ? { onState: spec.onState } : {}),
+      });
     },
   }) as TestAccounts;
 

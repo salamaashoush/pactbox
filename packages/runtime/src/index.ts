@@ -8,10 +8,12 @@ export {
 export {
   type CallOptions,
   type Client,
+  type EstimateGasOptions,
   type Fetch,
   type PollOptions,
   type Result,
   type Signer,
+  type WaitForSpvOptions,
   createClient,
 } from "./client.js";
 export {
@@ -32,6 +34,8 @@ export {
   type Members,
   type ModuleSpec,
   type Pact,
+  type PactCaller,
+  type PactContOptions,
   type PactInterface,
   type PactModule,
   defineInterface,
@@ -41,6 +45,7 @@ export type {
   AccountRef,
   ChainAccount,
   CommandResult,
+  Continuation,
   CrossChainState,
   ContSpec,
   DecodedPayload,
@@ -60,6 +65,7 @@ export type {
   SigningScheme,
   UnsignedCommand,
   VerifierSpec,
+  Yield,
 } from "./native.js";
 export {
   type Clock,
@@ -98,6 +104,7 @@ export {
   type BoundModRef,
   type CapabilityGuard,
   type DefPactGuard,
+  type FormatDecimalOptions,
   type Guard,
   type KeySet,
   type KeySetRef,
@@ -108,7 +115,14 @@ export {
   type PactTime,
   type PactValue,
   type UserGuard,
+  compareDecimal,
   decimal,
+  formatDecimal,
+  keyset,
+  keysetRef,
+  parseTime,
   resolveRef,
+  shortenAccount,
   time,
+  timeFromNow,
 } from "./values.js";

@@ -19,10 +19,13 @@ export interface DevAccountEntry {
   readonly account: string;
   readonly public: string;
   readonly secret: string;
+  readonly scheme?: string;
+  readonly keysetKey?: string;
 }
 
 export interface DevJson {
   readonly endpoint: string;
+  readonly explorer?: string;
   readonly "network-id": string;
   readonly chains: readonly number[];
   readonly namespace: string | null;
