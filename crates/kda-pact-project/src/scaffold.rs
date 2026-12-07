@@ -606,19 +606,18 @@ pub fn scaffold_with(name: &str, opts: &ScaffoldOptions) -> Result<Vec<ScaffoldF
   let render_path = |p: &str| p.replace("__name__", name);
 
   let starter = starter_bundle(opts.template);
-  let mut files = BTreeMap::<String, String>::new();
+  let mut files = Vec::<ScaffoldFile>::new();
   for entry in starter.contracts {
-    files.insert(render_path(entry.path), render(entry.contents));
+    upsert_file(&mut files, render_path(entry.path), render(entry.contents));
   }
-  files.insert(render_path(BASE_GITIGNORE.path), render(BASE_GITIGNORE.contents));
+  upsert_file(
+    &mut files,
+    render_path(BASE_GITIGNORE.path),
+    render(BASE_GITIGNORE.contents),
+  );
 
   if opts.kind == ProjectKind::Contracts {
-    return Ok(
-      files
-        .into_iter()
-        .map(|(path, contents)| ScaffoldFile { path, contents })
-        .collect(),
-    );
+    return Ok(files);
   }
 
   let (app_layer, app_files) = resolve_app_layer(opts.template, opts.framework, opts.bundler)?;
@@ -627,11 +626,11 @@ pub fn scaffold_with(name: &str, opts: &ScaffoldOptions) -> Result<Vec<ScaffoldF
   apply_layer_toml(&render(app_layer), &mut pkg, &mut gitignore_extra);
 
   for entry in app_files {
-    files.insert(render_path(entry.path), render(entry.contents));
+    upsert_file(&mut files, render_path(entry.path), render(entry.contents));
   }
   if matches!(opts.framework, Framework::React | Framework::Next) {
     for entry in SHELL_REACT_UI.iter().chain(starter.react_ui) {
-      files.insert(render_path(entry.path), render(entry.contents));
+      upsert_file(&mut files, render_path(entry.path), render(entry.contents));
     }
   }
 
@@ -643,34 +642,41 @@ pub fn scaffold_with(name: &str, opts: &ScaffoldOptions) -> Result<Vec<ScaffoldF
   if let Some((layer_toml, test_files)) = test_layer {
     apply_layer_toml(&render(layer_toml), &mut pkg, &mut gitignore_extra);
     for entry in test_files {
-      files.insert(render_path(entry.path), render(entry.contents));
+      upsert_file(&mut files, render_path(entry.path), render(entry.contents));
     }
-    files.insert(render_path(starter.js_test.path), render(starter.js_test.contents));
+    upsert_file(
+      &mut files,
+      render_path(starter.js_test.path),
+      render(starter.js_test.contents),
+    );
   }
 
   // Augment `pact.toml` with `[codegen]` and `[test]` for app projects.
-  if let Some(manifest) = files.get_mut("pact.toml") {
-    *manifest = merge_app_manifest(manifest, opts.template, opts.test_runner);
+  if let Some(manifest) = files.iter_mut().find(|f| f.path == "pact.toml") {
+    manifest.contents = merge_app_manifest(&manifest.contents, opts.template, opts.test_runner);
   }
 
   // Augment `.gitignore` with merged layer entries.
-  if let Some(gitignore) = files.get_mut(".gitignore") {
+  if let Some(gitignore) = files.iter_mut().find(|f| f.path == ".gitignore") {
     for line in gitignore_extra {
-      if !gitignore.lines().any(|l| l == line) {
-        gitignore.push_str(&line);
-        gitignore.push('\n');
+      if !gitignore.contents.lines().any(|l| l == line) {
+        gitignore.contents.push_str(&line);
+        gitignore.contents.push('\n');
       }
     }
   }
 
-  files.insert("package.json".to_owned(), render_package_json(name, &pkg));
+  upsert_file(&mut files, "package.json".to_owned(), render_package_json(name, &pkg));
 
-  Ok(
-    files
-      .into_iter()
-      .map(|(path, contents)| ScaffoldFile { path, contents })
-      .collect(),
-  )
+  Ok(files)
+}
+
+fn upsert_file(files: &mut Vec<ScaffoldFile>, path: String, contents: String) {
+  if let Some(existing) = files.iter_mut().find(|f| f.path == path) {
+    existing.contents = contents;
+  } else {
+    files.push(ScaffoldFile { path, contents });
+  }
 }
 
 fn merge_app_manifest(manifest: &str, template: Template, test_runner: TestRunner) -> String {
@@ -896,7 +902,7 @@ mod tests {
     let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(
       paths,
-      vec![".gitignore", "pact.toml", "pact/todos.pact", "pact/todos.repl"]
+      vec!["pact.toml", "pact/todos.pact", "pact/todos.repl", ".gitignore"]
     );
   }
 
