@@ -1,0 +1,672 @@
+/* ==========================================================================
+   kadena-rs — "Kadena Emerald & Braided Cyan" Design System
+   Light: Porcelain Emerald (#f6faf8) + Kadena Emerald (#059669) + Braided Cyan (#0284c7) + Warm Amber (#d97706)
+   Dark (html.rp-dark, html.dark): Obsidian Emerald (#070b0e) + Emerald (#34d399) + Cyan (#38bdf8) + Amber (#f59e0b)
+   Typography: Space Grotesk (Display) · Inter (Body) · JetBrains Mono (Code)
+   ========================================================================== */
+
+:root {
+  /* Typography */
+  --kda-font-display:
+    'Space Grotesk', 'Inter', ui-sans-serif, system-ui, -apple-system,
+    sans-serif;
+  --rp-font-family-base:
+    'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto,
+    Helvetica, Arial, sans-serif;
+  --rp-font-family-mono:
+    'JetBrains Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas,
+    'Liberation Mono', monospace;
+  --rp-code-font-family: var(--rp-font-family-mono);
+
+  /* Brand — Kadena Emerald (Light) */
+  --rp-c-brand: #059669;
+  --rp-c-brand-light: #10b981;
+  --rp-c-brand-lighter: #6ee7b7;
+  --rp-c-brand-dark: #047857;
+  --rp-c-brand-darker: #065f46;
+  --rp-c-brand-tint: rgba(5, 150, 105, 0.11);
+
+  /* Surfaces — Porcelain Emerald */
+  --rp-c-bg: #f6faf8;
+  --rp-c-bg-soft: #edf4f1;
+  --rp-c-bg-mute: #e2ede8;
+  --rp-c-bg-alt: #f0f6f3;
+
+  /* Ink & Dividers */
+  --rp-c-text-0: #07100e;
+  --rp-c-text-1: #0b1614;
+  --rp-c-text-2: #3d524c;
+  --rp-c-text-3: #637972;
+  --rp-c-text-4: #95a8a2;
+  --rp-c-divider: rgba(11, 22, 20, 0.13);
+  --rp-c-divider-light: rgba(11, 22, 20, 0.08);
+  --rp-c-link: #047857;
+
+  /* Code Blocks (Light) */
+  --rp-code-title-bg: #e7f0ec;
+  --rp-code-block-bg: #eef5f2;
+  --rp-code-block-border: 1px solid rgba(11, 22, 20, 0.09);
+  --rp-c-text-code: #065f46;
+  --rp-c-text-code-bg: rgba(5, 150, 105, 0.09);
+  --rp-c-text-code-border: rgba(5, 150, 105, 0.2);
+
+  /* Callouts (Light) */
+  --rp-container-note-border: rgba(11, 22, 20, 0.12);
+  --rp-container-note-text: #162824;
+  --rp-container-note-bg: #edf4f1;
+  --rp-container-tip-border: rgba(5, 150, 105, 0.28);
+  --rp-container-tip-text: #047857;
+  --rp-container-tip-bg: rgba(5, 150, 105, 0.07);
+  --rp-container-info-border: rgba(2, 132, 199, 0.28);
+  --rp-container-info-text: #0369a1;
+  --rp-container-info-bg: rgba(2, 132, 199, 0.07);
+  --rp-container-warning-border: rgba(217, 119, 6, 0.34);
+  --rp-container-warning-text: #b45309;
+  --rp-container-warning-bg: rgba(217, 119, 6, 0.09);
+  --rp-container-danger-border: rgba(190, 44, 62, 0.28);
+  --rp-container-danger-text: #a92234;
+  --rp-container-danger-bg: rgba(190, 44, 62, 0.07);
+
+  /* Kadena Semantic Tokens (Light) */
+  --kda-bg: #f6faf8;
+  --kda-surface: #ffffff;
+  --kda-surface-muted: #edf4f1;
+  --kda-surface-hover: #f2f8f5;
+  --kda-border: rgba(11, 22, 20, 0.1);
+  --kda-border-strong: rgba(11, 22, 20, 0.18);
+  --kda-ink: #0b1614;
+  --kda-ink-muted: #3d524c;
+  --kda-ink-subtle: #5f756f;
+
+  --kda-emerald: #059669;
+  --kda-emerald-hover: #047857;
+  --kda-emerald-hi: #10b981;
+  --kda-emerald-soft: rgba(5, 150, 105, 0.1);
+  --kda-emerald-border: rgba(5, 150, 105, 0.3);
+  --kda-emerald-glow: rgba(16, 185, 129, 0.16);
+
+  --kda-cyan: #0284c7;
+  --kda-cyan-hi: #0ea5e9;
+  --kda-cyan-soft: rgba(2, 132, 199, 0.1);
+  --kda-cyan-border: rgba(2, 132, 199, 0.28);
+  --kda-cyan-glow: rgba(14, 165, 233, 0.14);
+
+  --kda-amber: #d97706;
+  --kda-amber-soft: rgba(217, 119, 6, 0.11);
+  --kda-amber-border: rgba(217, 119, 6, 0.3);
+
+  --kda-rose: #be123c;
+  --kda-rose-soft: rgba(190, 18, 60, 0.1);
+
+  --kda-grid-dot: rgba(11, 22, 20, 0.11);
+
+  --kda-shadow-sm:
+    0 1px 2px rgba(7, 16, 14, 0.05), 0 1px 3px rgba(7, 16, 14, 0.03);
+  --kda-shadow-md:
+    0 14px 34px -14px rgba(7, 16, 14, 0.14), 0 2px 6px rgba(7, 16, 14, 0.04);
+  --kda-shadow-terminal:
+    0 26px 64px -22px rgba(7, 11, 14, 0.45), 0 6px 18px rgba(7, 11, 14, 0.2);
+
+  /* Always-dark Forged Terminal Surface */
+  --kda-term-bg: #0a1014;
+  --kda-term-header: #0f171d;
+  --kda-term-footer: #070c0f;
+  --kda-term-surface: #111b22;
+  --kda-term-border: rgba(236, 244, 241, 0.12);
+  --kda-term-border-soft: rgba(236, 244, 241, 0.07);
+  --kda-term-ink: #ecf4f1;
+  --kda-term-muted: #93aba4;
+  --kda-term-subtle: #6e8680;
+}
+
+html.rp-dark,
+html.dark {
+  /* Brand — Kadena Emerald (Dark) */
+  --rp-c-brand: #34d399;
+  --rp-c-brand-light: #6ee7b7;
+  --rp-c-brand-lighter: #a7f3d0;
+  --rp-c-brand-dark: #10b981;
+  --rp-c-brand-darker: #059669;
+  --rp-c-brand-tint: rgba(52, 211, 153, 0.14);
+
+  /* Surfaces — Deep Obsidian Emerald */
+  --rp-c-bg: #070b0e;
+  --rp-c-bg-soft: #0c1317;
+  --rp-c-bg-mute: #121c22;
+  --rp-c-bg-alt: #090e12;
+
+  /* Ink & Dividers */
+  --rp-c-text-0: #f5fbf8;
+  --rp-c-text-1: #ecf4f1;
+  --rp-c-text-2: #9ab3ac;
+  --rp-c-text-3: #6c857e;
+  --rp-c-text-4: #445954;
+  --rp-c-divider: rgba(236, 244, 241, 0.14);
+  --rp-c-divider-light: rgba(236, 244, 241, 0.08);
+  --rp-c-link: #34d399;
+
+  /* Code Blocks (Dark) */
+  --rp-code-title-bg: #0f171d;
+  --rp-code-block-bg: #0a1014;
+  --rp-code-block-border: 1px solid rgba(236, 244, 241, 0.11);
+  --rp-c-text-code: #a7f3d0;
+  --rp-c-text-code-bg: rgba(52, 211, 153, 0.13);
+  --rp-c-text-code-border: rgba(52, 211, 153, 0.24);
+
+  /* Callouts (Dark — full coverage for Rspress v2) */
+  --rp-container-note-border: rgba(236, 244, 241, 0.14);
+  --rp-container-note-text: #ecf4f1;
+  --rp-container-note-bg: #0d151a;
+  --rp-container-tip-border: rgba(52, 211, 153, 0.32);
+  --rp-container-tip-text: #34d399;
+  --rp-container-tip-bg: rgba(16, 185, 129, 0.11);
+  --rp-container-info-border: rgba(56, 189, 248, 0.34);
+  --rp-container-info-text: #38bdf8;
+  --rp-container-info-bg: rgba(14, 165, 233, 0.11);
+  --rp-container-warning-border: rgba(245, 158, 11, 0.36);
+  --rp-container-warning-text: #fbbf24;
+  --rp-container-warning-bg: rgba(245, 158, 11, 0.11);
+  --rp-container-danger-border: rgba(251, 113, 133, 0.36);
+  --rp-container-danger-text: #fb7185;
+  --rp-container-danger-bg: rgba(244, 63, 94, 0.12);
+
+  /* Kadena Semantic Tokens (Dark) */
+  --kda-bg: #070b0e;
+  --kda-surface: #0c1317;
+  --kda-surface-muted: #111b21;
+  --kda-surface-hover: #16222a;
+  --kda-border: rgba(236, 244, 241, 0.1);
+  --kda-border-strong: rgba(236, 244, 241, 0.19);
+  --kda-ink: #ecf4f1;
+  --kda-ink-muted: #9ab3ac;
+  --kda-ink-subtle: #78938b;
+
+  --kda-emerald: #34d399;
+  --kda-emerald-hover: #6ee7b7;
+  --kda-emerald-hi: #6ee7b7;
+  --kda-emerald-soft: rgba(52, 211, 153, 0.13);
+  --kda-emerald-border: rgba(52, 211, 153, 0.34);
+  --kda-emerald-glow: rgba(52, 211, 153, 0.22);
+
+  --kda-cyan: #38bdf8;
+  --kda-cyan-hi: #7dd3fc;
+  --kda-cyan-soft: rgba(56, 189, 248, 0.13);
+  --kda-cyan-border: rgba(56, 189, 248, 0.32);
+  --kda-cyan-glow: rgba(56, 189, 248, 0.18);
+
+  --kda-amber: #fbbf24;
+  --kda-amber-soft: rgba(251, 191, 36, 0.13);
+  --kda-amber-border: rgba(251, 191, 36, 0.34);
+
+  --kda-rose: #fb7185;
+  --kda-rose-soft: rgba(251, 113, 133, 0.14);
+
+  --kda-grid-dot: rgba(236, 244, 241, 0.11);
+
+  --kda-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.42);
+  --kda-shadow-md: 0 16px 40px -16px rgba(0, 0, 0, 0.68);
+  --kda-shadow-terminal:
+    0 30px 70px -22px rgba(0, 0, 0, 0.82), 0 0 0 1px rgba(52, 211, 153, 0.16);
+}
+
+/* ==========================================================================
+   Global Typography & Focus Precision
+   ========================================================================== */
+
+html {
+  background-color: var(--rp-c-bg);
+  color: var(--rp-c-text-1);
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+:focus-visible {
+  outline: 2px solid var(--rp-c-brand);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+code,
+pre {
+  font-family: var(--rp-font-family-mono);
+  font-feature-settings: 'ss02', 'cv11';
+}
+
+/* ==========================================================================
+   Rspress v2 Navigation, Sidebar, Codeblocks, Callouts & Doc Tables
+   ========================================================================== */
+
+.rp-nav {
+  background: color-mix(in srgb, var(--rp-c-bg) 82%, transparent);
+  backdrop-filter: blur(12px) saturate(140%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  border-bottom: 1px solid var(--rp-c-divider-light);
+}
+
+.rp-sidebar-item {
+  border-radius: 7px;
+  font-size: 0.875rem;
+}
+
+.rp-sidebar-item--active {
+  color: var(--rp-c-link);
+  background-color: var(--rp-c-brand-tint);
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--rp-c-brand);
+}
+
+.rp-codeblock {
+  border-radius: 12px;
+  border: var(--rp-code-block-border);
+  box-shadow: var(--kda-shadow-sm);
+}
+
+.rp-codeblock__title {
+  font-size: 0.8125rem;
+  letter-spacing: -0.01em;
+  color: var(--rp-c-text-2);
+}
+
+.rp-callout {
+  border-radius: 10px;
+  padding: 16px 20px 12px;
+}
+
+.rp-callout__title {
+  font-family: var(--kda-font-display);
+  font-size: 0.9375rem;
+  letter-spacing: -0.01em;
+}
+
+.rp-callout__title:before {
+  left: -20px;
+  width: 3px;
+}
+
+/* LLM Actions UI (.rp-llms-container / .rp-llms-button) */
+.rp-llms-container {
+  gap: 8px;
+  margin-top: 8px;
+  margin-bottom: 22px;
+}
+
+.rp-llms-button {
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 7px;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  border: 1px solid var(--rp-c-divider);
+  background: var(--kda-surface);
+  color: var(--rp-c-text-2);
+  transition:
+    border-color 0.16s ease,
+    color 0.16s ease,
+    background-color 0.16s ease;
+}
+
+.rp-llms-button:hover {
+  border-color: var(--kda-emerald-border);
+  background: var(--kda-emerald-soft);
+  color: var(--rp-c-link);
+  box-shadow: none;
+}
+
+.rp-doc h1,
+.rp-doc h2,
+.rp-doc h3,
+.rspress-doc h1,
+.rspress-doc h2,
+.rspress-doc h3 {
+  font-family: var(--kda-font-display);
+  letter-spacing: -0.025em;
+}
+
+.rp-doc table,
+.rspress-doc table {
+  width: 100%;
+  font-size: 0.885rem;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.rp-doc table th,
+.rspress-doc table th {
+  font-size: 0.76rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--rp-c-text-2);
+  background: var(--rp-c-bg-soft);
+  text-align: left;
+  padding: 0.65rem 0.9rem;
+}
+
+.rp-doc table td,
+.rspress-doc table td {
+  padding: 0.65rem 0.9rem;
+}
+
+.rp-doc table tr:hover td,
+.rspress-doc table tr:hover td {
+  background: var(--rp-c-bg-soft);
+}
+
+/* ==========================================================================
+   Kadena Custom Mermaid Diagrams (Neo Look · Emerald & Cyan · Light & Dark)
+   ========================================================================== */
+
+.kda-diagram-card {
+  margin: 28px 0;
+  border-radius: 14px;
+  border: 1px solid var(--kda-border);
+  background: var(--kda-surface);
+  box-shadow: var(--kda-shadow-sm);
+  overflow: hidden;
+}
+
+.kda-diagram-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--kda-border);
+  background: var(--kda-surface-muted);
+}
+
+.kda-diagram-badge {
+  font-family: var(--rp-font-family-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  color: var(--kda-emerald);
+}
+
+.kda-diagram-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--kda-border);
+  background: var(--kda-surface);
+}
+
+.kda-diagram-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  min-width: 24px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--kda-ink-muted);
+  font-family: var(--rp-font-family-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.kda-diagram-btn:hover {
+  background: var(--kda-emerald-soft);
+  color: var(--kda-emerald);
+}
+
+.kda-diagram-btn-pct {
+  min-width: 44px;
+  font-variant-numeric: tabular-nums;
+}
+
+.kda-diagram-canvas {
+  padding: 28px 24px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  background-color: var(--kda-surface);
+  background-image: radial-gradient(var(--kda-grid-dot) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.kda-diagram-svg {
+  display: flex;
+  justify-content: center;
+  width: fit-content;
+  min-width: 100%;
+  transition: transform 150ms ease;
+}
+
+.kda-diagram-svg svg {
+  display: block;
+  margin: 0 auto;
+  max-width: none !important;
+  height: auto;
+  font-family: var(--rp-font-family-base) !important;
+}
+
+.kda-diagram-svg foreignObject {
+  overflow: visible;
+}
+
+.kda-diagram-svg p,
+.kda-diagram-svg .nodeLabel p,
+.kda-diagram-svg .edgeLabel p,
+.kda-diagram-svg .cluster-label p {
+  margin: 0 !important;
+  padding: 0 !important;
+  line-height: 1.38 !important;
+}
+
+.kda-diagram-svg .nodeLabel,
+.kda-diagram-svg .cluster-label {
+  line-height: 1.38 !important;
+  font-size: 13px !important;
+  font-weight: 500;
+}
+
+.kda-diagram-svg rect.actor {
+  rx: 8px;
+  ry: 8px;
+}
+
+.kda-diagram-svg rect.note {
+  fill: #ecfdf5 !important;
+  stroke: #34d399 !important;
+  stroke-width: 1.25px !important;
+  rx: 8px;
+  ry: 8px;
+}
+
+.kda-diagram-svg text.noteText,
+.kda-diagram-svg text.noteText tspan {
+  fill: #065f46 !important;
+}
+
+.kda-diagram-svg .node rect,
+.kda-diagram-svg .node polygon {
+  rx: 10px;
+  ry: 10px;
+  stroke-width: 1.5px !important;
+}
+
+.kda-diagram-svg .cluster rect {
+  rx: 12px !important;
+  ry: 12px !important;
+  stroke-dasharray: 5 4;
+  stroke-width: 1.25px !important;
+}
+
+.kda-diagram-svg .cluster-label span,
+.kda-diagram-svg .cluster-label p {
+  font-family: var(--rp-font-family-mono) !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--kda-emerald) !important;
+}
+
+.kda-diagram-svg .edgeLabel {
+  font-family: var(--rp-font-family-mono) !important;
+  font-size: 11px !important;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: 5px;
+  color: var(--kda-ink-muted) !important;
+  background-color: var(--kda-surface) !important;
+}
+
+/* Semantic Node Palettes — Light Mode */
+.kda-diagram-svg .kdaEmerald rect,
+.kda-diagram-svg .kdaEmerald polygon {
+  fill: #ecfdf5 !important;
+  stroke: #059669 !important;
+}
+.kda-diagram-svg .kdaEmerald .nodeLabel {
+  color: #064e3b !important;
+}
+
+.kda-diagram-svg .kdaCyan rect,
+.kda-diagram-svg .kdaCyan polygon {
+  fill: #f0f9ff !important;
+  stroke: #0284c7 !important;
+}
+.kda-diagram-svg .kdaCyan .nodeLabel {
+  color: #0c4a6e !important;
+}
+
+.kda-diagram-svg .kdaAmber rect,
+.kda-diagram-svg .kdaAmber polygon {
+  fill: #fffbeb !important;
+  stroke: #d97706 !important;
+}
+.kda-diagram-svg .kdaAmber .nodeLabel {
+  color: #78350f !important;
+}
+
+.kda-diagram-svg .kdaSlate rect,
+.kda-diagram-svg .kdaSlate polygon {
+  fill: #ffffff !important;
+  stroke: #94a3b8 !important;
+}
+.kda-diagram-svg .kdaSlate .nodeLabel {
+  color: #0b1614 !important;
+}
+
+/* Dark Mode — Obsidian Emerald & Luminous Braided Cyan */
+html.rp-dark .kda-diagram-card,
+html.dark .kda-diagram-card {
+  border-color: var(--kda-border-strong);
+  background: #0a1014;
+  box-shadow: 0 18px 40px -24px rgba(0, 0, 0, 0.85);
+}
+
+html.rp-dark .kda-diagram-toolbar,
+html.dark .kda-diagram-toolbar {
+  background: #0f171d;
+  border-bottom-color: rgba(236, 244, 241, 0.11);
+}
+
+html.rp-dark .kda-diagram-canvas,
+html.dark .kda-diagram-canvas {
+  background-color: #0a1014;
+  background-image: radial-gradient(
+    rgba(236, 244, 241, 0.12) 1px,
+    transparent 1px
+  );
+}
+
+html.rp-dark .kda-diagram-svg .cluster rect,
+html.dark .kda-diagram-svg .cluster rect {
+  fill: rgba(52, 211, 153, 0.04) !important;
+  stroke: rgba(52, 211, 153, 0.28) !important;
+}
+
+html.rp-dark .kda-diagram-svg .kdaEmerald rect,
+html.dark .kda-diagram-svg .kdaEmerald rect,
+html.rp-dark .kda-diagram-svg .kdaEmerald polygon,
+html.dark .kda-diagram-svg .kdaEmerald polygon {
+  fill: #0b241d !important;
+  stroke: #34d399 !important;
+}
+html.rp-dark .kda-diagram-svg .kdaEmerald .nodeLabel,
+html.dark .kda-diagram-svg .kdaEmerald .nodeLabel {
+  color: #d1fae5 !important;
+}
+
+html.rp-dark .kda-diagram-svg .kdaCyan rect,
+html.dark .kda-diagram-svg .kdaCyan rect,
+html.rp-dark .kda-diagram-svg .kdaCyan polygon,
+html.dark .kda-diagram-svg .kdaCyan polygon {
+  fill: #0b2030 !important;
+  stroke: #38bdf8 !important;
+}
+html.rp-dark .kda-diagram-svg .kdaCyan .nodeLabel,
+html.dark .kda-diagram-svg .kdaCyan .nodeLabel {
+  color: #e0f2fe !important;
+}
+
+html.rp-dark .kda-diagram-svg .kdaAmber rect,
+html.dark .kda-diagram-svg .kdaAmber rect,
+html.rp-dark .kda-diagram-svg .kdaAmber polygon,
+html.dark .kda-diagram-svg .kdaAmber polygon {
+  fill: #241a0b !important;
+  stroke: #f59e0b !important;
+}
+html.rp-dark .kda-diagram-svg .kdaAmber .nodeLabel,
+html.dark .kda-diagram-svg .kdaAmber .nodeLabel {
+  color: #fef3c7 !important;
+}
+
+html.rp-dark .kda-diagram-svg .kdaSlate rect,
+html.dark .kda-diagram-svg .kdaSlate rect,
+html.rp-dark .kda-diagram-svg .kdaSlate polygon,
+html.dark .kda-diagram-svg .kdaSlate polygon {
+  fill: #111b22 !important;
+  stroke: rgba(236, 244, 241, 0.3) !important;
+}
+html.rp-dark .kda-diagram-svg .kdaSlate .nodeLabel,
+html.dark .kda-diagram-svg .kdaSlate .nodeLabel {
+  color: #ecf4f1 !important;
+}
+
+html.rp-dark .kda-diagram-svg .flowchart-link,
+html.dark .kda-diagram-svg .flowchart-link {
+  stroke: #5f7872 !important;
+}
+
+html.rp-dark .kda-diagram-svg .arrowheadPath,
+html.dark .kda-diagram-svg .arrowheadPath,
+html.rp-dark .kda-diagram-svg marker path,
+html.dark .kda-diagram-svg marker path {
+  fill: #34d399 !important;
+  stroke: #34d399 !important;
+}
+
+html.rp-dark .kda-diagram-svg .edgeLabel,
+html.dark .kda-diagram-svg .edgeLabel {
+  color: #c7dcd5 !important;
+  background-color: #0a1014 !important;
+}
+
+html.rp-dark .kda-diagram-svg .messageText,
+html.dark .kda-diagram-svg .messageText {
+  fill: #ecf4f1 !important;
+}
+
+html.rp-dark .kda-diagram-svg rect.note,
+html.dark .kda-diagram-svg rect.note {
+  fill: rgba(52, 211, 153, 0.12) !important;
+  stroke: rgba(52, 211, 153, 0.44) !important;
+}
+
+html.rp-dark .kda-diagram-svg text.noteText,
+html.dark .kda-diagram-svg text.noteText,
+html.rp-dark .kda-diagram-svg text.noteText tspan,
+html.dark .kda-diagram-svg text.noteText tspan {
+  fill: #d1fae5 !important;
+}

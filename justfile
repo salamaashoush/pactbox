@@ -256,3 +256,22 @@ runtime-check: runtime
     PACT_RUNTIME=packages/runtime/dist/$package PACT_BIN=target/debug/pact node --test packages/runtime/test/contract.test.mjs
   done
   test "$size" -le 307200
+
+# Documentation site (`site/`): generate the Pact 5 Builtins Reference,
+# validate links/anchors/source parity, typecheck the theme, and build.
+docs-generate:
+  cd site && bun run generate
+
+docs-dev:
+  cd site && bun run dev
+
+docs-build:
+  cd site && bun run build
+
+# Build both the docs site and the Browser Playground co-deployed at `/playground/`.
+docs-bundle base="/":
+  DOCS_BASE_PATH={{base}} sh -c 'cd site && bun run build'
+  PLAYGROUND_BASE_PATH="{{base}}playground/" sh -c 'cd playground && bun run build -- --outDir ../site/doc_build/playground --emptyOutDir'
+
+docs-check:
+  cd site && bun run generate && bun run typecheck && bun run check && bun run build

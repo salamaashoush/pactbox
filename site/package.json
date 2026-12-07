@@ -1,0 +1,30 @@
+{
+  "name": "kadena-rs-docs",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate": "node scripts/generate-pact-reference.mjs",
+    "predev": "node scripts/generate-pact-reference.mjs",
+    "dev": "rspress dev",
+    "prebuild": "node scripts/generate-pact-reference.mjs",
+    "build": "rspress build",
+    "preview": "rspress preview",
+    "check": "node scripts/check-docs.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@rspress/core": "^2.0.10",
+    "mermaid": "^12.4.1"
+  },
+  "devDependencies": {
+    "@rspress/plugin-llms": "^2.0.10",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4",
+    "rspress-plugin-devkit": "^1.0.1",
+    "typescript": "^5.8.0"
+  }
+}

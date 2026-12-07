@@ -216,6 +216,7 @@ function previewOrigin(): PluginOption {
 }
 
 export default defineConfig({
+  base: process.env.PLAYGROUND_BASE_PATH ?? "/",
   plugins: [
     barq({
       linked: "../../barq",

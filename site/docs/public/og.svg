@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" fill="none">
+  <title>kadena-rs — Pact 5 &amp; Chainweb, forged in Rust</title>
+  <defs>
+    <radialGradient id="og-em-glow" cx="0.78" cy="0.28" r="0.58">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.24"/>
+      <stop offset="52%" stop-color="#059669" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#070b0e" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="og-cy-glow" cx="0.24" cy="0.82" r="0.55">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.16"/>
+      <stop offset="60%" stop-color="#0284c7" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#070b0e" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="og-grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="14" cy="14" r="1" fill="#ecf4f1" fill-opacity="0.07"/>
+    </pattern>
+    <linearGradient id="og-card-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#112428"/>
+      <stop offset="100%" stop-color="#070b0e"/>
+    </linearGradient>
+    <linearGradient id="og-em" x1="12" y1="10" x2="22" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6ee7b7"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <linearGradient id="og-cy" x1="20" y1="24" x2="37" y2="11" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="55%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+    <linearGradient id="og-br" x1="20" y1="24" x2="37" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="630" fill="#070b0e"/>
+  <rect width="1200" height="630" fill="url(#og-grid)"/>
+  <rect width="1200" height="630" fill="url(#og-em-glow)"/>
+  <rect width="1200" height="630" fill="url(#og-cy-glow)"/>
+
+  <rect x="74" y="68" width="560" height="36" rx="18" fill="#0c1317" stroke="#34d399" stroke-opacity="0.34"/>
+  <circle cx="98" cy="86" r="4.5" fill="#34d399"/>
+  <text x="114" y="91" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="600" fill="#34d399">
+    PACT 5 · 54 RUST CRATES · 98-CHAIN REVOLUTION EVM · SLH-DSA
+  </text>
+
+  <!-- Large braided K-node emblem -->
+  <g transform="translate(848, 126) scale(5.9)">
+    <rect x="2" y="2" width="44" height="44" rx="12" fill="url(#og-card-bg)" stroke="#34d399" stroke-opacity="0.42" stroke-width="1.2"/>
+    <polygon points="24,6.5 39,15.2 39,32.8 24,41.5 9,32.8 9,15.2" stroke="#34d399" stroke-opacity="0.22" stroke-width="1.0" fill="none"/>
+    <path d="M14.2 12.2C14.2 11.4 14.9 10.8 15.7 10.8H18.5C19.3 10.8 20 11.4 20 12.2V35.8C20 36.6 19.3 37.2 18.5 37.2H15.7C14.9 37.2 14.2 36.6 14.2 35.8V12.2Z" fill="url(#og-em)"/>
+    <path d="M20.2 23.6L30.8 11.4C31.2 11.0 31.7 10.8 32.3 10.8H35.5C36.6 10.8 37.2 12.1 36.5 13.0L26.2 24.4L20.2 23.6Z" fill="url(#og-cy)"/>
+    <path d="M21.4 22.8L26.6 22.8L36.7 35.0C37.4 35.9 36.8 37.2 35.7 37.2H32.2C31.6 37.2 31.0 36.9 30.6 36.4L21.4 25.0V22.8Z" fill="url(#og-br)"/>
+    <circle cx="23.2" cy="24" r="2.7" fill="#070b0e" stroke="#6ee7b7" stroke-width="1.3"/>
+    <circle cx="23.2" cy="24" r="1.05" fill="#38bdf8"/>
+  </g>
+
+  <text x="74" y="216" font-family="'Space Grotesk', 'Inter', system-ui, sans-serif" font-size="86" font-weight="700" letter-spacing="-3">
+    <tspan fill="#ecf4f1">kadena</tspan><tspan fill="#34d399">-rs</tspan>
+  </text>
+  <text x="74" y="278" font-family="'Space Grotesk', 'Inter', system-ui, sans-serif" font-size="34" font-weight="600" fill="#c6dbd3">
+    Pact 5 &amp; Chainweb, forged in Rust.
+  </text>
+  <text x="74" y="324" font-family="'Inter', system-ui, sans-serif" font-size="19.5" fill="#8ca39c">
+    8.1x–24.7x faster VM · Formal Verification · Groth16 &amp; Midnight ZK · TypeScript &amp; React SDKs
+  </text>
+
+  <g transform="translate(74, 386)" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18">
+    <rect width="700" height="152" rx="14" fill="#0a1014" stroke="#34d399" stroke-opacity="0.18"/>
+    <text x="24" y="44" fill="#34d399">$ pact new my-app --app --template nft</text>
+    <text x="488" y="44" fill="#6d857e"># Marmalade v2</text>
+    <text x="24" y="84" fill="#ecf4f1">$ pact verify pact/vault.repl</text>
+    <text x="488" y="84" fill="#6d857e"># Z3/cvc5 @model</text>
+    <text x="24" y="124" fill="#38bdf8">$ pact devnet start --evm --post-quantum</text>
+    <text x="488" y="124" fill="#6d857e"># 98-chain EVM</text>
+  </g>
+
+  <text x="1126" y="592" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" fill="#6d857e">
+    github.com/salamaashoush/kadena-rs
+  </text>
+</svg>
