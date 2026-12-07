@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Report
+    url: https://github.com/salamaashoush/kadena-rs/security/advisories/new
+    about: Report security issues privately rather than opening a public issue.
+  - name: Documentation
+    url: https://salamaashoush.github.io/kadena-rs/
+    about: Browse guides, tutorials, Pact 5 builtins reference, and operator runbooks.

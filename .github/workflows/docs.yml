@@ -1,0 +1,80 @@
+name: Docs Site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'crates/kda-pact-repl/docs/**'
+      - 'editors/vscode/syntaxes/pact.tmLanguage.json'
+      - 'README.md'
+      - 'packages/*/README.md'
+      - '.github/workflows/docs.yml'
+  pull_request:
+    paths:
+      - 'site/**'
+      - 'crates/kda-pact-repl/docs/**'
+      - 'editors/vscode/syntaxes/pact.tmLanguage.json'
+      - 'README.md'
+      - 'packages/*/README.md'
+      - '.github/workflows/docs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build & Verify Docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install site dependencies
+        working-directory: site
+        run: bun install --frozen-lockfile
+
+      - name: Generate Pact 5 builtins, typecheck, and validate links & parity
+        working-directory: site
+        run: |
+          bun run generate
+          bun run typecheck
+          bun run check
+
+      - name: Configure GitHub Pages
+        if: github.event_name != 'pull_request'
+        id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Build documentation site
+        working-directory: site
+        env:
+          DOCS_BASE_PATH: ${{ github.event_name == 'pull_request' && '/' || format('/{0}/', github.event.repository.name) }}
+        run: bun run build
+
+      - name: Upload Pages artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/doc_build
+
+  deploy:
+    name: Deploy to GitHub Pages
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

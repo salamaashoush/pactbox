@@ -153,7 +153,7 @@ Read `AGENTS.md` first, then `docs/plans/revolution.md`.
 
 - All 10 merged worktrees (`../kadena-rs-{deps,js,m6,networks,parity,pq,pqsdk,revolution,tests,todo}`)
   and their merged feature branches have been removed; only the main
-  checkout (`/Users/sashoush/Workspace/kadena-rs` on `main`) remains,
+  checkout (`main`) remains,
   along with `backup-*` branches.
 - All Docker containers started during verification (`kda-revolution`
   compose stack, `cwup-node`, `cwup-miner`) are stopped.

@@ -1,0 +1,38 @@
+name: Bug Report
+description: Report a bug in Pact 5, Chainweb, the CLI, SDKs, or the Browser Playground
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Pact 5 Compiler / VM / REPL
+        - Formal Verification / Multi-Target ZK
+        - CLI (pact / pactup) & Starter Templates
+        - TypeScript / React / Wallet / Bundler SDKs
+        - Browser Playground
+        - Chainweb Node / Revolution EVM / Miner / Indexer
+        - Documentation Site
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal Reproduction
+      description: Pact snippet, CLI command, or TypeScript example that reproduces the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Rust/Node/Bun version, `pact --version` or commit hash.

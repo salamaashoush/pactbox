@@ -1,9 +1,7 @@
 # UX findings left for barq
 
 What the playground review found in barq and deliberately did not change,
-with the reason. Everything else is fixed in the working tree of
-`/Users/sashoush/Workspace/barq` (uncommitted). Screenshots are under
-`/private/tmp/claude-501/-Users-sashoush-Workspace/44daf423-899c-4bac-a9a2-61c487f385d7/scratchpad/ux/`.
+with the reason. Everything else is fixed in the sibling `../barq` checkout.
 
 ## 1. The dev diagnostics pill covers the page
 
