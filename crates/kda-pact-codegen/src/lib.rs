@@ -16,7 +16,7 @@
 mod names;
 pub mod project;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fmt::Write as _;
 
@@ -200,8 +200,11 @@ pub fn index(files: &[(String, String)]) -> Result<String, CodegenError> {
   index_with_types(&with_types)
 }
 
-/// Like [`index`], also re-exporting each module's non-colliding schema
-/// interface types from `index.ts`.
+/// Like [`index`], also re-exporting each module's schema interface types from
+/// `index.ts`. Non-colliding schemas keep their short name; schemas whose name
+/// collides across modules (or with a module export) are re-exported under a
+/// qualified `<PascalModuleName><PascalSchemaName>` alias so no schema type is
+/// lost.
 ///
 /// # Errors
 ///
@@ -210,9 +213,19 @@ pub fn index_with_types(files: &[(String, String, Vec<String>)]) -> Result<Strin
   let mut out = format!("{HEADER}\n\n");
   let mut seen = Names::new("index.ts");
   let mut type_counts: BTreeMap<&str, usize> = BTreeMap::new();
-  for (_, _, schemas) in files {
+  let mut module_exports: BTreeSet<&str> = BTreeSet::new();
+  for (export, _, schemas) in files {
+    module_exports.insert(export.as_str());
     for schema in schemas {
       *type_counts.entry(schema.as_str()).or_insert(0) += 1;
+    }
+  }
+  let mut claimed: BTreeSet<String> = module_exports.iter().map(|s| (*s).to_owned()).collect();
+  for (_, _, schemas) in files {
+    for schema in schemas {
+      if type_counts.get(schema.as_str()).copied().unwrap_or(0) == 1 && !module_exports.contains(schema.as_str()) {
+        claimed.insert(schema.clone());
+      }
     }
   }
   for (export, path, schemas) in files {
@@ -222,16 +235,34 @@ pub fn index_with_types(files: &[(String, String, Vec<String>)]) -> Result<Strin
       "export {{ {export} }} from {};",
       names::quoted(&format!("./{path}.js"))
     );
-    let unique_types: Vec<&str> = schemas
-      .iter()
-      .map(String::as_str)
-      .filter(|s| type_counts.get(s).copied().unwrap_or(0) == 1 && *s != export.as_str())
-      .collect();
-    if !unique_types.is_empty() {
+    let mut exported_types: Vec<String> = Vec::new();
+    for schema in schemas {
+      let is_unique =
+        type_counts.get(schema.as_str()).copied().unwrap_or(0) == 1 && !module_exports.contains(schema.as_str());
+      if is_unique {
+        exported_types.push(schema.clone());
+      } else {
+        let base = format!("{}{schema}", names::pascal(export));
+        let alias = if claimed.insert(base.clone()) {
+          base
+        } else {
+          let mut n = 2usize;
+          loop {
+            let candidate = format!("{base}{n}");
+            if claimed.insert(candidate.clone()) {
+              break candidate;
+            }
+            n += 1;
+          }
+        };
+        exported_types.push(format!("{schema} as {alias}"));
+      }
+    }
+    if !exported_types.is_empty() {
       let _ = writeln!(
         out,
         "export type {{ {} }} from {};",
-        unique_types.join(", "),
+        exported_types.join(", "),
         names::quoted(&format!("./{path}.js"))
       );
     }
@@ -616,4 +647,64 @@ fn doc(out: &mut String, indent: &str, docs: Option<&str>, name: &str, inferred:
     let _ = writeln!(out, "{indent} * @inferred");
   }
   let _ = writeln!(out, "{indent} */");
+}
+
+#[cfg(test)]
+mod tests {
+  use super::index_with_types;
+
+  #[test]
+  fn colliding_schemas_emit_qualified_aliases_while_unique_keep_short_names() {
+    let index = index_with_types(&[
+      (
+        "token".to_owned(),
+        "token".to_owned(),
+        vec!["Account".to_owned(), "Transfer".to_owned()],
+      ),
+      (
+        "ledger".to_owned(),
+        "ledger".to_owned(),
+        vec!["Account".to_owned(), "Policy".to_owned()],
+      ),
+      (
+        "polyFungibleV3".to_owned(),
+        "deps/kip/poly-fungible-v3".to_owned(),
+        vec!["Account".to_owned()],
+      ),
+    ])
+    .unwrap();
+    assert!(
+      index.contains("export type { Account as TokenAccount, Transfer } from \"./token.js\";"),
+      "{index}"
+    );
+    assert!(
+      index.contains("export type { Account as LedgerAccount, Policy } from \"./ledger.js\";"),
+      "{index}"
+    );
+    assert!(
+      index.contains("export type { Account as PolyFungibleV3Account } from \"./deps/kip/poly-fungible-v3.js\";"),
+      "{index}"
+    );
+  }
+
+  #[test]
+  fn qualified_alias_disambiguates_if_short_name_already_exists() {
+    let index = index_with_types(&[
+      ("token".to_owned(), "token".to_owned(), vec!["Account".to_owned()]),
+      (
+        "ledger".to_owned(),
+        "ledger".to_owned(),
+        vec!["Account".to_owned(), "TokenAccount".to_owned()],
+      ),
+    ])
+    .unwrap();
+    assert!(
+      index.contains("export type { Account as TokenAccount2 } from \"./token.js\";"),
+      "{index}"
+    );
+    assert!(
+      index.contains("export type { Account as LedgerAccount, TokenAccount } from \"./ledger.js\";"),
+      "{index}"
+    );
+  }
 }

@@ -89,6 +89,9 @@ pub(crate) fn sync_project(
   opts: &SyncOptions<'_>,
 ) -> Result<(bool, Vec<String>), String> {
   let resolution = kda_pact_packages::locked(&project.root)?;
+  if resolution.is_none() && !project.manifest.dependencies.is_empty() {
+    return Err("pact.toml declares dependencies, but pact.lock is missing; run `pact update` first".to_owned());
+  }
   let packages = resolution
     .as_ref()
     .map(PackageHost::new)
@@ -170,5 +173,51 @@ fn generated(dir: &Path, prefix: &str, out: &mut Vec<String>) {
     {
       out.push(relative);
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use kda_pact_project::ProjectFiles;
+
+  use super::{SyncOptions, sync_project};
+
+  #[test]
+  fn missing_lockfile_with_dependencies_suggests_pact_update() {
+    let dir = std::env::temp_dir().join(format!("kda-pact-cli-codegen-missing-lock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("pact")).unwrap();
+    std::fs::write(
+      dir.join("pact.toml"),
+      r#"
+[project]
+name = "app"
+namespace = "free"
+contracts = ["pact/*.pact"]
+
+[dependencies]
+kip = { path = "../kip" }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+      dir.join("pact/app.pact"),
+      "(module app G (defcap G () true) (defun ping:string () \"pong\"))\n",
+    )
+    .unwrap();
+    let project = ProjectFiles::load(&dir).unwrap();
+    let err = sync_project(
+      &project,
+      &SyncOptions {
+        out_override: None,
+        declared_only: false,
+        runtime: None,
+        check: true,
+        verbose: false,
+      },
+    )
+    .unwrap_err();
+    assert!(err.contains("pact update"), "unexpected error: {err}");
+    let _ = std::fs::remove_dir_all(&dir);
   }
 }

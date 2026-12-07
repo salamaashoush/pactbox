@@ -331,6 +331,12 @@ struct Check {
   answers: Vec<CommandResult>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BreakingPolicy {
+  Strict,
+  AllowLocal,
+}
+
 pub struct Engine {
   plan: Plan,
   journal: Journal,
@@ -361,6 +367,8 @@ pub struct Engine {
   last_poll_error: Option<String>,
   /// What an upgrade from one module text to another breaks, as found.
   breaks: BTreeMap<(String, String), Result<Vec<String>, String>>,
+  /// Whether breaking module upgrades are allowed on local networks (`pact dev`).
+  breaking_policy: BreakingPolicy,
 }
 
 fn object(fields: Vec<(&str, PactValue)>) -> PactValue {
@@ -486,7 +494,20 @@ impl Engine {
       poll_errors: 0,
       last_poll_error: None,
       breaks: BTreeMap::new(),
+      breaking_policy: BreakingPolicy::Strict,
     }
+  }
+
+  /// Allows breaking module upgrades when deploying to a local network (such
+  /// as `pact dev`). Ignored on remote networks.
+  #[must_use]
+  pub const fn with_accept_all_breaking(mut self, accept: bool) -> Self {
+    self.breaking_policy = if accept {
+      BreakingPolicy::AllowLocal
+    } else {
+      BreakingPolicy::Strict
+    };
+    self
   }
 
   /// Records to persist before the next request is performed.
@@ -950,6 +971,9 @@ impl Engine {
   }
 
   fn accepts_break(&self, module: &str) -> bool {
+    if self.breaking_policy == BreakingPolicy::AllowLocal && self.plan.local {
+      return true;
+    }
     let bare = module.rsplit_once('.').map_or(module, |(_, m)| m);
     self
       .plan

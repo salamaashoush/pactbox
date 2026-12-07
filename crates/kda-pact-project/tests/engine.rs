@@ -413,3 +413,74 @@ payer = { env = "TESTNET_KEY", public = "368820f80c324bbc7c2b0610688a7da43e39f91
     r.outcomes
   );
 }
+
+#[test]
+fn accept_all_breaking_still_refuses_on_remote_network() {
+  let manifest_text = r#"
+[project]
+name = "vault"
+namespace = "free"
+contracts = ["pact/vault.pact"]
+
+[networks.testnet]
+url = "https://api.testnet.chainweb.com"
+network-id = "testnet04"
+chains = [0]
+namespace = "free"
+gas-payer = { account = "k:payer", signer = "payer" }
+
+[networks.testnet.signers]
+payer = { env = "TESTNET_KEY", public = "4cb5abf6ad79fbf5abbccafcc269d85cd2651ed4b885b5869f241aedf0a5ba29" }
+"#;
+  let old_code = "(module vault G (defcap G () true) (defun ping:string (x:string) x))";
+  let new_code = "(module vault G (defcap G () true) (defun ping:string (x:string y:integer) x))";
+  let manifest = Manifest::parse("pact.toml", manifest_text).unwrap();
+  let net = manifest.networks.get("testnet").unwrap();
+  let keys = KeyRing::load(
+    "vault",
+    net,
+    false,
+    false,
+    &|_| Some("0000000000000000000000000000000000000000000000000000000000000001".to_owned()),
+    &|_, _| Err("no keystore".to_owned()),
+  )
+  .unwrap();
+  let files = ProjectFiles {
+    root: std::env::temp_dir(),
+    manifest,
+    contracts: vec![SourceFile {
+      path: "pact/vault.pact".to_owned(),
+      text: new_code.to_owned(),
+    }],
+    steps: BTreeMap::new(),
+  };
+  let plan = Plan::build(&files, "testnet", &keys, PlanOptions::default(), PlanInput::default()).unwrap();
+  assert!(!plan.local);
+  let mut engine = Engine::new(plan, Journal::default(), false, now()).with_accept_all_breaking(true);
+  let Next::Request(Request::Local { command, .. }) = engine.next(now()) else {
+    panic!("expected describe-module check request");
+  };
+  assert!(
+    command.cmd.contains("(describe-module \\\"free.vault\\\")"),
+    "{}",
+    command.cmd
+  );
+  let described = CommandResult::from_json(format!(
+    r#"{{"reqKey":"{}","txId":1,"result":{{"status":"success","data":{{"name":"free.vault","hash":"oldhash","code":{},"interfaces":[],"blessed":[]}}}},"gas":1,"logs":null,"metaData":null,"continuation":null}}"#,
+    command.hash,
+    serde_json::to_string(old_code).unwrap()
+  ))
+  .unwrap();
+  engine.answer(Response::Local(Ok(Box::new(described))));
+  let Next::Done(report) = engine.next(now()) else {
+    panic!("expected remote breaking upgrade to be refused even with accept_all_breaking");
+  };
+  assert!(!report.ok());
+  assert_eq!(report.outcomes.len(), 1);
+  assert_eq!(report.outcomes[0].status, Status::Refused);
+  assert!(
+    report.outcomes[0].detail.contains("would break its callers"),
+    "{}",
+    report.outcomes[0].detail
+  );
+}

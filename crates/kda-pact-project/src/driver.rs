@@ -34,6 +34,9 @@ pub struct DeployOptions {
   /// Where the journal is kept, when not the network's own directory: a
   /// test's deploy keeps its own rather than the project's.
   pub journal: Option<PathBuf>,
+  /// Allow breaking module upgrades on local networks (used by `pact dev`);
+  /// ignored on remote networks so real deploys remain strict.
+  pub accept_all_breaking: bool,
 }
 
 #[derive(Debug)]
@@ -132,7 +135,8 @@ pub fn deploy(
   };
   let pending = dir.join("pending");
   let offline = options.plan.offline_sign;
-  let mut engine = Engine::new(plan, journal, options.dry_run, now());
+  let mut engine =
+    Engine::new(plan, journal, options.dry_run, now()).with_accept_all_breaking(options.accept_all_breaking);
   loop {
     let wanted = engine.next(now());
     if let Some(file) = &mut file {

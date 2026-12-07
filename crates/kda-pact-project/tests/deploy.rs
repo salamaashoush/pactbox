@@ -324,6 +324,43 @@ fn an_upgrade_that_breaks_callers_needs_accepting() {
 }
 
 #[test]
+fn accept_all_breaking_allows_breaking_upgrades_on_local_network() {
+  let url = serve().unwrap();
+  let root = project("accept-all-breaking").unwrap();
+  assert!(run(&root, &url, false, PlanOptions::default()).unwrap().ok());
+  edit(
+    &root,
+    "pact/todos.pact",
+    "(defun get-todos:[object{todo}] (owner:string)",
+    "(defun get-todos:[object{todo}] (owner:string limit:integer)",
+  )
+  .unwrap();
+  // Strict by default.
+  let strict = run(&root, &url, false, PlanOptions::default()).unwrap();
+  assert_eq!(strict.sent(), 0);
+  assert_eq!(strict.outcomes[0].status, Status::Refused);
+
+  // `accept_all_breaking: true` (as `pact dev` sets) succeeds on local networks.
+  let files = ProjectFiles::load(&root).unwrap();
+  let options = DeployOptions {
+    url: Some(url),
+    accept_all_breaking: true,
+    ..DeployOptions::default()
+  };
+  let secrets = Secrets {
+    env: &|_| None,
+    keystore: &|_, _| Err("no keystore".to_owned()),
+  };
+  let input = PlanInput {
+    target: TargetModules::development(&kda_pact_network::prelude()).unwrap(),
+    dependencies: Vec::new(),
+  };
+  let dev_upgrade = deploy(&files, "local", &options, &secrets, input).unwrap();
+  assert!(dev_upgrade.ok(), "{:#?}", dev_upgrade.outcomes);
+  assert_eq!(dev_upgrade.sent(), 2);
+}
+
+#[test]
 fn a_project_is_bound_into_its_principal_namespace() {
   let url = serve().unwrap();
   let root = project("bound").unwrap();

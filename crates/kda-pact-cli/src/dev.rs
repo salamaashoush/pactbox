@@ -14,8 +14,8 @@ use std::time::Duration;
 use clap::Args;
 use kda_pact_network::{Miner, MiningPolicy};
 use kda_pact_project::{
-  DeployOptions, Genesis, LocalNetwork, Mining, NetworkKind, ProjectFiles, Report, Status, dev_accounts, find_root,
-  stamps,
+  DeployOptions, Genesis, LoadError, LocalNetwork, Mining, NetworkKind, Outcome, ProjectFiles, Report, Status,
+  dev_accounts, find_root, stamps,
 };
 use kda_pact_server::{AccessLog, DevEvents, MiningMode, NodeConfig, NodeHandle, NodeIndex, spawn_dev_node};
 use serde::{Deserialize, Serialize};
@@ -135,9 +135,6 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
   let lock_path = pact_dir.join("dev.lock");
   let mut lock = DevLock::acquire(lock_path, &root)?;
 
-  // Taken before the files are read, so that an edit made while the
-  // network starts and the first deploy runs is deployed after it.
-  let seen = stamps(&root);
   let files = ProjectFiles::load(&root).map_err(|e| e.to_string())?;
   let name = network(&files.manifest, args.network.as_deref(), true)?;
   let net = files.manifest.networks[&name].clone();
@@ -198,6 +195,7 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
   }
   let options = DeployOptions {
     url: Some(url.clone()),
+    accept_all_breaking: true,
     ..DeployOptions::default()
   };
   let dev = Dev {
@@ -208,6 +206,9 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
   };
   let mut revision: u64 = 0;
   let namespace = deploy_and_sync(&files, &name, &options, &dev, style, &events, &mut revision)?;
+  // Snapshot watched files after the initial deploy + codegen sync so
+  // generated files and deploy journal writes never trigger a redundant pass.
+  let seen = stamps(&root);
   events.mark_ready();
   crate::outln!("Watching for changes; Ctrl-C stops the network.");
   let mut watcher = Watcher {
@@ -261,7 +262,6 @@ impl Watcher<'_> {
       if now == self.seen {
         continue;
       }
-      self.seen = now;
       match ProjectFiles::load(self.root) {
         Ok(files) => {
           let deployed = deploy_and_sync(
@@ -276,10 +276,15 @@ impl Watcher<'_> {
           if deployed.is_some() {
             self.namespace = deployed;
           }
+          // Refresh after deploy + codegen so outputs written by sync_project
+          // and the deploy journal do not trigger a second pass 300ms later.
+          self.seen = stamps(self.root);
         },
         Err(e) => {
+          self.seen = now;
           eprintln!("pact: {e}");
-          self.events.failed(None, None, None, e.to_string());
+          let (file, line, col) = load_error_location(&e);
+          self.events.failed(file, line, col, e.to_string());
         },
       }
     }
@@ -301,7 +306,8 @@ fn deploy_and_sync(
     Ok(i) => i,
     Err(e) => {
       eprintln!("pact: {e}");
-      events.failed(None, None, None, e);
+      let (file, line, col) = parse_error_location(&e);
+      events.failed(file, line, col, e);
       return Ok(None);
     },
   };
@@ -314,8 +320,9 @@ fn deploy_and_sync(
           .outcomes
           .iter()
           .find(|o| matches!(o.status, Status::Refused | Status::Failed));
+        let (file, line, col) = first_err.map_or((None, None, None), outcome_location);
         let msg = first_err.map_or_else(|| "deploy failed".to_owned(), |o| format!("{}: {}", o.step, o.detail));
-        events.failed(None, None, None, msg);
+        events.failed(file, line, col, msg);
         return Ok(report.namespace);
       }
       if should_codegen(files)
@@ -331,7 +338,8 @@ fn deploy_and_sync(
         )
       {
         eprintln!("pact: codegen: {e}");
-        events.failed(None, None, None, format!("codegen: {e}"));
+        let (file, line, col) = parse_error_location(&e);
+        events.failed(file, line, col, format!("codegen: {e}"));
         return Ok(report.namespace);
       }
       *revision += 1;
@@ -346,7 +354,9 @@ fn deploy_and_sync(
     },
     Err(e) => {
       eprintln!("pact: {e}");
-      events.failed(None, None, None, e.to_string());
+      let msg = e.to_string();
+      let (file, line, col) = parse_error_location(&msg);
+      events.failed(file, line, col, msg);
       Ok(None)
     },
   }
@@ -599,4 +609,198 @@ pub(crate) fn remove_sqlite(database: &Path) -> Result<(), String> {
     }
   }
   Ok(())
+}
+
+fn load_error_location(err: &LoadError) -> (Option<String>, Option<u64>, Option<u64>) {
+  match err {
+    LoadError::Manifest(errors) => errors.0.first().map_or((None, None, None), |e| {
+      (
+        Some(e.file.clone()),
+        u64::try_from(e.line).ok(),
+        u64::try_from(e.column).ok(),
+      )
+    }),
+    LoadError::Io { path, .. } | LoadError::Data { path, .. } | LoadError::NoProject(path) => {
+      (Some(path.display().to_string()), None, None)
+    },
+    LoadError::NotFound(_) => (None, None, None),
+  }
+}
+
+fn outcome_location(outcome: &Outcome) -> (Option<String>, Option<u64>, Option<u64>) {
+  let (file, line, col) = parse_error_location(&outcome.detail);
+  let file = file
+    .filter(|f| !f.is_empty() && f != "<interactive>")
+    .or_else(|| looks_like_file(&outcome.step).then(|| outcome.step.clone()));
+  (file, line, col)
+}
+
+fn looks_like_file(s: &str) -> bool {
+  Path::new(s).extension().is_some_and(|ext| {
+    ext.eq_ignore_ascii_case("pact")
+      || ext.eq_ignore_ascii_case("repl")
+      || ext.eq_ignore_ascii_case("toml")
+      || ext.eq_ignore_ascii_case("yaml")
+      || ext.eq_ignore_ascii_case("yml")
+  })
+}
+
+/// Extracts `(file, line, column)` (1-based) from formatted Pact diagnostics:
+/// - `<path>:<line>:<col>: ...` (1-based: manifest, parse, codegen errors)
+/// - `<path>:<sl>:<sc>-<el>:<ec>: ...` (0-based `Span` from lowering/binding)
+/// - `<path> ...` when the leading token is a project file name
+fn parse_error_location(text: &str) -> (Option<String>, Option<u64>, Option<u64>) {
+  let Some(first_line) = text.lines().find(|l| !l.trim().is_empty()) else {
+    return (None, None, None);
+  };
+  let mut line = first_line.trim();
+  loop {
+    let stripped = line
+      .strip_prefix("pact: ")
+      .or_else(|| line.strip_prefix("codegen: "))
+      .or_else(|| line.strip_prefix("does not bind: "))
+      .or_else(|| line.strip_prefix("preflight: "))
+      .or_else(|| line.strip_prefix("error: "));
+    match stripped {
+      Some(rest) => line = rest.trim_start(),
+      None => break,
+    }
+  }
+  for (colon, _) in line.match_indices(':') {
+    let path = &line[..colon];
+    if path.is_empty() || path.contains("://") {
+      continue;
+    }
+    let after = &line[colon + 1..];
+    let Some((l, rest)) = take_u64(after) else {
+      continue;
+    };
+    let Some(rest) = rest.strip_prefix(':') else {
+      continue;
+    };
+    let Some((c, tail)) = take_u64(rest) else {
+      continue;
+    };
+    // `Span` format (`file:sl:sc-el:ec:`) is 0-based; convert to 1-based.
+    if let Some(span_rest) = tail.strip_prefix('-')
+      && let Some((_, after_end_line)) = take_u64(span_rest)
+      && let Some(after_colon) = after_end_line.strip_prefix(':')
+      && let Some((_, end_tail)) = take_u64(after_colon)
+      && (end_tail.is_empty() || end_tail.starts_with(':'))
+    {
+      return (
+        Some(path.to_owned()),
+        Some(l.saturating_add(1)),
+        Some(c.saturating_add(1)),
+      );
+    }
+    if tail.is_empty() || tail.starts_with(':') {
+      return (Some(path.to_owned()), Some(l), Some(c));
+    }
+  }
+  if let Some(first_tok) = line.split_whitespace().next() {
+    let candidate = first_tok.trim_end_matches(':');
+    if looks_like_file(candidate) {
+      return (Some(candidate.to_owned()), None, None);
+    }
+  }
+  (None, None, None)
+}
+
+fn take_u64(s: &str) -> Option<(u64, &str)> {
+  let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+  if digits == 0 {
+    return None;
+  }
+  let n = s[..digits].parse::<u64>().ok()?;
+  Some((n, &s[digits..]))
+}
+
+#[cfg(test)]
+mod tests {
+  use std::path::PathBuf;
+
+  use kda_chainweb_version::ChainId;
+  use kda_pact_project::{LoadError, ManifestError, ManifestErrors, Outcome, Status};
+
+  use super::{load_error_location, outcome_location, parse_error_location};
+
+  #[test]
+  fn parse_location_handles_one_based_and_zero_based_spans() {
+    assert_eq!(
+      parse_error_location("pact/todos.pact:12:5: unexpected token"),
+      (Some("pact/todos.pact".to_owned()), Some(12), Some(5))
+    );
+    assert_eq!(
+      parse_error_location("does not bind: pact/todos.pact:10:2-10:9: Cannot resolve x"),
+      (Some("pact/todos.pact".to_owned()), Some(11), Some(3))
+    );
+    assert_eq!(
+      parse_error_location("/abs/path/pact.toml:4:1: networks.local: invalid port"),
+      (Some("/abs/path/pact.toml".to_owned()), Some(4), Some(1))
+    );
+    assert_eq!(
+      parse_error_location("pact/empty.pact defines no module or interface"),
+      (Some("pact/empty.pact".to_owned()), None, None)
+    );
+    assert_eq!(
+      parse_error_location("http://127.0.0.1:8080: connection refused"),
+      (None, None, None)
+    );
+  }
+
+  #[test]
+  fn outcome_location_falls_back_from_interactive_to_step_file() {
+    let outcome = Outcome {
+      step: "pact/todos.pact".to_owned(),
+      chain: ChainId(0),
+      status: Status::Refused,
+      action: "install",
+      detail: "preflight: <interactive>:4:2: type mismatch".to_owned(),
+      gas: None,
+      request_key: None,
+    };
+    assert_eq!(
+      outcome_location(&outcome),
+      (Some("pact/todos.pact".to_owned()), Some(4), Some(2))
+    );
+
+    let breaking = Outcome {
+      step: "pact/todos.pact".to_owned(),
+      chain: ChainId(0),
+      status: Status::Refused,
+      action: "skip",
+      detail: "upgrading todos.todos would break its callers".to_owned(),
+      gas: None,
+      request_key: None,
+    };
+    assert_eq!(
+      outcome_location(&breaking),
+      (Some("pact/todos.pact".to_owned()), None, None)
+    );
+  }
+
+  #[test]
+  fn load_error_location_extracts_manifest_and_path_errors() {
+    let err = LoadError::Manifest(ManifestErrors(vec![ManifestError {
+      file: "pact.toml".to_owned(),
+      line: 7,
+      column: 3,
+      key: "project.name".to_owned(),
+      message: "expected string".to_owned(),
+    }]));
+    assert_eq!(
+      load_error_location(&err),
+      (Some("pact.toml".to_owned()), Some(7), Some(3))
+    );
+
+    let data_err = LoadError::Data {
+      path: PathBuf::from("deploy/seed.yaml"),
+      message: "invalid yaml".to_owned(),
+    };
+    assert_eq!(
+      load_error_location(&data_err),
+      (Some("deploy/seed.yaml".to_owned()), None, None)
+    );
+  }
 }

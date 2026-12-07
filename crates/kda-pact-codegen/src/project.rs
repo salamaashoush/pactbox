@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use kda_pact_api::DescribedNamespace;
 use kda_pact_ir::ModuleData;
-use kda_pact_project::{ProjectFiles, TargetModules};
-use kda_pact_repl::check::{Host, Severity, analyze_in};
+use kda_pact_project::{ProjectFiles, TargetId, TargetModules};
+use kda_pact_repl::check::{CheckOptions, Host, Severity, analyze_with_target};
 use kda_pact_typecheck::ModuleInterface;
 use kda_pact_value::{ModuleName, NamespaceName, Text};
 
@@ -84,12 +84,12 @@ pub fn generate(
     packages,
     own: BTreeMap::new(),
   };
-  let home = NamespaceName(Text::from(config.namespace.as_str()));
+  let home = (!config.namespace.is_empty()).then(|| NamespaceName(Text::from(config.namespace.as_str())));
   let mut interfaces: Vec<(String, ModuleInterface)> = Vec::new();
   analyze_contracts(
     project,
     &config.namespace,
-    &home,
+    home.as_ref(),
     &mut host,
     &mut interfaces,
     &mut errors,
@@ -146,18 +146,26 @@ fn contract_output_path(namespace: &str, name: &ModuleName) -> String {
 fn analyze_contracts(
   project: &ProjectFiles,
   namespace: &str,
-  home: &NamespaceName,
+  home: Option<&NamespaceName>,
   host: &mut Hosts<'_>,
   interfaces: &mut Vec<(String, ModuleInterface)>,
   errors: &mut Vec<ProjectError>,
 ) {
+  let target = project
+    .manifest
+    .project
+    .as_ref()
+    .map_or_else(TargetId::kadena, |p| p.target.clone());
+  let mut check_options = CheckOptions::for_target(target);
+  check_options.lower = project.manifest.lower_options();
+
   let mut pending: Vec<usize> = (0..project.contracts.len()).collect();
   while !pending.is_empty() {
     let mut deferred = Vec::new();
     let mut progressed = false;
     for &idx in &pending {
       let file = &project.contracts[idx];
-      let analysis = analyze_in(&file.path, &file.text, host, Some(home));
+      let analysis = analyze_with_target(&file.path, &file.text, host, home, &check_options).analysis;
       let has_error = analysis.diagnostics.iter().any(|d| d.severity == Severity::Error);
       if has_error {
         deferred.push(idx);
@@ -172,7 +180,7 @@ fn analyze_contracts(
     if !progressed {
       for idx in deferred {
         let file = &project.contracts[idx];
-        let analysis = analyze_in(&file.path, &file.text, host, Some(home));
+        let analysis = analyze_with_target(&file.path, &file.text, host, home, &check_options).analysis;
         let mut failed = Vec::new();
         for d in &analysis.diagnostics {
           if d.severity == Severity::Error {
@@ -234,5 +242,58 @@ impl Host for Hosts<'_> {
 
   fn packages(&self) -> &BTreeMap<String, String> {
     self.packages.packages()
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::collections::{BTreeMap, BTreeSet};
+
+  use kda_pact_project::ProjectFiles;
+  use kda_pact_repl::check::Disk;
+
+  use super::generate;
+  use crate::Options;
+
+  #[test]
+  fn generate_honors_manifest_language_options() {
+    let mut files = BTreeMap::new();
+    files.insert(
+      "pact.toml".to_owned(),
+      r#"
+[project]
+name = "sugared"
+namespace = "free"
+contracts = ["pact/*.pact"]
+
+[language]
+extended-types = true
+syntax-sugars = true
+"#
+      .to_owned(),
+    );
+    files.insert(
+      "pact/vault.pact".to_owned(),
+      r"
+(module vault G
+  (defcap G () true)
+  (defschema entry
+    owner:string
+    amount:decimal)
+  (defun make-entry:object{entry} (owner:string amount:decimal)
+    { 'owner, 'amount })
+)
+"
+      .to_owned(),
+    );
+    let project = ProjectFiles::from_memory(&files).unwrap();
+    let (generated, errors) = generate(&project, &Disk, &BTreeSet::new(), Options::default());
+    assert!(errors.is_empty(), "unexpected errors: {errors:#?}");
+    let vault = generated.get("vault.ts").expect("vault.ts should be generated");
+    assert!(vault.contains("export interface Entry"), "{vault}");
+    assert!(
+      vault.contains("makeEntry(owner: string, amount: P.PactDecimal): Entry;"),
+      "{vault}"
+    );
   }
 }
