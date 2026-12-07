@@ -594,4 +594,62 @@ mod tests {
     );
     assert_eq!(sum_decimals(&Js::Array(vec![s("1.0"), s("x")])).unwrap(), Js::Null);
   }
+
+  #[test]
+  fn nft_marmalade_starter_runs_end_to_end_in_playground() {
+    let mut p = Playground::default();
+    let files = js_to_json(
+      &kda_pact_bindings::toolchain::scaffold_with(
+        &s("nft_studio"),
+        &json_to_js(&json!({ "kind": "app", "template": "nft", "framework": "react", "bundler": "vite" })),
+      )
+      .unwrap(),
+    );
+    let mut pact_src = String::new();
+    for file in files.as_array().unwrap() {
+      let path = file["path"].as_str().unwrap();
+      let contents = file["contents"].as_str().unwrap();
+      if path == "pact/nft_studio.pact" {
+        pact_src = contents.to_owned();
+      }
+      p.set_file(&s(path), &s(contents)).unwrap();
+    }
+
+    let meta = js_to_json(&p.project_meta());
+    assert_eq!(meta["name"], "nft_studio");
+    assert_eq!(meta["namespace"], "nft_studio");
+    assert_eq!(meta["codegenOut"], "src/pact");
+    assert_eq!(meta["hasDependencies"], true);
+
+    let diags = js_to_json(&p.check(&s("pact/nft_studio.pact"), &s(&pact_src)).unwrap());
+    assert_eq!(diags.as_array().unwrap().len(), 0, "unexpected diagnostics: {diags}");
+
+    let generated = js_to_json(&p.codegen(&json_to_js(&json!({ "runtime": "wasm" }))).unwrap());
+    assert_eq!(generated["errors"].as_array().unwrap().len(), 0, "{generated}");
+    assert!(generated["files"]["nft_studio.ts"].is_string(), "{generated}");
+    assert!(
+      generated["files"]["deps/marmalade-v2/ledger.ts"].is_string(),
+      "{generated}"
+    );
+
+    let run = js_to_json(&p.run_script(&s("pact/nft_studio.repl")).unwrap());
+    assert_eq!(run["ok"], true, "repl failed: {run}");
+    assert!(run["tests"].as_array().unwrap().len() >= 10);
+
+    let deployed = js_to_json(&p.deploy(&s("local")).unwrap());
+    assert_eq!(deployed["ok"], true, "deploy failed: {deployed}");
+
+    let mods = js_to_json(&p.modules(&n(0)).unwrap());
+    let list: Vec<&str> = mods["modules"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .filter_map(|v| v.as_str())
+      .collect();
+    assert!(
+      list.contains(&"marmalade-v2.ledger"),
+      "missing marmalade-v2.ledger: {list:?}"
+    );
+    assert!(list.contains(&"nft_studio.nft_studio"), "missing nft_studio: {list:?}");
+  }
 }

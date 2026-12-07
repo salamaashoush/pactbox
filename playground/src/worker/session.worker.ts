@@ -141,6 +141,8 @@ serveSession(
       localRaw: (chain, body, preflight, skipSignatures) =>
         orError(() => p.localRaw(chain, body, preflight, skipSignatures)),
       sendRaw: (chain, body) => orError(() => p.sendRaw(chain, body)),
+      spvRaw: (chain, body) => orError(() => p.spvRaw(chain, body)),
+      projectMeta: () => orError(() => p.projectMeta()),
       poll: (chain, keys) => orError(() => p.poll(chain, keys)),
       testLease: (worker, nowMs) => orError(() => p.testLease(worker, nowMs)),
       testRequest: (worker, method, path, body, nowMs) =>

@@ -4,7 +4,7 @@
 //! thread and a socket the browser does not give. A send seals its block at
 //! once, as the development networks' on-demand mining does.
 
-use kda_pact_api::{Command, LocalOptions, Payload, SubmitBatch};
+use kda_pact_api::{Command, LocalOptions, Payload, SpvRequest, SubmitBatch};
 use kda_pact_crypto::PactHash;
 use kda_pact_network::{ChainId, LocalResult, Network, NetworkError, SnapshotId};
 use serde_json::{Map, Value, json};
@@ -87,6 +87,25 @@ pub(crate) fn poll(network: &Network, chain: u32, keys: &[String]) -> Map<String
     .collect()
 }
 
+/// `/spv` of `{ "requestKey", "targetChainId" }` on `chain`: mines as many
+/// cross-chain rounds as the graph requires and returns the base64url SPV proof.
+///
+/// # Errors
+///
+/// Invalid JSON body, invalid request key or target chain id, or proof failure.
+pub(crate) fn spv(network: &mut Network, chain: u32, body: &str) -> Result<String, String> {
+  let req = SpvRequest::from_json(body).map_err(|e| e.to_string())?;
+  let key = PactHash::parse(&req.request_key).ok_or_else(|| format!("invalid requestKey `{}`", req.request_key))?;
+  let target: u32 = req
+    .target_chain_id
+    .parse()
+    .map_err(|_| format!("invalid targetChainId `{}`", req.target_chain_id))?;
+  let proof = network
+    .mine_spv_proof(ChainId(chain), &key, ChainId(target))
+    .map_err(|e| e.to_string())?;
+  Ok(proof.to_base64())
+}
+
 /// Moves the network's clock up to `now_micros`, sealing a round, when its
 /// latest block is older. A browser network's blocks are on a clock of its
 /// own, where a native one runs on the wall clock, which a test's client
@@ -143,7 +162,8 @@ fn id_of(body: &Value) -> Result<SnapshotId, Answer> {
     .ok_or_else(|| refused(400, "missing `id`"))
 }
 
-/// The Pact API route `/chainweb/0.0/<version>/chain/<chain>/pact/api/v1/<op>`.
+/// The Pact API route `/chainweb/0.0/<version>/chain/<chain>/pact/api/v1/<op>`
+/// or `/chainweb/0.0/<version>/chain/<chain>/pact/spv`.
 fn pact_route(path: &str) -> Option<(u32, &str)> {
   let rest = path.strip_prefix("/chainweb/0.0/")?;
   let mut parts = rest.split('/');
@@ -152,11 +172,20 @@ fn pact_route(path: &str) -> Option<(u32, &str)> {
     return None;
   }
   let chain = parts.next()?.parse().ok()?;
-  if (parts.next()?, parts.next()?, parts.next()?) != ("pact", "api", "v1") {
+  if parts.next()? != "pact" {
     return None;
   }
-  let op = parts.next()?;
-  parts.next().is_none().then_some((chain, op))
+  match parts.next()? {
+    "spv" => parts.next().is_none().then_some((chain, "spv")),
+    "api" => {
+      if parts.next()? != "v1" {
+        return None;
+      }
+      let op = parts.next()?;
+      parts.next().is_none().then_some((chain, op))
+    },
+    _ => None,
+  }
 }
 
 /// Answers `method target` with `body` from `network`: Chainweb's Pact API
@@ -214,6 +243,10 @@ pub(crate) fn route(network: &mut Network, method: &str, target: &str, body: &st
           Some(result) => ok(&result),
           None => refused(404, "request key not found"),
         }
+      },
+      "spv" => match spv(network, chain, body) {
+        Ok(proof) => ok(&Value::String(proof)),
+        Err(e) => refused(400, e),
       },
       other => refused(404, format!("no Pact API endpoint {other}")),
     };

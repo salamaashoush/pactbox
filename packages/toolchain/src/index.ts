@@ -18,6 +18,7 @@ import type {
   ModuleList,
   NativeTestHost,
   OutlineModule,
+  ProjectMeta,
   PublicNetwork,
   RemoteCallBuilt,
   RemoteDeployAnswer,
@@ -30,7 +31,6 @@ import type {
   SignAnswer,
   SigningScheme,
   StarterTemplate,
-  StarterTemplateId,
   SubmitAnswer,
   Surface,
   TableRows,
@@ -71,6 +71,7 @@ export type {
   OutlineModule,
   OutputLine,
   Position,
+  ProjectMeta,
   PublicNetwork,
   RawInspected,
   RemoteCallBuilt,
@@ -229,6 +230,14 @@ export class Playground {
 
   sendRaw(chain: number, body: string): Record<string, unknown> {
     return guarded(() => this.#inner.sendRaw(chain, body));
+  }
+
+  spvRaw(chain: number, body: string): string {
+    return guarded(() => this.#inner.spvRaw(chain, body));
+  }
+
+  projectMeta(): ProjectMeta | null {
+    return guarded(() => this.#inner.projectMeta());
   }
 
   submit(command: UnsignedCommand, signed: UnsignedCommand): SubmitAnswer {

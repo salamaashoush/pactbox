@@ -40,6 +40,7 @@ import { registerPact } from "./language.ts";
 import { activeNetworkScope, resolveDeployTarget } from "../state/deploy.ts";
 import type {
   DeploySetup,
+  ProjectMeta,
   PublicNetwork,
   StepProgress,
   CallAnswer,
@@ -294,12 +295,15 @@ export function pactDomain(
     setCoverageShown(true);
   }
 
+  const [projectMeta, setProjectMeta] = createSignal<ProjectMeta | null>(null);
   const deployListeners = new Set<(event: DeployedEvent) => void>();
-  /** The project's namespace and bindings, as a deploy left them. */
+  /** The project's home namespace and active bindings, driven by `pact.toml` and the latest deploy. */
   const previewBindings = () => {
+    const meta = projectMeta();
+    const home = meta?.namespace || meta?.name || playground.project().name;
     const rep = report();
-    const namespace = rep !== undefined && "namespace" in rep && rep.namespace ? rep.namespace : playground.project().name;
-    return { bindings: { [playground.project().name]: namespace }, namespace };
+    const namespace = rep !== undefined && "namespace" in rep && rep.namespace ? rep.namespace : home;
+    return { bindings: { [home]: namespace }, namespace };
   };
   /** The in-browser node as the preview reaches it, with its development accounts. */
   const localPreviewNetwork = () => {
@@ -679,7 +683,10 @@ export function pactDomain(
     setRevision((count) => count + 1);
     if (change.path === "pact.toml") {
       clearTimeout(manifestTimer);
-      manifestTimer = setTimeout(() => void refreshNetwork(), 400);
+      manifestTimer = setTimeout(() => {
+        void refreshNetwork();
+        void syncCodegen();
+      }, 400);
     }
     if (change.path.endsWith(".pact")) {
       clearTimeout(codegenTimer);
@@ -716,19 +723,42 @@ export function pactDomain(
     }
   });
 
+  /** Refreshes parsed `pact.toml` metadata from the session worker. */
+  async function refreshProjectMeta(): Promise<ProjectMeta | null> {
+    if (!fs.exists("pact.toml")) {
+      setProjectMeta(null);
+      return null;
+    }
+    const meta = await session.call("projectMeta", []);
+    if (meta !== null && "error" in meta) {
+      setProjectMeta(null);
+      return null;
+    }
+    setProjectMeta(meta);
+    return meta;
+  }
+
   /** The app's TypeScript client, as `pact new` and `pact codegen` write it; a contracts-only project has none. */
   async function syncCodegen(): Promise<void> {
     if (!fs.exists("pact.toml") || appEntryOf(fs.files()) === undefined) return;
     await session.call("setFiles", [filesOf(fs)]);
+    const meta = await refreshProjectMeta();
     const generated = await session.call("codegen", [{ runtime: "wasm" }]);
     if ("error" in generated) return;
-    const manifest = fs.read("pact.toml") ?? "";
-    const outMatch = /^\s*out\s*=\s*"([^"]+)"/m.exec(manifest);
-    const outPrefix = (outMatch?.[1] ?? "src/pact").replace(/^\/+|\/+$/g, "");
+    const outPrefix = (meta?.codegenOut ?? "src/pact").replace(/^\/+|\/+$/g, "");
+    const nextPaths = new Set<string>();
     for (const [path, contents] of Object.entries(generated.files)) {
       const target = `${outPrefix}/${path}`;
+      nextPaths.add(target);
       if (fs.read(target) !== contents) {
         fs.write(target, contents);
+      }
+    }
+    // Prune stale generated TypeScript files removed by a contract rename or manifest edit.
+    const prefix = `${outPrefix}/`;
+    for (const existing of fs.files()) {
+      if (existing.startsWith(prefix) && existing.endsWith(".ts") && !nextPaths.has(existing)) {
+        fs.remove(existing);
       }
     }
   }
@@ -833,6 +863,7 @@ export function pactDomain(
     clearTimeout(chainSaveTimer);
     setReport(undefined);
     setDeployed([]);
+    setProjectMeta(null);
     analysis.forget();
     if (project.how === "example") {
       const target = EXAMPLES.find((one) => one.id === project.template)?.target ?? "kadena";
@@ -844,8 +875,9 @@ export function pactDomain(
       void startOver(project.previewed);
       return;
     }
-    void restoreChainState(project.previewed && (project.how === "saved" || project.how === "imported"));
+    void restoreChainState(project.previewed);
     if (project.previewed) void syncCodegen();
+    else void session.call("setFiles", [filesOf(fs)]).then(() => refreshProjectMeta());
   }
   async function transferKda(req: WalletTransferRequest): Promise<void> {
     const callReq: CallRequest = {

@@ -118,7 +118,7 @@ function Playground() {
       id: one.id,
       title: one.title,
       description: one.description,
-      files: one.files,
+      files: treeOfPaths(Object.entries(one.files)),
       entry: one.entry,
     })),
     templates: PROJECT_TEMPLATES.map((one) => ({
@@ -128,9 +128,24 @@ function Playground() {
       create: async (name: string) => {
         const created = await pact.session.call("scaffoldWith", [name, one.options]);
         if ("error" in created) throw new Error(created.error);
+        const entries: [string, string][] = created.map((file) => [file.path, file.contents]);
+        const paths = created.map((file) => file.path);
+        if (one.options.kind === "app" && appEntryOf(paths) !== undefined) {
+          await pact.session.call("setFiles", [Object.fromEntries(entries)]);
+          const meta = await pact.session.call("projectMeta", []);
+          const generated = await pact.session.call("codegen", [{ runtime: "wasm" }]);
+          if (!("error" in generated)) {
+            const outPrefix = (
+              meta !== null && !("error" in meta) ? meta.codegenOut : "src/pact"
+            ).replace(/^\/+|\/+$/g, "");
+            for (const [rel, contents] of Object.entries(generated.files)) {
+              entries.push([`${outPrefix}/${rel}`, contents]);
+            }
+          }
+        }
         return {
-          files: treeOfPaths(created.map((file) => [file.path, file.contents] as const)),
-          entry: entryOf(created.map((file) => file.path)),
+          files: treeOfPaths(entries),
+          entry: entryOf(paths),
         };
       },
     })),

@@ -27,6 +27,7 @@ const HOST_PACKAGE_DIRS = [
 
 const HOST_PACKAGES = "virtual:pact-toolbox/host-packages";
 const HOST_PACKAGES_PATH = "host-packages/";
+const STARTER_EXAMPLES = "virtual:pact-toolbox/starter-examples";
 
 interface HostPackage {
   /** The package's folder under `host-packages/`. */
@@ -119,6 +120,79 @@ function servedHostPackages(): PluginOption {
 }
 
 /**
+ * Generates the playground's built-in full-stack dApp examples straight from
+ * the Rust toolchain (`templates()` + `scaffoldWith()` + `Playground.codegen()`)
+ * so the playground and `pact new` always run the exact same template files
+ * with zero drift.
+ */
+function starterExamples(): PluginOption {
+  const resolved = `\0${STARTER_EXAMPLES}`;
+  let cached: string | undefined;
+  return {
+    name: "pact-playground:starter-examples",
+    resolveId: (id) => (id === STARTER_EXAMPLES ? resolved : undefined),
+    async load(id) {
+      if (id !== resolved) return undefined;
+      if (cached !== undefined) return cached;
+      const toolchainPath = path.join(REPO_ROOT, "packages/toolchain/dist/node/index.js");
+      const tc = (await import(toolchainPath)) as {
+        templates(): readonly {
+          id: string;
+          title: string;
+          description: string;
+          defaultName: string;
+        }[];
+        scaffoldWith(
+          name: string,
+          options: {
+            kind: "app";
+            template: string;
+            framework: "react";
+            bundler: "vite";
+            testRunner: "vitest";
+          },
+        ): readonly { path: string; contents: string }[];
+        Playground: new () => {
+          setFile(p: string, text: string): void;
+          codegen(opts: { runtime: "wasm" }): {
+            files: Record<string, string>;
+            errors: readonly { message: string }[];
+          };
+        };
+      };
+      const items = tc.templates().map((tpl) => {
+        const scaffolded = tc.scaffoldWith(tpl.defaultName, {
+          kind: "app",
+          template: tpl.id,
+          framework: "react",
+          bundler: "vite",
+          testRunner: "vitest",
+        });
+        const files: Record<string, string> = {};
+        const pg = new tc.Playground();
+        for (const f of scaffolded) {
+          files[f.path] = f.contents;
+          pg.setFile(f.path, f.contents);
+        }
+        const generated = pg.codegen({ runtime: "wasm" });
+        for (const [rel, contents] of Object.entries(generated.files)) {
+          files[`src/pact/${rel}`] = contents;
+        }
+        return {
+          id: tpl.id,
+          title: tpl.title,
+          description: tpl.description,
+          entry: "src/dapp/AppView.tsx",
+          files,
+        };
+      });
+      cached = `export default ${JSON.stringify(items)};`;
+      return cached;
+    },
+  };
+}
+
+/**
  * The dApp preview's own origin: beside the dev server, on a free port of
  * `localhost` while the playground is on `127.0.0.1`, so the two share
  * neither origin nor cookies. A build reads it from
@@ -149,6 +223,7 @@ export default defineConfig({
     }),
     previewOrigin(),
     servedHostPackages(),
+    starterExamples(),
   ],
   server: {
     // Bind explicitly to IPv4 loopback so Vite detects collisions on 127.0.0.1:5173

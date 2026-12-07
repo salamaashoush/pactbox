@@ -5,6 +5,7 @@ import { type TransactionData, fromRawSend } from "./transactions.ts";
 export interface LocalPactBridge {
   localRaw: (chain: number, body: string, preflight: boolean, skipSigs: boolean) => Promise<ChainResult>;
   sendRaw: (chain: number, body: string) => Promise<ChainResult>;
+  spvRaw: (chain: number, body: string) => Promise<string | { error: string }>;
   poll: (chain: number, keys: string[]) => Promise<Record<string, unknown>>;
   /** A network of its own for a preview test worker, apart from the node, on the browser's clock. */
   testLease: (worker: string) => Promise<TestLease | { error: string }>;
@@ -54,6 +55,7 @@ export function createLocalPactBridge(
       opts.onSent?.();
       return res;
     },
+    spvRaw: (ch, body) => session.call("spvRaw", [ch, body]),
     poll: (ch, keys) => session.call("poll", [ch, keys]),
     testLease: (worker) => session.call("testLease", [worker, Date.now()]),
     testRequest: (worker, method, path, body) =>

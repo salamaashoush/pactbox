@@ -47,7 +47,7 @@ export interface PreviewHost {
   walletProvider(session: PreviewSession): Promise<DevWalletProvider>;
 }
 
-const NODE_PATH = /\/chainweb\/0\.0\/[^/]+\/chain\/(\d+)\/pact\/api\/v1\/(local|send|poll|listen)$/;
+const NODE_PATH = /\/chainweb\/0\.0\/[^/]+\/chain\/(\d+)\/pact\/(?:api\/v1\/(local|send|poll|listen)|(spv))$/;
 
 /**
  * `pact dev` streams deploys, but a route answers with a whole body, so
@@ -61,11 +61,18 @@ async function answerNode(host: PreviewHost, request: Request): Promise<Response
   const match = NODE_PATH.exec(url.pathname);
   if (match === null) return new Response(`No such endpoint: ${url.pathname}`, { status: 404 });
   const chain = Number(match[1]);
+  const op = match[2] ?? match[3];
   const node = host.node();
   const body = request.method === "POST" ? await request.text() : "";
   try {
+    if (op === "spv") {
+      const proof = await node.spvRaw(chain, body);
+      if (typeof proof !== "string") return new Response(proof.error, { status: 400 });
+      host.onSent();
+      return Response.json(proof);
+    }
     let data: Record<string, unknown>;
-    switch (match[2]) {
+    switch (op) {
       case "local":
         data = await node.localRaw(
           chain,
@@ -327,6 +334,7 @@ export function pactPreviewAdapter(host: PreviewHost, origin: string): PreviewAd
       "virtual:pact-toolbox/network": networkModule(host.network()),
       [TEST_NETWORK]: renderTestVirtualNetwork(),
       "virtual:pact-toolbox/wallet": walletModule(host.wallet()),
+      "virtual:pact-toolbox/dev-wallet": "export {};\n",
     }),
     routes: [
       { prefix: "/chainweb/", handle: (request) => answerNode(host, request) },

@@ -9,9 +9,9 @@ use std::sync::Arc;
 use kda_pact_api::PactRpc;
 use kda_pact_ir::ModuleData;
 use kda_pact_network::LocalPackage;
-use kda_pact_repl::check::{Host, analyze};
+use kda_pact_repl::check::{Host, analyze_in};
 use kda_pact_typecheck::ModuleInterface;
-use kda_pact_value::ModuleName;
+use kda_pact_value::{ModuleName, NamespaceName};
 
 #[derive(Clone, Debug, Default)]
 pub struct TargetModules {
@@ -51,9 +51,13 @@ impl TargetModules {
       PactRpc::Exec(e) => Some(e.code.clone()),
       PactRpc::Continuation(_) => None,
     });
-    let prelude = prelude.iter().flat_map(|p| p.files.iter().map(|f| f.code.clone()));
-    for code in codes.chain(prelude) {
+    for code in codes {
       out.define(&code);
+    }
+    for package in prelude {
+      for file in &package.files {
+        out.define_in(&file.code, Some(&package.namespace));
+      }
     }
     Ok(out)
   }
@@ -61,7 +65,13 @@ impl TargetModules {
   /// Adds the modules and interfaces `code` defines, lowered against those
   /// already here.
   pub fn define(&mut self, code: &str) {
-    for m in analyze("target.pact", code, self).modules {
+    self.define_in(code, None);
+  }
+
+  /// Adds the modules and interfaces `code` defines, using `namespace` when
+  /// `code` has no literal `(namespace "...")` (e.g. `(namespace (read-string 'ns))`).
+  pub fn define_in(&mut self, code: &str, namespace: Option<&NamespaceName>) {
+    for m in analyze_in("target.pact", code, self, namespace).modules {
       self.insert(m.data);
       self.interfaces.insert(m.interface.name.clone(), m.interface);
     }

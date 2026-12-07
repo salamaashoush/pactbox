@@ -10,3 +10,15 @@ declare module "virtual:pact-toolbox/host-packages" {
   const packages: Readonly<Record<string, { readonly dir: string; readonly files: readonly string[] }>>;
   export default packages;
 }
+
+declare module "virtual:pact-toolbox/starter-examples" {
+  /** Built-in full-stack starter workspaces generated directly from `pact new`'s templates. */
+  const starters: readonly {
+    readonly id: string;
+    readonly title: string;
+    readonly description: string;
+    readonly entry: string;
+    readonly files: Readonly<Record<string, string>>;
+  }[];
+  export default starters;
+}

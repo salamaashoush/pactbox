@@ -177,6 +177,16 @@ export interface RemoteCallBuilt {
   readonly command: UnsignedCommand;
 }
 
+/** Parsed `pact.toml` metadata for the workspace's project. */
+export interface ProjectMeta {
+  readonly name: string | null;
+  readonly namespace: string | null;
+  readonly codegenOut: string;
+  readonly codegenRuntime: "wasm" | "node";
+  readonly chains: readonly number[];
+  readonly hasDependencies: boolean;
+}
+
 export interface DevAccount {
   readonly name: string;
   readonly account: string;
@@ -407,6 +417,8 @@ export declare class Playground {
   local(request: string, preflight: boolean): Record<string, unknown>;
   localRaw(chain: number, body: string, preflight: boolean, skipSignatures: boolean): Record<string, unknown>;
   sendRaw(chain: number, body: string): Record<string, unknown>;
+  spvRaw(chain: number, body: string): string;
+  projectMeta(): ProjectMeta | null;
   submit(command: UnsignedCommand, signed: UnsignedCommand): SubmitAnswer;
   call(request: CallRequest): CallResult;
   fund(chain: number, account: string, publicKey: string, amount: string): SubmitAnswer;

@@ -35,6 +35,7 @@ use serde_json::{Value, json};
 use crate::js::{BindingError, Js, Result};
 use crate::runtime::{command_js, estimating_command, read_command};
 use crate::toolchain::json as js_json;
+use crate::toolchain::marmalade;
 use crate::toolchain::serve;
 use crate::toolchain::test_networks::{self, TestBase};
 
@@ -605,7 +606,9 @@ impl Playground {
     self.devnet = None;
     self.deploying = None;
     self.remote_deploying = None;
-    let devnet = ensure(&mut self.devnet, &graph, self.post_quantum).map_err(BindingError::toolchain)?;
+    let include_marmalade = self.needs_marmalade();
+    let devnet =
+      ensure(&mut self.devnet, &graph, self.post_quantum, include_marmalade).map_err(BindingError::toolchain)?;
 
     let mut restored_blocks: u64 = 0;
     let mut restored_transactions: u64 = 0;
@@ -729,6 +732,50 @@ impl Playground {
     let devnet = self.network().map_err(BindingError::toolchain)?;
     let keys = serve::send(&mut devnet.network, chain, body).map_err(BindingError::toolchain)?;
     Ok(js_json::from_value(&json!({ "requestKeys": keys })))
+  }
+
+  /// Generates a Chainweb `/pact/spv` proof for `{ "requestKey", "targetChainId" }`
+  /// on `chain`, mining cross-chain rounds on demand.
+  ///
+  /// # Errors
+  ///
+  /// Invalid JSON body, invalid request key or target chain, or proof failure.
+  pub fn spv_raw(&mut self, chain: &Js, body: &Js) -> Result<Js> {
+    let chain = chain_id(chain, "chain")?;
+    let body = body.text("body")?;
+    let devnet = self.network().map_err(BindingError::toolchain)?;
+    let proof = serve::spv(&mut devnet.network, chain, body).map_err(BindingError::toolchain)?;
+    Ok(Js::String(proof))
+  }
+
+  /// Parsed `pact.toml` metadata for the current workspace, or `null` when
+  /// no valid `pact.toml` is present.
+  #[must_use]
+  pub fn project_meta(&mut self) -> Js {
+    let files = self.contents();
+    let Ok(project) = ProjectFiles::from_memory(&files) else {
+      return Js::Null;
+    };
+    let manifest = &project.manifest;
+    let name = manifest.project.as_ref().map(|p| p.name.clone());
+    let namespace = manifest.project.as_ref().map(|p| p.namespace.clone());
+    let codegen_out = manifest.codegen.out.clone();
+    let codegen_runtime = match manifest.codegen.runtime {
+      CodegenRuntime::Wasm => "wasm",
+      CodegenRuntime::Node => "node",
+    };
+    let chains: Vec<u64> = local_network(&project)
+      .ok()
+      .map(|(_, _, local)| local.chains.chains().map(|c| u64::from(c.0)).collect())
+      .unwrap_or_default();
+    Js::object([
+      ("name", Js::optional_string(name)),
+      ("namespace", Js::optional_string(namespace)),
+      ("codegenOut", Js::String(codegen_out)),
+      ("codegenRuntime", Js::String(codegen_runtime.to_owned())),
+      ("chains", Js::Array(chains.into_iter().map(Js::count).collect())),
+      ("hasDependencies", Js::Bool(!manifest.dependencies.is_empty())),
+    ])
   }
 
   /// Sends a command a wallet signed: `command` is what a `build` call
@@ -1066,7 +1113,8 @@ impl Playground {
   pub fn check(&mut self, path: &Js, text: &Js) -> Result<Js> {
     let path = path.text("path")?;
     let text = text.text("text")?;
-    let target = TargetModules::development(&prelude()).ok();
+    let include_marmalade = self.needs_marmalade();
+    let target = marmalade::target_modules(include_marmalade).ok();
     let host = FileHost {
       files: &self.files,
       target: target.as_ref(),
@@ -1120,13 +1168,24 @@ impl Playground {
         )));
       },
     };
+    let include_marmalade = marmalade::is_needed(&project.manifest);
+    let target = if include_marmalade {
+      marmalade::target_modules(true).ok()
+    } else {
+      None
+    };
+    let mut bound = BTreeSet::new();
+    if include_marmalade {
+      bound.insert("kip".to_owned());
+      bound.insert("marmalade-v2".to_owned());
+    }
     let (generated, errors) = generate(
       &project,
       &FileHost {
         files: &self.files,
-        target: None,
+        target: target.as_ref(),
       },
-      &BTreeSet::new(),
+      &bound,
       kda_pact_codegen::Options { declared_only, runtime },
     );
     let files = Js::Object(generated.into_iter().map(|(k, v)| (k, Js::String(v))).collect());
@@ -1364,12 +1423,20 @@ impl Playground {
     }
   }
 
+  /// Whether the workspace's `pact.toml` depends on the embedded Marmalade v2 package.
+  fn needs_marmalade(&self) -> bool {
+    let files = self.contents();
+    ProjectFiles::from_memory(&files).is_ok_and(|project| marmalade::is_needed(&project.manifest))
+  }
+
   /// The network, made for the files' local network (or a Petersen graph
   /// when there is none) and kept while its chain graph stays the same.
   fn network(&mut self) -> std::result::Result<&mut Devnet, String> {
     let files = self.contents();
-    let local = ProjectFiles::from_memory(&files).ok().and_then(|project| {
-      local_network(&project)
+    let project = ProjectFiles::from_memory(&files).ok();
+    let include_marmalade = project.as_ref().is_some_and(|p| marmalade::is_needed(&p.manifest));
+    let local = project.as_ref().and_then(|project| {
+      local_network(project)
         .ok()
         .map(|(_, _, local)| (local.chains.clone(), local.post_quantum))
     });
@@ -1377,12 +1444,17 @@ impl Playground {
       && self
         .devnet
         .as_ref()
-        .is_some_and(|d| d.post_quantum == self.post_quantum)
+        .is_some_and(|d| d.post_quantum == self.post_quantum && d.include_marmalade == include_marmalade)
     {
       return self.devnet.as_mut().ok_or_else(|| "no network".to_owned());
     }
     let (graph, post_quantum) = local.unwrap_or_else(|| (ChainGraph::petersen(), false));
-    ensure(&mut self.devnet, &graph, self.post_quantum || post_quantum)
+    ensure(
+      &mut self.devnet,
+      &graph,
+      self.post_quantum || post_quantum,
+      include_marmalade,
+    )
   }
 
   /// The command `request` (as `pact -a` reads it) builds on the
@@ -1952,9 +2024,23 @@ fn parse_json_result(text: &str) -> Result<Js> {
   Ok(js_json::from_value(&value))
 }
 
+/// Workspace files plus embedded `@marmalade-kip/...` and `@marmalade-v2/...`
+/// package paths so `.repl` scripts run identically in the browser as on disk.
+#[derive(Clone, Debug)]
+struct WorkspaceFiles(Memory);
+
+impl Files for WorkspaceFiles {
+  fn read(&self, path: &str) -> std::io::Result<String> {
+    if let Some(embedded) = marmalade::read_package_file(path) {
+      return Ok(embedded.to_owned());
+    }
+    self.0.read(path)
+  }
+}
+
 fn config(files: &Memory) -> ReplConfig {
   ReplConfig {
-    files: Arc::new(files.clone()),
+    files: Arc::new(WorkspaceFiles(files.clone())),
     coverage: true,
     ..ReplConfig::default()
   }
@@ -2007,6 +2093,7 @@ impl check::Host for FileHost<'_> {
 pub(crate) struct Devnet {
   graph: String,
   post_quantum: bool,
+  include_marmalade: bool,
   pub(crate) network: Network,
   journal: Journal,
   /// Highest block height created by genesis + prelude installation (blocks
@@ -2048,17 +2135,17 @@ fn local_network(
     .ok_or_else(|| "pact.toml has no local network".to_owned())
 }
 
-/// The network over `graph`: the one held when its graph is the same, a
-/// fresh development network otherwise.
+/// The network over `graph`: the one held when its graph, post-quantum flag,
+/// and installed package set match, a fresh development network otherwise.
 fn ensure<'d>(
   devnet: &'d mut Option<Devnet>,
   graph: &ChainGraph,
   post_quantum: bool,
+  include_marmalade: bool,
 ) -> std::result::Result<&'d mut Devnet, String> {
-  if devnet
-    .as_ref()
-    .is_none_or(|d| d.graph != graph.name() || d.post_quantum != post_quantum)
-  {
+  if devnet.as_ref().is_none_or(|d| {
+    d.graph != graph.name() || d.post_quantum != post_quantum || d.include_marmalade != include_marmalade
+  }) {
     let version = ChainwebVersion {
       name: "development".to_owned(),
       ..ChainwebVersion::development_with(graph.clone())
@@ -2071,7 +2158,7 @@ fn ensure<'d>(
       },
       mining: Mining::Manual,
       block_time: kda_pact_network::BlockTime::Interval(100_000),
-      packages: prelude(),
+      packages: marmalade::network_packages(include_marmalade),
       ..NetworkConfig::development()
     })
     .map_err(|e| e.to_string())?;
@@ -2079,6 +2166,7 @@ fn ensure<'d>(
     *devnet = Some(Devnet {
       graph: graph.name().to_owned(),
       post_quantum,
+      include_marmalade,
       network,
       journal: Journal::default(),
       base_height,
@@ -2264,7 +2352,13 @@ pub(crate) fn prepare<'d>(
     },
   };
   let name = name.clone();
-  let devnet = ensure(devnet, &local.chains.clone(), post_quantum || local.post_quantum)?;
+  let include_marmalade = marmalade::is_needed(&project.manifest);
+  let devnet = ensure(
+    devnet,
+    &local.chains.clone(),
+    post_quantum || local.post_quantum,
+    include_marmalade,
+  )?;
   let manifest = &project.manifest;
   let project_name = manifest.project.as_ref().map_or("", |p| p.name.as_str());
   let mut keys = KeyRing::load(project_name, net, false, false, &|_| None, &|key, _| {
@@ -2285,8 +2379,9 @@ pub(crate) fn build_plan(
   keys: &KeyRing,
   served: Option<Vec<ChainId>>,
 ) -> std::result::Result<Plan, String> {
+  let include_marmalade = marmalade::is_needed(&project.manifest);
   let input = PlanInput {
-    target: TargetModules::development(&prelude())?,
+    target: marmalade::target_modules(include_marmalade)?,
     dependencies: Vec::new(),
   };
   let options = PlanOptions {

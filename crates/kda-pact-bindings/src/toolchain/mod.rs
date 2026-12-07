@@ -4,6 +4,7 @@
 
 mod json;
 mod lsp;
+mod marmalade;
 mod playground;
 mod serve;
 mod test_networks;
@@ -389,6 +390,8 @@ macro_rules! for_each_toolchain {
             local "local" (request "string", preflight "boolean") -> "Record<string, unknown>";
             local_raw "localRaw" (chain "number", body "string", preflight "boolean", skip_signatures "boolean") -> "Record<string, unknown>";
             send_raw "sendRaw" (chain "number", body "string") -> "Record<string, unknown>";
+            spv_raw "spvRaw" (chain "number", body "string") -> "string";
+            project_meta "projectMeta" () -> "ProjectMeta | null";
             submit "submit" (command "UnsignedCommand", signed "UnsignedCommand") -> "SubmitAnswer";
             call "call" (request "CallRequest") -> "CallResult";
             fund "fund" (chain "number", account "string", public_key "string", amount "string") -> "SubmitAnswer";
@@ -654,6 +657,18 @@ pub const SHAPES: &[Shape] = &[
       ("call", "string", false),
       ("data", "Record<string, unknown>", false),
       ("command", "UnsignedCommand", false),
+    ],
+  },
+  Interface {
+    name: "ProjectMeta",
+    doc: "Parsed `pact.toml` metadata for the workspace's project.",
+    fields: &[
+      ("name", "string | null", false),
+      ("namespace", "string | null", false),
+      ("codegenOut", "string", false),
+      ("codegenRuntime", "\"wasm\" | \"node\"", false),
+      ("chains", "readonly number[]", false),
+      ("hasDependencies", "boolean", false),
     ],
   },
   Interface {

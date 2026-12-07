@@ -1,6 +1,5 @@
 import type { VirtualFs, VirtualFsTree } from "@barqjs/arc-workbench";
 
-import { EXAMPLES } from "../examples/index.ts";
 import type { Files } from "./protocol.ts";
 
 /** What a shared link carries. */
@@ -93,11 +92,6 @@ export function chainDocOf(uri: string): { chain: number; name: string } | undef
 export function tabOf(uri: string): string {
   const doc = chainDocOf(uri);
   return doc === undefined ? pathOf(uri) : chainTab(doc.chain, doc.name);
-}
-
-export function exampleTree(id: string): VirtualFsTree {
-  const example = EXAMPLES.find((e) => e.id === id) ?? EXAMPLES[0]!;
-  return { ...example.files };
 }
 
 export function isShared(value: unknown): value is SharedWorkspace {

@@ -112,11 +112,23 @@ export type DevNetwork =
 
 export type Scaffold = { path: string; contents: string }[] | { error: string };
 
+export type StarterTemplateId = "todo" | "token" | "nft" | "escrow" | "crowdfund" | "multisig" | "amm";
+
 export interface ScaffoldOptions {
   kind?: "contracts" | "app";
+  template?: StarterTemplateId;
   framework?: "react" | "vanilla" | "next";
   bundler?: "vite" | "rsbuild";
   testRunner?: "vitest" | "rstest" | "none";
+}
+
+export interface ProjectMeta {
+  name: string | null;
+  namespace: string | null;
+  codegenOut: string;
+  codegenRuntime: "wasm" | "node";
+  chains: number[];
+  hasDependencies: boolean;
 }
 
 export type CodegenAnswer =
@@ -348,6 +360,8 @@ interface Methods {
     ChainResult,
   ];
   sendRaw: [[chain: number, body: string], ChainResult];
+  spvRaw: [[chain: number, body: string], string | { error: string }];
+  projectMeta: [[], ProjectMeta | null | { error: string }];
   poll: [[chain: number, keys: string[]], Record<string, unknown>];
   testLease: [[worker: string, nowMs: number], TestLease | { error: string }];
   testRequest: [
