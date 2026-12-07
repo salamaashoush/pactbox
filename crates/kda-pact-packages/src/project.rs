@@ -12,7 +12,7 @@ use crate::cache::Cache;
 use crate::local::local_packages;
 use crate::lock::{LOCK, Lock};
 use crate::resolve::{Resolution, ResolveError, from_lock};
-use crate::units::dependency_units;
+use crate::units::{binding, dependency_units, units};
 
 /// The directory `pact vendor` writes, a cache in the project.
 pub const VENDOR: &str = "vendor";
@@ -120,12 +120,35 @@ pub fn plan_input(root: &Path, manifest: &Manifest, network: &str) -> Result<Pla
       target.define(&m.code);
     }
   }
-  if let NetworkKind::Local(l) = &net.kind {
-    for package in local_packages(&resolution, &l.packages, &prelude)? {
-      for file in &package.files {
-        target.define(&file.code);
+  match &net.kind {
+    NetworkKind::Local(l) => {
+      for package in local_packages(&resolution, &l.packages, &prelude)? {
+        for file in &package.files {
+          target.define(&file.code);
+        }
       }
-    }
+    },
+    NetworkKind::Remote(remote) => {
+      let mut deployed_bind = BTreeMap::new();
+      let mut deployed_pkgs = BTreeSet::new();
+      for r in &resolution.packages {
+        if let Some(package) = &r.package
+          && !net.bind.contains_key(&package.namespace)
+          && let Some(deployed) = package.deployed.get(&remote.network_id)
+        {
+          deployed_bind.insert(package.namespace.clone(), deployed.namespace.clone());
+          deployed_pkgs.insert(r.name().to_owned());
+        }
+      }
+      if !deployed_pkgs.is_empty() {
+        let bind = binding(&resolution, &deployed_bind);
+        for unit in units(&resolution, &deployed_pkgs, &bind, &target).map_err(|e| e.to_string())? {
+          for m in unit.file.modules {
+            target.insert(m);
+          }
+        }
+      }
+    },
   }
   let bound: BTreeSet<String> = resolution
     .packages

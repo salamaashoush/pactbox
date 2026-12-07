@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use kda_pact_ir::ModuleData;
+use kda_pact_network::prelude;
+use kda_pact_project::TargetModules;
 use kda_pact_repl::check::{BindError, Host, bind_file};
 use kda_pact_value::{ModuleName, NamespaceName, Text};
 
@@ -16,7 +18,7 @@ use crate::units::{UnitError, binding, units};
 #[derive(Clone, Debug, Default)]
 pub struct PackageHost {
   packages: BTreeMap<String, String>,
-  modules: BTreeMap<ModuleName, ModuleData>,
+  modules: TargetModules,
 }
 
 impl PackageHost {
@@ -24,12 +26,17 @@ impl PackageHost {
   ///
   /// A package file, or an on-chain module's code, that does not lower.
   pub fn new(resolution: &Resolution) -> Result<Self, UnitError> {
+    let modules = TargetModules::development(&prelude()).map_err(|error| UnitError::Read {
+      package: "genesis".to_owned(),
+      path: String::new(),
+      error,
+    })?;
     let mut host = Self {
       packages: roots(resolution)
         .into_iter()
         .map(|(name, dir)| (name, dir.to_string_lossy().into_owned()))
         .collect(),
-      modules: BTreeMap::new(),
+      modules,
     };
     let home = binding(resolution, &BTreeMap::new());
     for r in &resolution.packages {
@@ -56,7 +63,7 @@ impl PackageHost {
         out
       };
       for m in lowered {
-        host.modules.insert(m.name().clone(), m);
+        host.modules.insert(m);
       }
     }
     Ok(host)
@@ -65,7 +72,7 @@ impl PackageHost {
 
 impl Host for PackageHost {
   fn module(&self, name: &ModuleName) -> Option<ModuleData> {
-    self.modules.get(name).cloned()
+    self.modules.module(name)
   }
 
   fn read(&self, path: &str) -> Option<Arc<str>> {

@@ -4,13 +4,16 @@
 //! refuse a changed interface before sending anything, dry runs, and
 //! principal namespaces.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use kda_pact_network::{ChainGraph, Miner, MiningPolicy};
 use kda_pact_project::{
-  DeployOptions, PlanInput, PlanOptions, ProjectFiles, Report, Secrets, Status, TargetModules, deploy, scaffold,
+  Chains, Code, Data, DataSource, DependencyUnit, DeployOptions, DeployStep, PlanInput, PlanOptions, ProjectFiles,
+  Report, Secrets, Status, TargetModules, When, deploy, scaffold,
 };
 use kda_pact_server::{AccessLog, MiningMode, NodeConfig, spawn_node};
+use kda_pact_value::json::Json;
 
 type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -431,6 +434,237 @@ fn a_contract_without_a_module_is_refused_before_anything_runs() -> Fallible<()>
       .to_string()
       .contains("pact/setup.pact defines no module or interface"),
     "{refused}"
+  );
+  Ok(())
+}
+
+fn run_with_input(root: &Path, url: &str, input: PlanInput) -> Fallible<Report> {
+  let files = ProjectFiles::load(root)?;
+  let options = DeployOptions {
+    url: Some(url.to_owned()),
+    ..DeployOptions::default()
+  };
+  let secrets = Secrets {
+    env: &|_| None,
+    keystore: &|name, _| Err(format!("no keystore key {name} in tests")),
+  };
+  Ok(deploy(&files, "local", &options, &secrets, input)?)
+}
+
+#[test]
+fn package_data_upgrade_false_does_not_clobber_upgrade_true() -> Fallible<()> {
+  let url = serve()?;
+  let root = project("upgrade-data")?;
+  std::fs::remove_file(root.join("pact/todos.pact"))?;
+  edit(
+    &root,
+    "pact.toml",
+    "accounts = [\"alice\", \"bob\"]\nnamespace = \"todos\"",
+    "accounts = [\"alice\"]\nnamespace = { principal = \"admin\" }\nbind = { \"dep\" = { principal = \"admin\" } }",
+  )?;
+
+  let make_input = |extra_defun: &str| -> Fallible<PlanInput> {
+    let source = format!(
+      "(namespace (read-msg 'ns))\n\
+       (module ledger \"dep.dep-admin\"\n\
+         (defschema item name:string)\n\
+         (deftable items:{{item}})\n\
+         (defun count:integer () (length (keys items)))\n\
+         {extra_defun}\n\
+       )\n\
+       (if (read-msg 'upgrade)\n\
+         [\"upgraded\"]\n\
+         [(create-table items)])\n"
+    );
+    Ok(PlanInput {
+      target: TargetModules::development(&kda_pact_network::prelude())?,
+      dependencies: vec![DependencyUnit {
+        package: "dep".to_owned(),
+        home: "dep".to_owned(),
+        path: "ledger.pact".to_owned(),
+        text: source,
+        data: BTreeMap::from([
+          ("ns".to_owned(), DataSource::Namespace),
+          // Explicitly declaring `upgrade = false` in `[package.data]` must NOT
+          // override `upgrade = true` when upgrading!
+          ("upgrade".to_owned(), DataSource::Value(Json::Bool(false))),
+        ]),
+        keysets: BTreeMap::from([("dep-admin".to_owned(), "admin".to_owned())]),
+        names: vec!["dep-admin".to_owned(), "ledger".to_owned()],
+        deploy: Vec::new(),
+      }],
+    })
+  };
+
+  let installed = run_with_input(&root, &url, make_input("")?)?;
+  assert!(installed.complete(), "{:#?}", installed.outcomes);
+  assert!(
+    installed
+      .outcomes
+      .iter()
+      .any(|o| o.step == "dep/ledger.pact" && o.status == Status::Done && o.action == "install"),
+    "{:#?}",
+    installed.outcomes
+  );
+
+  // Upgrading runs `(if (read-msg 'upgrade) ... (create-table items))`. If
+  // `[package.data]`'s `upgrade = false` clobbered `upgrade = true`,
+  // `(create-table items)` would fail with "Table already exists".
+  let upgraded = run_with_input(&root, &url, make_input("(defun version:integer () 2)")?)?;
+  assert!(upgraded.complete(), "{:#?}", upgraded.outcomes);
+  assert!(
+    upgraded
+      .outcomes
+      .iter()
+      .any(|o| o.step == "dep/ledger.pact" && o.status == Status::Done && o.action == "upgrade"),
+    "{:#?}",
+    upgraded.outcomes
+  );
+  Ok(())
+}
+
+fn bound_dep_input() -> Fallible<PlanInput> {
+  let data = BTreeMap::from([
+    ("ns".to_owned(), DataSource::Namespace),
+    ("dep_ks".to_owned(), DataSource::Keyset("dep-admin".to_owned())),
+  ]);
+  let keysets = BTreeMap::from([("dep-admin".to_owned(), "admin".to_owned())]);
+  let names = vec!["dep-admin".to_owned(), "a".to_owned(), "b".to_owned()];
+  Ok(PlanInput {
+    target: TargetModules::development(&kda_pact_network::prelude())?,
+    dependencies: vec![
+      // Intentionally list `a.pact` before `b.pact` (which `a` uses) to ensure
+      // topological sorting keeps all of `dep`'s files before `dep`'s deploy steps.
+      DependencyUnit {
+        package: "dep".to_owned(),
+        home: "dep".to_owned(),
+        path: "a.pact".to_owned(),
+        text: "(namespace (read-msg 'ns))\n\
+               (module a GOVERNANCE\n\
+                 (use dep.b)\n\
+                 (defcap GOVERNANCE () (enforce-guard \"dep.dep-admin\"))\n\
+                 (defschema state ready:bool)\n\
+                 (deftable states:{state})\n\
+                 (defun init:string (flag:bool)\n\
+                   (with-capability (GOVERNANCE)\n\
+                     (insert states \"init\" { \"ready\": (and flag (dep.b.yes)) })))\n\
+                 (defun is-init:bool () (at 'ready (read states \"init\"))))\n\
+               (if (read-msg 'upgrade) [\"up\"] [(create-table states)])\n"
+          .to_owned(),
+        data: data.clone(),
+        keysets: keysets.clone(),
+        names: names.clone(),
+        deploy: Vec::new(),
+      },
+      DependencyUnit {
+        package: "dep".to_owned(),
+        home: "dep".to_owned(),
+        path: "b.pact".to_owned(),
+        text: "(namespace (read-msg 'ns))\n\
+               (module b \"dep.dep-admin\"\n\
+                 (defun yes:bool () true))\n"
+          .to_owned(),
+        data,
+        keysets,
+        names,
+        deploy: vec![
+          DeployStep {
+            name: "manager-init".to_owned(),
+            code: Code::Inline(
+              ";; Initialize manager\n(namespace (read-string 'ns))\n(dep.a.init (read-msg 'flag))\n".to_owned(),
+            ),
+            data: Some(Data::Inline(Json::Object(BTreeMap::from([(
+              "flag".to_owned(),
+              Json::Bool(true),
+            )])))),
+            after: Vec::new(),
+            when: When::Once,
+            chains: Chains::All,
+            check: None,
+            signers: Vec::new(),
+          },
+          DeployStep {
+            name: "post-check".to_owned(),
+            code: Code::Inline("(enforce (a.is-init) \"not initialized\")".to_owned()),
+            data: None,
+            after: Vec::new(),
+            when: When::Once,
+            chains: Chains::All,
+            check: None,
+            signers: Vec::new(),
+          },
+          DeployStep {
+            name: "upgrade-only".to_owned(),
+            code: Code::Inline("(enforce false \"must not run\")".to_owned()),
+            data: None,
+            after: Vec::new(),
+            when: When::Upgrade,
+            chains: Chains::All,
+            check: None,
+            signers: Vec::new(),
+          },
+        ],
+      },
+    ],
+  })
+}
+
+#[test]
+fn bound_dependency_deploy_steps_run_after_its_modules_and_skip_upgrades() -> Fallible<()> {
+  let url = serve()?;
+  let root = project("bound-dep-steps")?;
+  std::fs::remove_file(root.join("pact/todos.pact"))?;
+  edit(
+    &root,
+    "pact.toml",
+    "accounts = [\"alice\", \"bob\"]\nnamespace = \"todos\"",
+    "accounts = [\"alice\"]\nnamespace = { principal = \"admin\" }\nbind = { \"dep\" = { principal = \"admin\" } }",
+  )?;
+  std::fs::write(
+    root.join("pact/app.pact"),
+    "(namespace \"todos\")\n\
+     (module app \"todos.admin\"\n\
+       (use dep.a)\n\
+       (defun check:bool () (dep.a.is-init)))\n",
+  )?;
+
+  let first = run_with_input(&root, &url, bound_dep_input()?)?;
+  assert!(first.complete(), "{:#?}", first.outcomes);
+  let step_order: Vec<&str> = first
+    .outcomes
+    .iter()
+    .filter(|o| o.chain == kda_pact_network::ChainId(0))
+    .map(|o| o.step.as_str())
+    .collect();
+  let b_pos = step_order.iter().position(|&s| s == "dep/b.pact").ok_or("missing b")?;
+  let a_pos = step_order.iter().position(|&s| s == "dep/a.pact").ok_or("missing a")?;
+  let init_pos = step_order
+    .iter()
+    .position(|&s| s == "dep/manager-init")
+    .ok_or("missing manager-init")?;
+  let check_pos = step_order
+    .iter()
+    .position(|&s| s == "dep/post-check")
+    .ok_or("missing post-check")?;
+  let app_pos = step_order
+    .iter()
+    .position(|&s| s == "pact/app.pact")
+    .ok_or("missing app")?;
+  assert!(b_pos < a_pos, "{step_order:?}");
+  assert!(a_pos < init_pos, "{step_order:?}");
+  assert!(init_pos < check_pos, "{step_order:?}");
+  assert!(check_pos < app_pos, "{step_order:?}");
+  assert!(!step_order.contains(&"dep/upgrade-only"), "{step_order:?}");
+
+  // Second deploy skips everything (including `dep/manager-init` and `dep/post-check`).
+  let again = run_with_input(&root, &url, bound_dep_input()?)?;
+  assert!(again.complete(), "{:#?}", again.outcomes);
+  assert_eq!(again.sent(), 0, "{:#?}", again.outcomes);
+  assert!(
+    again
+      .outcomes
+      .iter()
+      .any(|o| o.step == "dep/manager-init" && o.status == Status::Skipped && o.detail == "ran in an earlier deploy")
   );
   Ok(())
 }

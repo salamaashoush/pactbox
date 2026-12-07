@@ -9,8 +9,10 @@ use std::sync::Arc;
 
 use kda_pact_api::parse_yaml;
 use kda_pact_network::{LocalFile, LocalPackage};
-use kda_pact_project::{Code, Data, DataSource, Package, TargetModules, When};
+use kda_pact_project::{Code, Data, DataSource, Package, TargetModules, UPGRADE_KEY, When};
 use kda_pact_repl::check::bind_file;
+use kda_pact_syntax::ast::{Expr, Item, NameParts, SourceFile};
+use kda_pact_syntax::{Entry, parse};
 use kda_pact_value::{Field, KeySetName, ModuleName, NamespaceName, Object, PactValue, Text};
 
 use crate::resolve::{Resolution, Resolved};
@@ -20,9 +22,30 @@ fn ns(s: &str) -> NamespaceName {
   NamespaceName(Text::from(s))
 }
 
+/// Whether the first top-level form in `code` (ignoring leading comments and
+/// whitespace) is a `(namespace ...)` call.
+fn starts_with_namespace(code: &str) -> bool {
+  let parsed = parse(code, Entry::Program);
+  let Some(Item::Expr(Expr::App(app))) = SourceFile::new(code, &parsed).items().next() else {
+    return false;
+  };
+  matches!(
+    app.head(),
+    Some(Expr::Var(v)) if matches!(v.parts(), Some(NameParts::Bare(tok)) if tok.text() == "namespace")
+  )
+}
+
+/// Overlays `overlay` on top of `base` when both are objects.
+fn merge_data(base: &PactValue, overlay: PactValue) -> PactValue {
+  match (base, &overlay) {
+    (PactValue::Object(b), PactValue::Object(o)) => PactValue::Object(Arc::new(o.merge_left_biased(b))),
+    _ => overlay,
+  }
+}
+
 /// The message data a package's files read, as a local install fills it.
 fn data(package: &Package) -> Result<PactValue, String> {
-  let mut fields = Vec::new();
+  let mut fields = vec![(Field(Text::from(UPGRADE_KEY)), PactValue::Bool(false))];
   for (key, source) in &package.data {
     let value = match source {
       DataSource::Namespace => PactValue::String(Text::from(package.namespace.as_str())),
@@ -40,24 +63,31 @@ fn data(package: &Package) -> Result<PactValue, String> {
 fn steps(r: &Resolved, package: &Package, root: &Path, base: &PactValue) -> Result<Vec<LocalFile>, String> {
   let mut out = Vec::new();
   for step in package.deploy.iter().filter(|s| s.when != When::Upgrade) {
-    let code = match &step.code {
+    let raw_code = match &step.code {
       Code::Inline(c) => c.clone(),
       Code::File(f) => std::fs::read_to_string(root.join(f)).map_err(|e| format!("{}/{f}: {e}", r.name()))?,
+    };
+    let code = if starts_with_namespace(&raw_code) {
+      raw_code
+    } else {
+      format!("(namespace \"{}\")\n{raw_code}", package.namespace)
     };
     let data = match &step.data {
       None => base.clone(),
       Some(Data::Inline(j)) => {
-        PactValue::from_json(j).ok_or_else(|| format!("{}: step `{}` data", r.name(), step.name))?
+        let overlay = PactValue::from_json(j).ok_or_else(|| format!("{}: step `{}` data", r.name(), step.name))?;
+        merge_data(base, overlay)
       },
       Some(Data::File(f)) => {
         let text = std::fs::read_to_string(root.join(f)).map_err(|e| format!("{}/{f}: {e}", r.name()))?;
         let json = parse_yaml(&text).map_err(|e| format!("{}/{f}: {e}", r.name()))?;
-        PactValue::from_json(&json).ok_or_else(|| format!("{}/{f}: not Pact data", r.name()))?
+        let overlay = PactValue::from_json(&json).ok_or_else(|| format!("{}/{f}: not Pact data", r.name()))?;
+        merge_data(base, overlay)
       },
     };
     out.push(LocalFile {
       name: format!("{} step {}", r.name(), step.name),
-      code: format!("(namespace \"{}\")\n{code}", package.namespace),
+      code,
       data,
     });
   }
@@ -85,8 +115,13 @@ pub fn local_packages(
     if let (Some(package), Some(root)) = (&r.package, &r.root) {
       let only = BTreeSet::from([r.name().to_owned()]);
       let base = data(package)?;
+      let pkg_units = units(resolution, &only, &home, &local).map_err(|e| e.to_string())?;
+      let had_units = !pkg_units.is_empty();
       let mut files = Vec::new();
-      for unit in units(resolution, &only, &home, &local).map_err(|e| e.to_string())? {
+      for unit in pkg_units {
+        if !unit.file.modules.is_empty() && unit.file.modules.iter().all(|m| local.contains(m.name())) {
+          continue;
+        }
         for m in &unit.file.modules {
           local.insert(m.clone());
         }
@@ -96,8 +131,11 @@ pub fn local_packages(
           data: base.clone(),
         });
       }
+      if had_units && files.is_empty() {
+        continue;
+      }
       files.extend(steps(r, package, root, &base)?);
-      let keysets = package
+      let keysets: Vec<KeySetName> = package
         .keysets
         .keys()
         .map(|k| {
@@ -105,6 +143,9 @@ pub fn local_packages(
           KeySetName::parse(&full).ok_or_else(|| format!("{}: `{full}` is not a keyset name", r.name()))
         })
         .collect::<Result<_, _>>()?;
+      if files.is_empty() && keysets.is_empty() {
+        continue;
+      }
       out.push(LocalPackage {
         namespace: ns(&package.namespace),
         admin: None,

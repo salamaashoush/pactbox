@@ -10,9 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
+use kda_pact_api::parse_yaml;
 use kda_pact_ir::ModuleData;
 use kda_pact_ir::bind::Binding;
-use kda_pact_project::{DependencyUnit, glob_matches};
+use kda_pact_project::{Code, Data, DependencyUnit, DeployStep, When, glob_matches};
 use kda_pact_repl::check::{BindError, BoundFile, Host, bind_file};
 use kda_pact_value::{ModuleName, NamespaceName, Text};
 
@@ -226,6 +227,31 @@ pub fn dependency_units(
         .iter()
         .filter_map(|m| m.strip_prefix(&prefix).map(str::to_owned)),
     );
+    let mut deploy = Vec::new();
+    for step in package.deploy.iter().filter(|s| s.when != When::Upgrade) {
+      let code = match &step.code {
+        Code::Inline(c) => Code::Inline(c.clone()),
+        Code::File(f) => {
+          let text = std::fs::read_to_string(root.join(f)).map_err(|e| read_error(f, e.to_string()))?;
+          Code::Inline(text)
+        },
+      };
+      let data = match &step.data {
+        None => None,
+        Some(Data::Inline(j)) => Some(Data::Inline(j.clone())),
+        Some(Data::File(f)) => {
+          let text = std::fs::read_to_string(root.join(f)).map_err(|e| read_error(f, e.to_string()))?;
+          let json = parse_yaml(&text).map_err(|e| read_error(f, e.to_string()))?;
+          Some(Data::Inline(json))
+        },
+      };
+      deploy.push(DeployStep {
+        code,
+        data,
+        ..step.clone()
+      });
+    }
+    let start = out.len();
     for (path, _) in &tree.files {
       if !package.contracts.iter().any(|g| glob_matches(g, path)) {
         continue;
@@ -239,7 +265,11 @@ pub fn dependency_units(
         data: package.data.clone(),
         keysets: package.keysets.clone(),
         names: names.clone(),
+        deploy: Vec::new(),
       });
+    }
+    if let Some(last) = out.get_mut(start..).and_then(|s| s.last_mut()) {
+      last.deploy = deploy;
     }
   }
   Ok(out)

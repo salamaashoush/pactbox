@@ -20,7 +20,9 @@ use kda_pact_value::{KeySet, KeySetPredicate, PactValue, Text};
 
 use crate::files::ProjectFiles;
 use crate::keys::{DevAccount, KeyRing};
-use crate::manifest::{Chains, DataSource, NamespaceTarget, Network, NetworkKind, Predicate, When};
+use crate::manifest::{
+  Chains, Code, Data, DataSource, DeployStep, NamespaceTarget, Network, NetworkKind, Predicate, When,
+};
 use crate::target::TargetModules;
 
 /// The development network's genesis account that administers `ns`, pays
@@ -162,6 +164,9 @@ pub struct DependencyUnit {
   /// The names the package declares in its home namespace (keysets and
   /// modules), which its string literals may name.
   pub names: Vec<String>,
+  /// The package's install-time `[[package.deploy]]` steps (`when != Upgrade`),
+  /// with file-backed code and data already read.
+  pub deploy: Vec<DeployStep>,
 }
 
 /// What planning takes besides the project: the network's existing
@@ -185,7 +190,14 @@ pub struct Form {
 
 #[derive(Clone, Debug)]
 pub struct TxStep {
+  /// The dependency this step belongs to; `None` for the project's own.
+  pub package: Option<String>,
+  /// The namespace this step is written against.
+  pub home: String,
   pub code: String,
+  /// Package `[package.data]` defaults resolved against the bound namespace
+  /// before overlaying `data`; empty for project deploy steps.
+  pub base_data: BTreeMap<String, DataSource>,
   pub data: PactValue,
   pub when: When,
   pub check: Option<String>,
@@ -309,18 +321,12 @@ impl Plan {
     steps.extend(fund_steps(&config.name, net, &chains));
     let roles: BTreeMap<String, String> = keysets.keys().map(|r| (r.clone(), r.clone())).collect();
     let parse_options = manifest.parse_options();
-    let mut files = Vec::new();
-    for unit in dependencies {
-      files.push(file_step(
-        Some(unit.package),
-        unit.path,
-        unit.home,
-        unit.text,
-        unit.data,
-        unit.keysets,
-        ParseOptions::default(),
-      )?);
+    let mut pkg_groups = group_dependencies(dependencies)?;
+    let mut pkg_transactions = Vec::with_capacity(pkg_groups.len());
+    for group in &mut pkg_groups {
+      pkg_transactions.push(package_deploy_steps(group, &chains, keys, &keysets)?);
     }
+    let mut project_files = Vec::new();
     for file in &project.contracts {
       let step = file_step(
         None,
@@ -339,28 +345,25 @@ impl Plan {
           .iter()
           .filter_map(|f| f.name.strip_prefix(&prefix).map(str::to_owned)),
       );
-      files.push(step);
+      project_files.push(step);
     }
     names
       .entry(config.namespace.clone())
       .or_default()
       .extend(keysets.keys().cloned());
-    let transactions = deploy_steps(project, &config.namespace, &chains, keys, &mut files)?;
-    for file in files {
-      let mut parts = vec![file.home.as_str(), file.source.as_str()];
-      parts.extend(file.on_install.iter().map(String::as_str));
-      parts.push("\0upgrade");
-      parts.extend(file.on_upgrade.iter().map(String::as_str));
-      steps.push(Step {
-        name: file
-          .package
-          .as_ref()
-          .map_or_else(|| file.path.clone(), |p| format!("{p}/{}", file.path)),
-        chains: chains.clone(),
-        digest: digest(&parts),
-        kind: StepKind::File(file),
-      });
+    let transactions = deploy_steps(
+      project,
+      &config.namespace,
+      &chains,
+      keys,
+      &mut pkg_groups,
+      &mut project_files,
+    )?;
+    for (group, txs) in pkg_groups.into_iter().zip(pkg_transactions) {
+      steps.extend(group.files.into_iter().map(|f| file_to_step(f, &chains)));
+      steps.extend(txs);
     }
+    steps.extend(project_files.into_iter().map(|f| file_to_step(f, &chains)));
     steps.extend(transactions);
     Ok(Self {
       network: network.to_owned(),
@@ -539,6 +542,221 @@ fn gas_payment(net: &Network, network: &str, local: bool, keys: &KeyRing) -> Res
   }
 }
 
+struct PackageGroup {
+  package: String,
+  home: String,
+  data: BTreeMap<String, DataSource>,
+  keysets: BTreeMap<String, String>,
+  files: Vec<FileStep>,
+  deploy: Vec<DeployStep>,
+}
+
+fn group_dependencies(dependencies: Vec<DependencyUnit>) -> Result<Vec<PackageGroup>, PlanError> {
+  let mut groups: Vec<PackageGroup> = Vec::new();
+  for unit in dependencies {
+    let step = file_step(
+      Some(unit.package.clone()),
+      unit.path,
+      unit.home.clone(),
+      unit.text,
+      unit.data.clone(),
+      unit.keysets.clone(),
+      ParseOptions::default(),
+    )?;
+    if let Some(last) = groups.last_mut().filter(|g| g.package == unit.package) {
+      last.files.push(step);
+      last.deploy.extend(unit.deploy);
+    } else {
+      groups.push(PackageGroup {
+        package: unit.package,
+        home: unit.home,
+        data: unit.data,
+        keysets: unit.keysets,
+        files: vec![step],
+        deploy: unit.deploy,
+      });
+    }
+  }
+  Ok(groups)
+}
+
+fn file_to_step(file: FileStep, chains: &[ChainId]) -> Step {
+  let mut parts = vec![file.home.as_str(), file.source.as_str()];
+  parts.extend(file.on_install.iter().map(String::as_str));
+  parts.push("\0upgrade");
+  parts.extend(file.on_upgrade.iter().map(String::as_str));
+  Step {
+    name: file
+      .package
+      .as_ref()
+      .map_or_else(|| file.path.clone(), |p| format!("{p}/{}", file.path)),
+    chains: chains.to_vec(),
+    digest: digest(&parts),
+    kind: StepKind::File(file),
+  }
+}
+
+fn resolve_step_chains(step_name: &str, step_chains: &Chains, chains: &[ChainId]) -> Result<Vec<ChainId>, PlanError> {
+  match step_chains {
+    Chains::All => Ok(chains.to_vec()),
+    Chains::Only(only) => {
+      if let Some(c) = only.iter().find(|c| !chains.contains(c)) {
+        return Err(PlanError::NotOnNetwork {
+          step: step_name.to_owned(),
+          chain: *c,
+        });
+      }
+      Ok(only.clone())
+    },
+  }
+}
+
+fn package_step_signers(
+  step_name: &str,
+  step_signers: &[crate::manifest::StepSigner],
+  group_keysets: &BTreeMap<String, String>,
+  keys: &KeyRing,
+  keysets: &BTreeMap<String, KeySet>,
+) -> Result<Vec<(String, Vec<SigCapability>)>, PlanError> {
+  let mut signers = Vec::new();
+  if step_signers.is_empty() {
+    let mut seen = BTreeSet::new();
+    for role in group_keysets.values() {
+      if let Some(ks) = keysets.get(role) {
+        for key in &ks.keys {
+          if seen.insert(key.to_string()) {
+            signers.push((key.to_string(), Vec::new()));
+          }
+        }
+      }
+    }
+    return Ok(signers);
+  }
+  for s in step_signers {
+    let caps = s
+      .caps
+      .iter()
+      .map(|c| {
+        SigCapability::parse(c).map_err(|message| PlanError::Capability {
+          step: step_name.to_owned(),
+          message,
+        })
+      })
+      .collect::<Result<Vec<_>, _>>()?;
+    if let Some(pub_key) = keys.public(&s.name) {
+      signers.push((pub_key.to_owned(), caps));
+    } else if let Some(ks) = keysets.get(&s.name) {
+      for key in &ks.keys {
+        signers.push((key.to_string(), caps.clone()));
+      }
+    } else {
+      return Err(PlanError::NoSigner(s.name.clone()));
+    }
+  }
+  Ok(signers)
+}
+
+/// A bound dependency's install-time `[[package.deploy]]` steps (`when != Upgrade`):
+/// module-bound `install` steps without custom data/check/signers attach to that
+/// module's file; all other steps become transactions emitted right after the
+/// package's modules.
+fn package_deploy_steps(
+  group: &mut PackageGroup,
+  chains: &[ChainId],
+  keys: &KeyRing,
+  keysets: &BTreeMap<String, KeySet>,
+) -> Result<Vec<Step>, PlanError> {
+  let mut out = Vec::new();
+  let steps = std::mem::take(&mut group.deploy);
+  for step in steps.into_iter().filter(|s| s.when != When::Upgrade) {
+    let step_name = format!("{}/{}", group.package, step.name);
+    let code = match step.code {
+      Code::Inline(c) => c,
+      Code::File(f) => {
+        return Err(PlanError::Source(format!(
+          "{step_name}: deploy step file `{f}` was not loaded"
+        )));
+      },
+    };
+    if step.when == When::Install
+      && !step.after.is_empty()
+      && step.data.is_none()
+      && step.check.is_none()
+      && step.signers.is_empty()
+      && matches!(step.chains, Chains::All)
+    {
+      let module = step.after.first().cloned().unwrap_or_default();
+      let full = qualified(&module, &group.home);
+      let Some(file) = group
+        .files
+        .iter_mut()
+        .find(|f| f.forms.iter().any(|m| m.name == full || m.name == module))
+      else {
+        return Err(PlanError::NoModule {
+          step: step_name,
+          module,
+        });
+      };
+      file.on_install.push(code);
+      continue;
+    }
+    let data_json = match step.data {
+      None => None,
+      Some(Data::Inline(j)) => Some(j),
+      Some(Data::File(f)) => {
+        return Err(PlanError::Source(format!(
+          "{step_name}: deploy step data file `{f}` was not loaded"
+        )));
+      },
+    };
+    let data_value = match &data_json {
+      None => PactValue::Object(Arc::default()),
+      Some(j) => PactValue::from_json(j).ok_or_else(|| PlanError::Data {
+        step: step_name.clone(),
+      })?,
+    };
+    let step_chains = resolve_step_chains(&step_name, &step.chains, chains)?;
+    let signers = package_step_signers(&step_name, &step.signers, &group.keysets, keys, keysets)?;
+    let signer_text: Vec<String> = step
+      .signers
+      .iter()
+      .map(|s| format!("{} {}", s.name, s.caps.join(" ")))
+      .collect();
+    let data_text = data_json
+      .as_ref()
+      .map(kda_pact_value::json::Json::encode)
+      .unwrap_or_default();
+    let when = if step.when == When::Always {
+      When::Always
+    } else {
+      When::Once
+    };
+    out.push(Step {
+      name: step_name,
+      chains: step_chains,
+      digest: digest(&[
+        &group.package,
+        &group.home,
+        &code,
+        &data_text,
+        &signer_text.join(","),
+        &format!("{when:?}"),
+      ]),
+      kind: StepKind::Transaction(TxStep {
+        package: Some(group.package.clone()),
+        home: group.home.clone(),
+        code,
+        base_data: group.data.clone(),
+        data: data_value,
+        when,
+        check: step.check,
+        signers,
+      }),
+    });
+  }
+  Ok(out)
+}
+
 /// The `[[deploy]]` steps: `install` and `upgrade` ones joined to the file
 /// whose module they follow, the rest as transactions after every file.
 fn deploy_steps(
@@ -546,7 +764,8 @@ fn deploy_steps(
   home: &str,
   chains: &[ChainId],
   keys: &KeyRing,
-  files: &mut [FileStep],
+  pkg_groups: &mut [PackageGroup],
+  project_files: &mut [FileStep],
 ) -> Result<Vec<Step>, PlanError> {
   let mut out = Vec::new();
   for step in &project.manifest.deploy {
@@ -554,10 +773,12 @@ fn deploy_steps(
     if matches!(step.when, When::Install | When::Upgrade) {
       let module = step.after.first().cloned().unwrap_or_default();
       let full = qualified(&module, home);
-      let Some(file) = files
+      let file = pkg_groups
         .iter_mut()
-        .find(|f| f.forms.iter().any(|m| m.name == full || m.name == module))
-      else {
+        .flat_map(|g| g.files.iter_mut())
+        .chain(project_files.iter_mut())
+        .find(|f| f.forms.iter().any(|m| m.name == full || m.name == module));
+      let Some(file) = file else {
         return Err(PlanError::NoModule {
           step: step.name.clone(),
           module,
@@ -616,7 +837,10 @@ fn deploy_steps(
       chains: step_chains,
       digest: digest(&[&code, &data_text, &signer_text.join(","), &format!("{:?}", step.when)]),
       kind: StepKind::Transaction(TxStep {
+        package: None,
+        home: home.to_owned(),
         code,
+        base_data: BTreeMap::new(),
         data: data_value,
         when: step.when,
         check: step.check.clone(),

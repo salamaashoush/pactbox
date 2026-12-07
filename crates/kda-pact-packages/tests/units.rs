@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kda_pact_ir::ModuleData;
-use kda_pact_packages::{Checkout, Fetch, FetchedModule, Mode, UnitError, binding, resolve, units};
-use kda_pact_project::{GitPin, MANIFEST, Manifest};
+use kda_pact_packages::{Checkout, Fetch, FetchedModule, Mode, UnitError, binding, dependency_units, resolve, units};
+use kda_pact_project::{Code, Data, GitPin, MANIFEST, Manifest, When};
 use kda_pact_repl::check::{BindError, Host};
 use kda_pact_value::{ModuleName, NamespaceName, Text};
 
@@ -175,4 +175,63 @@ fn an_undeclared_name_in_a_bound_namespace_stops_its_file() {
       .is_some_and(|e| e.starts_with("util/pact/b-guards.pact:") && e.contains("\"util.secret\"")),
     "{e:?}"
   );
+}
+
+#[test]
+fn dependency_units_carry_non_upgrade_deploy_steps_with_files_loaded() {
+  let root = temp_dir("dep-steps");
+  write(
+    &root.join("pkg").join(MANIFEST),
+    r#"
+[package]
+name = "pkg"
+version = "1.0.0"
+namespace = "pkg"
+contracts = ["pact/*.pact"]
+
+[[package.deploy]]
+name = "init"
+code-file = "scripts/init.pact"
+data-file = "scripts/init.yaml"
+when = "once"
+
+[[package.deploy]]
+name = "install-hook"
+after = ["a"]
+code = "(a.ready)"
+when = "install"
+
+[[package.deploy]]
+name = "upgrade-only"
+code = "(enforce false \"upgrade only\")"
+when = "upgrade"
+"#,
+  );
+  write(
+    &root.join("pkg/pact/a.pact"),
+    "(namespace 'pkg)\n(module a G (defcap G () true) (defun ready:bool () true))\n",
+  );
+  write(
+    &root.join("pkg/pact/b.pact"),
+    "(namespace 'pkg)\n(module b G (defcap G () true) (defun ok:bool () true))\n",
+  );
+  write(&root.join("pkg/scripts/init.pact"), "(pkg.a.ready)\n");
+  write(&root.join("pkg/scripts/init.yaml"), "flag: true\n");
+  let text =
+    "[project]\nname = \"app\"\nnamespace = \"free\"\ncontracts = []\n\n[dependencies]\npkg = { path = \"pkg\" }\n";
+  write(&root.join(MANIFEST), text);
+  let manifest = Manifest::parse(MANIFEST, text).unwrap();
+  let resolution = resolve(&root, &manifest, None, &mut Offline, &Mode::Normal).unwrap();
+  let selected = BTreeSet::from(["pkg".to_owned()]);
+  let dep_units = dependency_units(&resolution, &selected).unwrap();
+  assert_eq!(dep_units.len(), 2);
+  // Deploy steps are attached once (on the last unit of the package), never duplicated.
+  assert_eq!(dep_units[0].deploy.len(), 0);
+  assert_eq!(dep_units[1].deploy.len(), 2);
+  assert_eq!(dep_units[1].deploy[0].name, "init");
+  assert_eq!(dep_units[1].deploy[0].when, When::Once);
+  assert_eq!(dep_units[1].deploy[0].code, Code::Inline("(pkg.a.ready)\n".to_owned()));
+  assert!(matches!(dep_units[1].deploy[0].data, Some(Data::Inline(_))));
+  assert_eq!(dep_units[1].deploy[1].name, "install-hook");
+  assert_eq!(dep_units[1].deploy[1].when, When::Install);
 }
