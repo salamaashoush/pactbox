@@ -269,9 +269,21 @@ docs-build:
   cd site && bun run build
 
 # Build both the docs site and the Browser Playground co-deployed at `/playground/`.
-docs-bundle base="/":
+# Pass `preview_origin` (e.g. `https://preview.example.com` or `http://127.0.0.1:4174`)
+# so live dApp previews run on their isolated origin.
+docs-bundle base="/" preview_origin="http://127.0.0.1:4174":
   DOCS_BASE_PATH={{base}} sh -c 'cd site && bun run build'
-  PLAYGROUND_BASE_PATH="{{base}}playground/" sh -c 'cd playground && bun run build -- --outDir ../site/doc_build/playground --emptyOutDir'
+  PLAYGROUND_BASE_PATH="{{base}}playground/" PLAYGROUND_PREVIEW_ORIGIN="{{preview_origin}}" sh -c 'cd playground && bun run build -- --outDir ../site/doc_build/playground --emptyOutDir'
+
+# Serve the bundled docs + Playground locally on http://localhost:4173/ alongside
+# its isolated dApp preview origin on http://127.0.0.1:4174.
+docs-preview: (docs-bundle "/" "http://127.0.0.1:4174")
+  #!/usr/bin/env bash
+  set -euo pipefail
+  (cd playground && bun run scripts/serve-preview-origin.mjs) &
+  origin_pid=$!
+  trap 'kill "$origin_pid" 2>/dev/null || true' EXIT
+  cd site && bun run preview -- --port 4173
 
 docs-check:
   cd site && bun run generate && bun run typecheck && bun run check && bun run build
