@@ -5,18 +5,22 @@ on:
     branches: [main]
     paths:
       - 'site/**'
+      - 'playground/**'
+      - 'templates/**'
+      - 'packages/**'
       - 'crates/kda-pact-repl/docs/**'
       - 'editors/vscode/syntaxes/pact.tmLanguage.json'
       - 'README.md'
-      - 'packages/*/README.md'
       - '.github/workflows/docs.yml'
   pull_request:
     paths:
       - 'site/**'
+      - 'playground/**'
+      - 'templates/**'
+      - 'packages/**'
       - 'crates/kda-pact-repl/docs/**'
       - 'editors/vscode/syntaxes/pact.tmLanguage.json'
       - 'README.md'
-      - 'packages/*/README.md'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
@@ -29,21 +33,86 @@ concurrency:
   group: pages
   cancel-in-progress: false
 
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
 jobs:
   build:
-    name: Build & Verify Docs
+    name: Build Docs & Playground
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: kadena-rs
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout kadena-rs
+        uses: actions/checkout@v4
+        with:
+          path: kadena-rs
+
+      - name: Checkout sibling moonproof (ledger9-only)
+        uses: actions/checkout@v4
+        with:
+          repository: salamaashoush/moonproof
+          ref: ledger9-only
+          path: moonproof
+
+      - name: Checkout sibling barq (main)
+        uses: actions/checkout@v4
+        with:
+          repository: salamaashoush/barq
+          ref: main
+          path: barq
+
+      - name: Install clang for native builds
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang libclang-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            kadena-rs
+            barq/packages/compiler
+          key: docs-playground
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
 
       - uses: oven-sh/setup-bun@v2
 
-      - name: Install site dependencies
-        working-directory: site
-        run: bun install --frozen-lockfile
+      - uses: jetli/wasm-pack-action@v0.4.0
+
+      - uses: extractions/setup-just@v2
+
+      - name: Build sibling @barqjs/* packages
+        working-directory: barq
+        run: |
+          bun install --frozen-lockfile
+          bun run build:packages
+
+      - name: Install playground and site dependencies
+        run: |
+          (cd playground && bun install --frozen-lockfile)
+          (cd site && bun install --frozen-lockfile)
+
+      - name: Build workspace WASM and JS host packages for Playground
+        run: |
+          just runtime
+          just toolchain
+          just dev-wallet
+          for pkg in wallet wallet-ecko wallet-chainweaver wallet-walletconnect wallet-magic wallet-dev test vitest rstest; do
+            node "packages/$pkg/build.mjs" --tsc playground/node_modules/.bin/tsc
+          done
+          node packages/wallet-ui/build.mjs --tsc playground/node_modules/.bin/tsc
+          node packages/react/build.mjs --tsc playground/node_modules/.bin/tsc
+          node packages/unplugin/build.mjs --tsc playground/node_modules/.bin/tsc
 
       - name: Generate Pact 5 builtins, typecheck, and validate links & parity
-        working-directory: site
+        working-directory: kadena-rs/site
         run: |
           bun run generate
           bun run typecheck
@@ -54,17 +123,20 @@ jobs:
         id: pages
         uses: actions/configure-pages@v5
 
-      - name: Build documentation site
-        working-directory: site
+      - name: Build documentation site and co-deployed Browser Playground
         env:
           DOCS_BASE_PATH: ${{ github.event_name == 'pull_request' && '/' || format('/{0}/', github.event.repository.name) }}
-        run: bun run build
+          PLAYGROUND_PREVIEW_ORIGIN: ${{ vars.PLAYGROUND_PREVIEW_ORIGIN }}
+        run: |
+          (cd site && bun run build)
+          PLAYGROUND_BASE_PATH="${DOCS_BASE_PATH}playground/" \
+            (cd playground && bun run build -- --outDir ../site/doc_build/playground --emptyOutDir)
 
       - name: Upload Pages artifact
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
         with:
-          path: site/doc_build
+          path: kadena-rs/site/doc_build
 
   deploy:
     name: Deploy to GitHub Pages

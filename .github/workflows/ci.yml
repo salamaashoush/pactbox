@@ -11,18 +11,33 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
 
 jobs:
   rust:
     name: Rust fmt, clippy, test
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: kadena-rs
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout kadena-rs
+        uses: actions/checkout@v4
+        with:
+          path: kadena-rs
+      - name: Checkout sibling moonproof (ledger9-only)
+        uses: actions/checkout@v4
+        with:
+          repository: salamaashoush/moonproof
+          ref: ledger9-only
+          path: moonproof
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Install Z3 for formal verifier tests
+        with:
+          workspaces: kadena-rs
+      - name: Install Z3 and clang for verifier and RocksDB
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends z3 clang libclang-dev
       - name: Check formatting
         run: cargo fmt --check
@@ -38,38 +53,93 @@ jobs:
         run: just deps-check
 
   wasm-and-js:
-    name: Wasm & JS packages
+    name: Wasm, JS packages & Playground
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: kadena-rs
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout kadena-rs
+        uses: actions/checkout@v4
+        with:
+          path: kadena-rs
+      - name: Checkout sibling moonproof (ledger9-only)
+        uses: actions/checkout@v4
+        with:
+          repository: salamaashoush/moonproof
+          ref: ledger9-only
+          path: moonproof
+      - name: Checkout sibling barq (main)
+        uses: actions/checkout@v4
+        with:
+          repository: salamaashoush/barq
+          ref: main
+          path: barq
+      - name: Install clang for native N-API builds
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang libclang-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            kadena-rs
+            barq/packages/compiler
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - uses: oven-sh/setup-bun@v2
       - uses: jetli/wasm-pack-action@v0.4.0
       - uses: extractions/setup-just@v2
-      - name: Install JS dev dependencies for TypeScript checks
-        run: npm install --no-save typescript
+      - name: Build sibling @barqjs/* packages
+        working-directory: barq
+        run: |
+          bun install --frozen-lockfile
+          bun run build:packages
+      - name: Install playground JS dependencies (provides tsc, vite, @barqjs/* links)
+        working-directory: kadena-rs/playground
+        run: bun install --frozen-lockfile
       - name: Check wasm32 builds and wasm-pack tests
         run: just wasm-check
       - name: Check runtime pair (wasm + node)
-        run: TSC=./node_modules/.bin/tsc just runtime-check
+        run: just runtime-check
       - name: Check toolchain pair (wasm + node)
-        run: TSC=./node_modules/.bin/tsc just toolchain-check
-      - name: Check wallets and dev-wallet
-        run: TSC=./node_modules/.bin/tsc just wallets-check
+        run: just toolchain-check
+      - name: Check wallets, wallet-ui, react, and dev-wallet
+        run: just wallets-check
       - name: Check test runner and adapters
-        run: TSC=./node_modules/.bin/tsc just test-packages-check
+        run: just test-packages-check
       - name: Check bundler plugins and scaffolder
-        run: TSC=./node_modules/.bin/tsc just unplugin-check
+        run: just unplugin-check
       - name: Scan the runtime pair for development secrets
-        run: TSC=./node_modules/.bin/tsc just secrets-check
+        run: just secrets-check
       - name: Build every app template for production and scan it
-        run: TSC=./node_modules/.bin/tsc just templates-check
+        run: just templates-check
+      - name: Check Browser Playground (typecheck, lint, test, build)
+        working-directory: kadena-rs/playground
+        run: |
+          bun run typecheck
+          bun run check
+          bun run test
+          bun run build
+
+  docs:
+    name: Documentation site & parity check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Install site dependencies
+        working-directory: site
+        run: bun install --frozen-lockfile
+      - name: Generate builtins, typecheck, verify links & parity, and build
+        working-directory: site
+        run: |
+          bun run generate
+          bun run typecheck
+          bun run check
+          bun run build
 
   editors:
     name: VS Code & Zed editors
@@ -80,6 +150,8 @@ jobs:
         with:
           targets: wasm32-wasip2
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: editors/zed
       - uses: actions/setup-node@v4
         with:
           node-version: 22

@@ -17,6 +17,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
 
 jobs:
   binaries:
@@ -26,13 +27,13 @@ jobs:
       matrix:
         include:
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-15
             archive: tar.gz
             exe: ""
             napi_ext: dylib
             napi_prefix: lib
           - target: x86_64-apple-darwin
-            os: macos-13
+            os: macos-15-intel
             archive: tar.gz
             exe: ""
             napi_ext: dylib
@@ -56,13 +57,26 @@ jobs:
             napi_ext: dll
             napi_prefix: ""
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: kadena-rs
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout kadena-rs
+        uses: actions/checkout@v4
+        with:
+          path: kadena-rs
+      - name: Checkout sibling moonproof (ledger9-only)
+        uses: actions/checkout@v4
+        with:
+          repository: salamaashoush/moonproof
+          ref: ledger9-only
+          path: moonproof
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
+          workspaces: kadena-rs
           key: release-${{ matrix.target }}
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -138,8 +152,8 @@ jobs:
         with:
           name: release-${{ matrix.target }}
           path: |
-            dist/bin/*
-            dist/napi/*
+            kadena-rs/dist/bin/*
+            kadena-rs/dist/napi/*
 
   editors:
     name: Package VS Code extension
@@ -164,29 +178,60 @@ jobs:
     name: Build and publish npm packages
     needs: binaries
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: kadena-rs
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout kadena-rs
+        uses: actions/checkout@v4
+        with:
+          path: kadena-rs
+      - name: Checkout sibling moonproof (ledger9-only)
+        uses: actions/checkout@v4
+        with:
+          repository: salamaashoush/moonproof
+          ref: ledger9-only
+          path: moonproof
+      - name: Checkout sibling barq (main)
+        uses: actions/checkout@v4
+        with:
+          repository: salamaashoush/barq
+          ref: main
+          path: barq
+      - name: Install clang for native builds
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang libclang-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            kadena-rs
+            barq/packages/compiler
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
+      - uses: oven-sh/setup-bun@v2
       - uses: jetli/wasm-pack-action@v0.4.0
       - uses: extractions/setup-just@v2
-      - name: Install TypeScript compiler
-        run: npm install --no-save typescript
+      - name: Build sibling @barqjs/* packages
+        working-directory: barq
+        run: |
+          bun install --frozen-lockfile
+          bun run build:packages
+      - name: Install playground JS dependencies (provides tsc, vite, @barqjs/* links)
+        working-directory: kadena-rs/playground
+        run: bun install --frozen-lockfile
       - name: Build JS packages and run contract checks
         run: |
-          TSC=./node_modules/.bin/tsc just runtime-check
-          TSC=./node_modules/.bin/tsc just toolchain-check
-          TSC=./node_modules/.bin/tsc just wallets-check
-          TSC=./node_modules/.bin/tsc just test-packages-check
-          TSC=./node_modules/.bin/tsc just unplugin-check
+          just runtime-check
+          just toolchain-check
+          just wallets-check
+          just test-packages-check
+          just unplugin-check
       - name: Publish packages to npm when NPM_TOKEN is configured
-        if: ${{ env.NODE_AUTH_TOKEN != '' }}
+        if: ${{ secrets.NPM_TOKEN != '' }}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
@@ -203,6 +248,8 @@ jobs:
             packages/wallet-walletconnect/dist \
             packages/wallet-magic/dist \
             packages/wallet-dev/dist \
+            packages/wallet-ui/dist \
+            packages/react/dist \
             packages/test/dist \
             packages/vitest/dist \
             packages/rstest/dist \
