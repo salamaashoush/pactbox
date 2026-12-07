@@ -1,0 +1,195 @@
+(env-chains 2 true)
+
+;; Load Marmalade v2 dependencies onto chain 0 using the development genesis operator (sender00).
+(begin-tx "Install Marmalade KIP interfaces")
+(env-keys ["368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"])
+(env-data { "ns": "kip", "upgrade": false })
+(load "@marmalade-kip/token-policy-v2.pact")
+(load "@marmalade-kip/updatable-uri-policy-v1.pact")
+(load "@marmalade-kip/poly-fungible-v3.pact")
+(commit-tx)
+
+(begin-tx "Install Marmalade v2 contracts")
+(env-keys ["368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"])
+(env-data
+  { "ns": "marmalade-v2"
+  , "upgrade": false
+  , "operator": { "keys": ["368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"], "pred": "keys-all" } })
+(ns.write-registry "marmalade-v2" (read-keyset "operator") true)
+(define-namespace "marmalade-v2" (read-keyset "operator") (read-keyset "operator"))
+(namespace "marmalade-v2")
+(define-keyset "marmalade-v2.marmalade-contract-admin" (read-keyset "operator"))
+(load "@marmalade-v2/ledger/ledger.interface.pact")
+(load "@marmalade-v2/ledger/ledger-v2.interface.pact")
+(load "@marmalade-v2/policy-manager/sale.interface.pact")
+(load "@marmalade-v2/policy-manager/policy-manager.pact")
+(load "@marmalade-v2/ledger/ledger.pact")
+(load "@marmalade-v2/marmalade-util/util-v1.pact")
+(load "@marmalade-v2/concrete-policies/non-fungible-policy/non-fungible-policy-v1.pact")
+(load "@marmalade-v2/concrete-policies/royalty-policy/royalty-policy-v1.pact")
+(load "@marmalade-v2/concrete-policies/collection-policy/collection-policy-v1.pact")
+(load "@marmalade-v2/concrete-policies/guard-policy/guard-policy-v1.pact")
+(load "@marmalade-v2/concrete-policies/non-updatable-uri-policy/non-updatable-uri-policy-v1.pact")
+(load "@marmalade-v2/policy-manager/manager-init.pact")
+(env-data { "ns": "marmalade-v2", "upgrade": true, "upgrade_version_1": true })
+(load "@marmalade-v2/ledger/ledger.pact")
+(load "@marmalade-v2/concrete-policies/guard-policy/guard-policy-v1.pact")
+(commit-tx)
+
+(begin-tx "Fund test accounts and deploy {{name}}")
+(env-keys ["368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"])
+(env-data
+  { "admin": { "keys": ["368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"], "pred": "keys-all" }
+  , "alice": { "keys": ["a11ce00000000000000000000000000000000000000000000000000000000000"], "pred": "keys-all" }
+  , "bob": { "keys": ["b0b0000000000000000000000000000000000000000000000000000000000000"], "pred": "keys-all" }
+  , "carol": { "keys": ["ca00100000000000000000000000000000000000000000000000000000000000"], "pred": "keys-all" }
+  , "upgrade": false })
+(test-capability (coin.TRANSFER "sender00" "k:a11ce00000000000000000000000000000000000000000000000000000000000" 100.0))
+(coin.transfer-create "sender00" "k:a11ce00000000000000000000000000000000000000000000000000000000000" (read-keyset "alice") 100.0)
+(test-capability (coin.TRANSFER "sender00" "k:b0b0000000000000000000000000000000000000000000000000000000000000" 100.0))
+(coin.transfer-create "sender00" "k:b0b0000000000000000000000000000000000000000000000000000000000000" (read-keyset "bob") 100.0)
+(test-capability (coin.TRANSFER "sender00" "k:ca00100000000000000000000000000000000000000000000000000000000000" 100.0))
+(coin.transfer-create "sender00" "k:ca00100000000000000000000000000000000000000000000000000000000000" (read-keyset "carol") 100.0)
+(ns.write-registry "{{namespace}}" (read-keyset "admin") true)
+(define-namespace "{{namespace}}" (read-keyset "admin") (read-keyset "admin"))
+(namespace "{{namespace}}")
+(define-keyset "{{namespace}}.admin" (read-keyset "admin"))
+(load "{{name}}.pact")
+(commit-tx)
+
+(begin-tx "Alice creates a Marmalade v2 collection")
+(use {{namespace}}.{{name}})
+(env-data
+  { "alice": { "keys": ["a11ce00000000000000000000000000000000000000000000000000000000000"], "pred": "keys-all" } })
+(let ((cid (preview-collection-id "Genesis Orbs" (read-keyset "alice"))))
+  (env-sigs
+    [ { "key": "a11ce00000000000000000000000000000000000000000000000000000000000"
+      , "caps": [(marmalade-v2.collection-policy-v1.COLLECTION cid "Genesis Orbs" 2 (read-keyset "alice"))] } ])
+  (expect "collection id matches preview" cid
+    (create-collection "Genesis Orbs" 2 "k:a11ce00000000000000000000000000000000000000000000000000000000000" (read-keyset "alice")))
+  (expect "collection registered on Marmalade policy" "Genesis Orbs"
+    (at 'name (marmalade-v2.collection-policy-v1.get-collection cid)))
+  (expect "collection indexed in studio" 1 (length (get-collections))))
+(commit-tx)
+
+(begin-tx "Alice mints two NFTs and collection cap is enforced")
+(use {{namespace}}.{{name}})
+(env-data
+  { "alice": { "keys": ["a11ce00000000000000000000000000000000000000000000000000000000000"], "pred": "keys-all" } })
+(let* ( (alice "k:a11ce00000000000000000000000000000000000000000000000000000000000")
+        (alice-ks (read-keyset "alice"))
+        (cid (preview-collection-id "Genesis Orbs" alice-ks))
+        (tid1 (preview-token-id "ipfs://orb-1" alice-ks))
+        (tid2 (preview-token-id "ipfs://orb-2" alice-ks))
+        (tid3 (preview-token-id "ipfs://orb-3" alice-ks)) )
+  (env-data { "alice": { "keys": ["a11ce00000000000000000000000000000000000000000000000000000000000"], "pred": "keys-all" }, "collection_id": cid })
+  (env-sigs
+    [ { "key": "a11ce00000000000000000000000000000000000000000000000000000000000"
+      , "caps":
+        [ (marmalade-v2.collection-policy-v1.TOKEN-COLLECTION cid tid1)
+        , (marmalade-v2.ledger.CREATE-TOKEN tid1 alice-ks)
+        , (marmalade-v2.ledger.MINT tid1 alice 1.0)
+        , (marmalade-v2.collection-policy-v1.TOKEN-COLLECTION cid tid2)
+        , (marmalade-v2.ledger.CREATE-TOKEN tid2 alice-ks)
+        , (marmalade-v2.ledger.MINT tid2 alice 1.0)
+        , (marmalade-v2.collection-policy-v1.TOKEN-COLLECTION cid tid3)
+        , (marmalade-v2.ledger.CREATE-TOKEN tid3 alice-ks)
+        , (marmalade-v2.ledger.MINT tid3 alice 1.0) ] } ])
+  (expect "minting orb 1 returns preview token id" tid1
+    (mint-nft cid "Orb #1" "ipfs://orb-1" alice alice-ks 0.1))
+  (expect "Alice holds 1.0 on marmalade-v2.ledger" 1.0
+    (marmalade-v2.ledger.get-balance tid1 alice))
+  (expect "orb 1 is linked to collection on Marmalade" cid
+    (at 'collection-id (marmalade-v2.collection-policy-v1.get-token tid1)))
+  (expect "minting orb 2 succeeds" tid2
+    (mint-nft cid "Orb #2" "ipfs://orb-2" alice alice-ks 0.05))
+  (expect-failure "third mint exceeds max collection size 2" "maximum size"
+    (mint-nft cid "Orb #3" "ipfs://orb-3" alice alice-ks 0.05))
+  (expect "collection minted count is 2" 2 (at 'minted (get-collection cid))))
+(commit-tx)
+
+(begin-tx "Alice lists Orb #1, Bob buys it (primary sale), then Bob resells to Carol with 10% royalty")
+(use {{namespace}}.{{name}})
+(env-data
+  { "alice": { "keys": ["a11ce00000000000000000000000000000000000000000000000000000000000"], "pred": "keys-all" }
+  , "bob": { "keys": ["b0b0000000000000000000000000000000000000000000000000000000000000"], "pred": "keys-all" }
+  , "carol": { "keys": ["ca00100000000000000000000000000000000000000000000000000000000000"], "pred": "keys-all" } })
+(let* ( (alice "k:a11ce00000000000000000000000000000000000000000000000000000000000")
+        (bob "k:b0b0000000000000000000000000000000000000000000000000000000000000")
+        (carol "k:ca00100000000000000000000000000000000000000000000000000000000000")
+        (alice-ks (read-keyset "alice"))
+        (bob-ks (read-keyset "bob"))
+        (carol-ks (read-keyset "carol"))
+        (tid1 (preview-token-id "ipfs://orb-1" alice-ks))
+        (escrow (escrow-account tid1)) )
+  ;; Primary listing by Alice for 10.0 KDA
+  (env-sigs
+    [ { "key": "a11ce00000000000000000000000000000000000000000000000000000000000"
+      , "caps": [(marmalade-v2.ledger.TRANSFER tid1 alice escrow 1.0)] } ])
+  (expect "listing succeeds" tid1 (list-nft tid1 alice 10.0))
+  (expect "escrow holds NFT while listed" 1.0 (marmalade-v2.ledger.get-balance tid1 escrow))
+  (expect "Alice ledger balance is 0.0 while listed" 0.0 (marmalade-v2.ledger.get-balance tid1 alice))
+
+  ;; Bob buys from Alice (primary sale: 10.0 KDA straight to Alice)
+  (env-sigs
+    [ { "key": "b0b0000000000000000000000000000000000000000000000000000000000000"
+      , "caps": [(coin.TRANSFER bob alice 10.0)] } ])
+  (expect "Bob buys Orb #1" tid1 (buy-nft tid1 bob bob-ks))
+  (expect "Bob owns Orb #1 on marmalade-v2.ledger" 1.0 (marmalade-v2.ledger.get-balance tid1 bob))
+  (expect "Alice KDA increased to 110.0" 110.0 (coin.get-balance alice))
+  (expect "Bob KDA decreased to 90.0" 90.0 (coin.get-balance bob))
+  (expect "index owner is Bob" bob (owner-of tid1))
+
+  ;; Secondary listing by Bob for 20.0 KDA
+  (env-sigs
+    [ { "key": "b0b0000000000000000000000000000000000000000000000000000000000000"
+      , "caps": [(marmalade-v2.ledger.TRANSFER tid1 bob escrow 1.0)] } ])
+  (expect "Bob lists Orb #1 for 20.0 KDA" tid1 (list-nft tid1 bob 20.0))
+  (expect "quote computes 2.0 KDA creator royalty and 18.0 KDA seller payout"
+    { 'token-id: tid1, 'seller: bob, 'creator: alice, 'price: 20.0, 'royalty: 2.0, 'seller-payout: 18.0 }
+    (quote-buy tid1 carol))
+
+  ;; Carol buys from Bob -> Alice gets 2.0 KDA royalty, Bob gets 18.0 KDA, Carol gets NFT
+  (env-sigs
+    [ { "key": "ca00100000000000000000000000000000000000000000000000000000000000"
+      , "caps": [(coin.TRANSFER carol alice 2.0), (coin.TRANSFER carol bob 18.0)] } ])
+  (expect "Carol buys Orb #1" tid1 (buy-nft tid1 carol carol-ks))
+  (expect "Carol owns Orb #1 on marmalade-v2.ledger" 1.0 (marmalade-v2.ledger.get-balance tid1 carol))
+  (expect "Alice received 2.0 KDA royalty (112.0 total)" 112.0 (coin.get-balance alice))
+  (expect "Bob received 18.0 KDA proceeds (108.0 total)" 108.0 (coin.get-balance bob))
+  (expect "Carol paid 20.0 KDA (80.0 remaining)" 80.0 (coin.get-balance carol)))
+(commit-tx)
+
+(begin-tx "Listing cancellation and direct NFT transfer")
+(use {{namespace}}.{{name}})
+(env-data
+  { "alice": { "keys": ["a11ce00000000000000000000000000000000000000000000000000000000000"], "pred": "keys-all" }
+  , "bob": { "keys": ["b0b0000000000000000000000000000000000000000000000000000000000000"], "pred": "keys-all" } })
+(let* ( (alice "k:a11ce00000000000000000000000000000000000000000000000000000000000")
+        (bob "k:b0b0000000000000000000000000000000000000000000000000000000000000")
+        (alice-ks (read-keyset "alice"))
+        (bob-ks (read-keyset "bob"))
+        (tid2 (preview-token-id "ipfs://orb-2" alice-ks))
+        (escrow2 (escrow-account tid2)) )
+  ;; List Orb #2 then cancel
+  (env-sigs
+    [ { "key": "a11ce00000000000000000000000000000000000000000000000000000000000"
+      , "caps": [(marmalade-v2.ledger.TRANSFER tid2 alice escrow2 1.0)] } ])
+  (list-nft tid2 alice 5.0)
+  (expect-failure "Bob cannot cancel Alice's listing" "Only the listing seller"
+    (cancel-listing tid2 bob))
+  (env-sigs
+    [ { "key": "a11ce00000000000000000000000000000000000000000000000000000000000"
+      , "caps": [(SELLER tid2 alice)] } ])
+  (expect "Alice cancels listing" tid2 (cancel-listing tid2 alice))
+  (expect "Alice regains custody on marmalade-v2.ledger" 1.0 (marmalade-v2.ledger.get-balance tid2 alice))
+  (expect "Orb #2 is no longer listed" false (at 'listed (get-nft tid2)))
+
+  ;; Direct transfer from Alice to Bob
+  (env-sigs
+    [ { "key": "a11ce00000000000000000000000000000000000000000000000000000000000"
+      , "caps": [(marmalade-v2.ledger.TRANSFER tid2 alice bob 1.0)] } ])
+  (expect "Alice transfers Orb #2 directly to Bob" tid2 (transfer-nft tid2 alice bob bob-ks))
+  (expect "Bob holds Orb #2 on marmalade-v2.ledger" 1.0 (marmalade-v2.ledger.get-balance tid2 bob))
+  (expect "index owner updated to Bob" bob (owner-of tid2)))
+(commit-tx)

@@ -125,11 +125,67 @@ fn all_four_first_release_templates_generate_valid_manifests_codegen_and_pass_re
 }
 
 #[test]
+fn all_self_contained_starter_templates_pass_check_codegen_and_repl_tests() {
+  let starters = ["todo", "token", "escrow", "crowdfund", "multisig", "amm"];
+  for template in starters {
+    let name = format!("demo_{template}");
+    let dir = scratch(&format!("starter-{template}")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_pact"))
+      .args([
+        "new",
+        &name,
+        "--app",
+        "--template",
+        template,
+        "--no-install",
+        "--no-git",
+      ])
+      .current_dir(&dir)
+      .output()
+      .unwrap();
+    assert!(
+      out.status.success(),
+      "pact new --template {template} failed: {}",
+      String::from_utf8_lossy(&out.stderr)
+    );
+
+    let root = dir.join(&name);
+    assert!(
+      root.join("src/dapp/AppView.tsx").is_file(),
+      "{template}: missing AppView.tsx"
+    );
+    assert!(root.join("src/dapp/ui.tsx").is_file(), "{template}: missing ui.tsx");
+    assert!(
+      root.join("src/pact/index.ts").is_file(),
+      "{template}: missing initial codegen"
+    );
+
+    for cmd_args in [&["check"][..], &["codegen", "--check"][..], &["test", "--repl"][..]] {
+      let res = Command::new(env!("CARGO_BIN_EXE_pact"))
+        .args(cmd_args)
+        .current_dir(&root)
+        .output()
+        .unwrap();
+      assert!(
+        res.status.success(),
+        "{template}: `pact {}` failed:\nstdout: {}\nstderr: {}",
+        cmd_args.join(" "),
+        String::from_utf8_lossy(&res.stdout),
+        String::from_utf8_lossy(&res.stderr)
+      );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+}
+
+#[test]
 fn contradictory_flags_fail_with_exit_code_2() {
   let dir = scratch("contradictions").unwrap();
   for bad in [
     &["new", "bad", "--framework", "next", "--bundler", "rsbuild"][..],
     &["new", "bad", "--framework", "vanilla", "--bundler", "rsbuild"][..],
+    &["new", "bad", "--template", "token", "--framework", "vanilla"][..],
     &["new", "bad", "--contracts", "--framework", "react"][..],
   ] {
     let out = Command::new(env!("CARGO_BIN_EXE_pact"))

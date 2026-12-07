@@ -1,0 +1,32 @@
+[project]
+name = "{{name}}"
+namespace = "{{namespace}}"
+contracts = ["pact/**/*.pact"]
+tests = ["pact/**/*.repl"]
+
+[dependencies]
+marmalade-v2 = { git = "https://github.com/salamaashoush/marmalade", tag = "v2.0.0-pact.1", path = "pact" }
+
+[keysets.admin]
+keys = ["deployer"]
+
+[networks.local]
+chains = "pair"
+genesis = "development"
+accounts = ["alice", "bob"]
+packages = ["marmalade-v2"]
+namespace = "{{namespace}}"
+
+[networks.local.signers]
+deployer = { dev = "alice" }
+
+# A real network (Marmalade v2 is already deployed on testnet06 and mainnet01):
+#
+# [networks.testnet]
+# url = "https://api.testnet.chainweb-community.org"
+# network-id = "testnet06"
+# namespace = { principal = "admin" }
+# gas-payer = { account = "k:<public key>", signer = "deployer" }
+#
+# [networks.testnet.signers]
+# deployer = { env = "DEPLOYER_SECRET_KEY", public = "<public key>" }

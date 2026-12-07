@@ -47,7 +47,8 @@ pub use manifest::{
   TestConfig, TestJs, Toolchain, UPGRADE_KEY, When, ZkConfig,
 };
 pub use scaffold::{
-  Bundler, Framework, ProjectKind, ScaffoldError, ScaffoldFile, ScaffoldOptions, TestRunner, scaffold, scaffold_with,
+  Bundler, Framework, ProjectKind, ScaffoldError, ScaffoldFile, ScaffoldOptions, Template, TestRunner, scaffold,
+  scaffold_with,
 };
 pub use target::TargetModules;
 pub use worker::{WORKER_KEY_VAR, WORKER_SIGNER, WorkerGas, worker_manifest};

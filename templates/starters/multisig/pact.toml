@@ -1,0 +1,28 @@
+[project]
+name = "{{name}}"
+namespace = "{{namespace}}"
+contracts = ["pact/**/*.pact"]
+tests = ["pact/**/*.repl"]
+
+[keysets.admin]
+keys = ["deployer"]
+
+[networks.local]
+chains = "pair"
+genesis = "development"
+accounts = ["alice", "bob", "carol"]
+namespace = "{{namespace}}"
+
+[networks.local.signers]
+deployer = { dev = "alice" }
+
+# A real network:
+#
+# [networks.testnet]
+# url = "https://api.testnet.chainweb-community.org"
+# network-id = "testnet06"
+# namespace = { principal = "admin" }
+# gas-payer = { account = "k:<public key>", signer = "deployer" }
+#
+# [networks.testnet.signers]
+# deployer = { env = "DEPLOYER_SECRET_KEY", public = "<public key>" }

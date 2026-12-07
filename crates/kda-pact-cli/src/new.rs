@@ -1,14 +1,17 @@
 //! `pact new`: scaffolds a contracts-only or full-stack Pact project from
 //! the embedded `templates/` layers, with interactive prompts on a terminal,
-//! non-interactive flags for scripts/CI, initial codegen, git init, and
-//! package manager install.
+//! non-interactive flags for scripts/CI, automatic dependency locking for
+//! templates with `[dependencies]`, initial codegen, git init, and package
+//! manager install.
 
 use std::io::{BufRead as _, IsTerminal as _, Write as _};
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
 use clap::{Args, ValueEnum};
-use kda_pact_project::{Bundler, Framework, ProjectFiles, ProjectKind, ScaffoldOptions, TestRunner, scaffold_with};
+use kda_pact_project::{
+  Bundler, Framework, ProjectFiles, ProjectKind, ScaffoldOptions, Template, TestRunner, scaffold_with,
+};
 
 use crate::codegen::{SyncOptions, sync_project};
 
@@ -20,6 +23,10 @@ pub(crate) struct NewArgs {
 
   #[command(flatten)]
   kind: KindFlags,
+
+  /// Starter template: todo, token, nft, escrow, crowdfund, multisig, or amm.
+  #[arg(short = 't', long, value_enum)]
+  template: Option<TemplateArg>,
 
   /// App framework (implies `--app`): react, vanilla, or next.
   #[arg(long, value_enum)]
@@ -70,6 +77,31 @@ struct ActionFlags {
   /// Accept defaults for every unanswered prompt without asking.
   #[arg(short, long)]
   yes: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum TemplateArg {
+  Todo,
+  Token,
+  Nft,
+  Escrow,
+  Crowdfund,
+  Multisig,
+  Amm,
+}
+
+impl From<TemplateArg> for Template {
+  fn from(value: TemplateArg) -> Self {
+    match value {
+      TemplateArg::Todo => Self::Todo,
+      TemplateArg::Token => Self::Token,
+      TemplateArg::Nft => Self::Nft,
+      TemplateArg::Escrow => Self::Escrow,
+      TemplateArg::Crowdfund => Self::Crowdfund,
+      TemplateArg::Multisig => Self::Multisig,
+      TemplateArg::Amm => Self::Amm,
+    }
+  }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -187,6 +219,14 @@ pub(crate) fn run(args: &NewArgs) -> ExitCode {
     written.push(file.path.clone());
   }
 
+  // Resolve and lock Pact package dependencies (e.g. marmalade-v2) before codegen.
+  if resolved.scaffold.template.has_dependencies() && !root.join("pact.lock").exists() {
+    match crate::package::resolve_project(root) {
+      Ok(_) => written.push("pact.lock".to_owned()),
+      Err(e) => eprintln!("pact: dependencies: {e} (run `pact update` to lock dependencies)"),
+    }
+  }
+
   // Generate initial TypeScript bindings so an app project type-checks before its first `dev`.
   if resolved.scaffold.kind == ProjectKind::App {
     match ProjectFiles::load(root) {
@@ -270,6 +310,27 @@ fn resolve_options(args: &NewArgs) -> Result<ResolvedNew, String> {
     && std::io::stdout().is_terminal()
     && std::env::var_os("CI").is_none()
     && !args.actions.yes;
+
+  let template = match args.template {
+    Some(t) => Template::from(t),
+    None if interactive => {
+      let labels: Vec<String> = Template::all()
+        .iter()
+        .map(|t| format!("{} — {}", t.title(), t.description()))
+        .collect();
+      let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+      Template::all()[prompt_choice("Starter template", &refs, 0)]
+    },
+    None => Template::Todo,
+  };
+
+  if matches!(args.framework, Some(FrameworkArg::Vanilla)) && template != Template::Todo {
+    return Err(format!(
+      "`--framework vanilla` is only available for `--template todo`; use `--framework react` or `--framework next` for `--template {}`",
+      template.as_str()
+    ));
+  }
+
   let has_any_flag = args.kind.app
     || args.kind.contracts
     || args.framework.is_some()
@@ -282,13 +343,13 @@ fn resolve_options(args: &NewArgs) -> Result<ResolvedNew, String> {
   } else if implied_app {
     ProjectKind::App
   } else if interactive {
-    if prompt_choice("Project kind", &["Contracts only", "Contracts + App"], 0) == 1 {
+    if prompt_choice("Project kind", &["Contracts only", "Contracts + App"], 1) == 1 {
       ProjectKind::App
     } else {
       ProjectKind::Contracts
     }
   } else if !has_any_flag {
-    // Non-interactive `pact new NAME` with no flags keeps writing the contracts-only project.
+    // Non-interactive `pact new NAME` with no app flags keeps writing a contracts-only project.
     ProjectKind::Contracts
   } else {
     ProjectKind::App
@@ -299,6 +360,7 @@ fn resolve_options(args: &NewArgs) -> Result<ResolvedNew, String> {
     return Ok(ResolvedNew {
       scaffold: ScaffoldOptions {
         kind: ProjectKind::Contracts,
+        template,
         ..ScaffoldOptions::default()
       },
       pm: args.pm.unwrap_or(default_pm),
@@ -306,15 +368,26 @@ fn resolve_options(args: &NewArgs) -> Result<ResolvedNew, String> {
       git: !args.actions.no_git && interactive,
     });
   }
-  Ok(resolve_app_options(args, interactive, default_pm))
+  Ok(resolve_app_options(args, template, interactive, default_pm))
 }
 
-fn resolve_app_options(args: &NewArgs, interactive: bool, default_pm: PackageManager) -> ResolvedNew {
+fn resolve_app_options(
+  args: &NewArgs,
+  template: Template,
+  interactive: bool,
+  default_pm: PackageManager,
+) -> ResolvedNew {
   let framework = match args.framework {
     Some(f) => Framework::from(f),
-    None if interactive => match prompt_choice("Framework", &["React", "Next.js", "Vanilla TypeScript"], 0) {
+    None if interactive && template == Template::Todo => {
+      match prompt_choice("Framework", &["React", "Next.js", "Vanilla TypeScript"], 0) {
+        1 => Framework::Next,
+        2 => Framework::Vanilla,
+        _ => Framework::React,
+      }
+    },
+    None if interactive => match prompt_choice("Framework", &["React", "Next.js"], 0) {
       1 => Framework::Next,
-      2 => Framework::Vanilla,
       _ => Framework::React,
     },
     None => Framework::React,
@@ -375,6 +448,7 @@ fn resolve_app_options(args: &NewArgs, interactive: bool, default_pm: PackageMan
   ResolvedNew {
     scaffold: ScaffoldOptions {
       kind: ProjectKind::App,
+      template,
       framework,
       bundler,
       test_runner,
@@ -466,9 +540,17 @@ fn init_git(root: &Path) {
   if root.join(".git").exists() {
     return;
   }
-  let _ = Command::new("git").args(["init", "-q"]).current_dir(root).status();
+  match Command::new("git").args(["init", "-q"]).current_dir(root).status() {
+    Ok(s) if s.success() => {},
+    Ok(s) => eprintln!("pact: git init exited with {s}"),
+    Err(e) => eprintln!("pact: git init failed: {e}"),
+  }
 }
 
 fn install_deps(root: &Path, pm: PackageManager) {
-  let _ = Command::new(pm.as_str()).arg("install").current_dir(root).status();
+  match Command::new(pm.as_str()).arg("install").current_dir(root).status() {
+    Ok(s) if s.success() => {},
+    Ok(s) => eprintln!("pact: {} install exited with {s}", pm.as_str()),
+    Err(e) => eprintln!("pact: {} install failed: {e}", pm.as_str()),
+  }
 }

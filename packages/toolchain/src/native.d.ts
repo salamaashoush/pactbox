@@ -100,9 +100,22 @@ export interface ScaffoldFile {
   readonly contents: string;
 }
 
+/** A built-in starter template shared by `pact new` and the playground. */
+export interface StarterTemplate {
+  readonly id: StarterTemplateId;
+  readonly title: string;
+  readonly description: string;
+  readonly defaultName: string;
+  readonly tags: readonly string[];
+  readonly hasDependencies: boolean;
+}
+
+export type StarterTemplateId = "todo" | "token" | "nft" | "escrow" | "crowdfund" | "multisig" | "amm";
+
 /** Template options matching `pact new` / `create-pact-toolbox-app`. */
 export interface ScaffoldOptions {
   readonly kind?: "contracts" | "app";
+  readonly template?: StarterTemplateId;
   readonly framework?: "react" | "vanilla" | "next";
   readonly bundler?: "vite" | "rsbuild";
   readonly testRunner?: "vitest" | "rstest" | "none";
@@ -334,8 +347,11 @@ export declare function outline(text: string): readonly OutlineModule[];
 /** The files `pact new NAME` writes. */
 export declare function scaffold(name: string): readonly ScaffoldFile[];
 
-/** The files `pact new NAME` writes with explicit project kind, framework, bundler, and test runner. */
+/** The files `pact new NAME` writes with explicit project kind, template, framework, bundler, and test runner. */
 export declare function scaffoldWith(name: string, options: ScaffoldOptions | null): readonly ScaffoldFile[];
+
+/** The built-in starter templates `pact new --template` and the playground offer. */
+export declare function templates(): readonly StarterTemplate[];
 
 /** The public networks a tool can browse and sign for. */
 export declare function networks(): readonly PublicNetwork[];

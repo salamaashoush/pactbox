@@ -29,6 +29,8 @@ import type {
   Shown,
   SignAnswer,
   SigningScheme,
+  StarterTemplate,
+  StarterTemplateId,
   SubmitAnswer,
   Surface,
   TableRows,
@@ -83,6 +85,8 @@ export type {
   SignAnswer,
   SignatureEntry,
   SourceSpan,
+  StarterTemplate,
+  StarterTemplateId,
   StepProgress,
   SubmitAnswer,
   Surface,
@@ -340,6 +344,10 @@ export function scaffold(name: string): readonly ScaffoldFile[] {
 
 export function scaffoldWith(name: string, options: ScaffoldOptions = {}): readonly ScaffoldFile[] {
   return guarded(() => native.scaffoldWith(name, options));
+}
+
+export function templates(): readonly StarterTemplate[] {
+  return guarded(() => native.templates());
 }
 
 export function networks(): readonly PublicNetwork[] {

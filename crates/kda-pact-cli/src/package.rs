@@ -98,6 +98,12 @@ fn resolve_and_write(root: &Path, text: Option<&str>, mode: &Mode) -> Result<Res
   Ok(resolution)
 }
 
+/// Resolves and writes `pact.lock` for a project root, e.g. right after
+/// `pact new` writes a manifest that declares `[dependencies]`.
+pub(crate) fn resolve_project(root: &Path) -> Result<Resolution, String> {
+  resolve_and_write(root, None, &Mode::Normal)
+}
+
 fn report(resolution: &Resolution) {
   for r in &resolution.packages {
     let version = r

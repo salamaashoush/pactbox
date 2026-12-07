@@ -160,12 +160,35 @@ pub fn scaffold(name: &Js) -> Result<Js> {
   ))
 }
 
-/// The files `pact new NAME` writes for an explicit project kind, framework,
-/// bundler, and test runner (matching `create-pact-toolbox-app`).
+/// The built-in starter templates `pact new --template` and the playground offer.
+#[must_use]
+pub fn templates() -> Js {
+  Js::Array(
+    kda_pact_project::Template::all()
+      .iter()
+      .map(|t| {
+        Js::object([
+          ("id", Js::String(t.as_str().to_owned())),
+          ("title", Js::String(t.title().to_owned())),
+          ("description", Js::String(t.description().to_owned())),
+          ("defaultName", Js::String(t.default_name().to_owned())),
+          (
+            "tags",
+            Js::Array(t.tags().iter().map(|tag| Js::String((*tag).to_owned())).collect()),
+          ),
+          ("hasDependencies", Js::Bool(t.has_dependencies())),
+        ])
+      })
+      .collect(),
+  )
+}
+
+/// The files `pact new NAME` writes for an explicit project kind, template,
+/// framework, bundler, and test runner (matching `create-pact-toolbox-app`).
 ///
 /// # Errors
 ///
-/// An invalid project name, unknown option value, or incompatible framework/bundler combination.
+/// An invalid project name, unknown option value, or incompatible template/framework/bundler combination.
 pub fn scaffold_with(name: &Js, options: &Js) -> Result<Js> {
   let name = name.text("name")?;
   let mut opts = kda_pact_project::ScaffoldOptions::default();
@@ -181,6 +204,12 @@ pub fn scaffold_with(name: &Js, options: &Js) -> Result<Js> {
           )));
         },
       };
+    }
+    let template = options.get("template");
+    if !template.is_nullish() {
+      let id = template.text("options.template")?;
+      opts.template = kda_pact_project::Template::parse(id)
+        .ok_or_else(|| BindingError::value(format!("options.template: unknown template `{id}`")))?;
     }
     let framework = options.get("framework");
     if !framework.is_nullish() {
@@ -310,8 +339,10 @@ macro_rules! for_each_toolchain {
         outline "outline" (text "string") -> "readonly OutlineModule[]";
         /// The files `pact new NAME` writes.
         scaffold "scaffold" (name "string") -> "readonly ScaffoldFile[]";
-        /// The files `pact new NAME` writes with explicit project kind, framework, bundler, and test runner.
+        /// The files `pact new NAME` writes with explicit project kind, template, framework, bundler, and test runner.
         scaffold_with "scaffoldWith" (name "string", options "ScaffoldOptions | null") -> "readonly ScaffoldFile[]";
+        /// The built-in starter templates `pact new --template` and the playground offer.
+        templates "templates" () -> "readonly StarterTemplate[]";
         /// The public networks a tool can browse and sign for.
         networks "networks" () -> "readonly PublicNetwork[]";
         /// Exact decimal sum of Pact decimal strings, or `null` if any is invalid.
@@ -502,10 +533,28 @@ pub const SHAPES: &[Shape] = &[
     fields: &[("path", "string", false), ("contents", "string", false)],
   },
   Interface {
+    name: "StarterTemplate",
+    doc: "A built-in starter template shared by `pact new` and the playground.",
+    fields: &[
+      ("id", "StarterTemplateId", false),
+      ("title", "string", false),
+      ("description", "string", false),
+      ("defaultName", "string", false),
+      ("tags", "readonly string[]", false),
+      ("hasDependencies", "boolean", false),
+    ],
+  },
+  Alias {
+    name: "StarterTemplateId",
+    doc: "",
+    ty: "\"todo\" | \"token\" | \"nft\" | \"escrow\" | \"crowdfund\" | \"multisig\" | \"amm\"",
+  },
+  Interface {
     name: "ScaffoldOptions",
     doc: "Template options matching `pact new` / `create-pact-toolbox-app`.",
     fields: &[
       ("kind", "\"contracts\" | \"app\"", true),
+      ("template", "StarterTemplateId", true),
       ("framework", "\"react\" | \"vanilla\" | \"next\"", true),
       ("bundler", "\"vite\" | \"rsbuild\"", true),
       ("testRunner", "\"vitest\" | \"rstest\" | \"none\"", true),

@@ -1,0 +1,115 @@
+;; Multi-chain REPL test: boots chains 0 and 1 with development genesis
+;; (fungible-v2, fungible-xchain-v1, coin, and ns live on both chains).
+(env-chains 2 true)
+
+;; Deploy namespace, admin keyset, and token module to both chain 0 and chain 1
+;; (transactions run on every chain until a specific chain-id is selected).
+(begin-tx "Deploy {{name}} on chains 0 and 1")
+(env-data
+  { "admin": { "keys": ["368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"], "pred": "keys-all" }
+  , "upgrade": false })
+(env-keys ["368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"])
+(define-namespace "{{namespace}}" (read-keyset "admin") (read-keyset "admin"))
+(namespace "{{namespace}}")
+(define-keyset "{{namespace}}.admin" (read-keyset "admin"))
+(load "{{name}}.pact")
+(commit-tx)
+
+;; Work on chain 0 for mint, transfer-create, burn, and authorization checks.
+(env-chain-data { "chain-id": "0" })
+(env-data
+  { "alice": { "keys": ["368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"], "pred": "keys-all" }
+  , "bob": { "keys": ["6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"], "pred": "keys-all" } })
+
+(begin-tx "Admin mints tokens to Alice on chain 0")
+(use {{namespace}}.{{name}})
+(env-sigs
+  [ { "key": "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+    , "caps": [(MINTER)] } ])
+(expect "initial supply is 0.0" 0.0 (total-supply))
+(expect "precision is 12" 12 (precision))
+(mint "k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca" (read-keyset "alice") 1000.0)
+(expect-emitted "mint emits MINT" "{{namespace}}.{{name}}.MINT"
+  ["k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca" 1000.0])
+(expect "Alice has 1000.0" 1000.0
+  (get-balance "k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"))
+(expect "total supply is 1000.0" 1000.0 (total-supply))
+(commit-tx)
+
+(begin-tx "Unauthorized mint fails")
+(use {{namespace}}.{{name}})
+(env-sigs
+  [ { "key": "6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"
+    , "caps": [(MINTER)] } ])
+(expect-failure "Bob cannot mint" "Keyset failure"
+  (mint "k:6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7" (read-keyset "bob") 50.0))
+(rollback-tx)
+
+(begin-tx "Alice transfers to Bob with transfer-create and burns")
+(use {{namespace}}.{{name}})
+(env-sigs
+  [ { "key": "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+    , "caps":
+      [ (TRANSFER
+          "k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+          "k:6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"
+          250.0)
+      , (BURN "k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca" 100.0) ] } ])
+(transfer-create
+  "k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+  "k:6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"
+  (read-keyset "bob")
+  250.0)
+(expect "Bob receives 250.0" 250.0
+  (get-balance "k:6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"))
+(burn "k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca" 100.0)
+(expect-emitted "burn emits BURN" "{{namespace}}.{{name}}.BURN"
+  ["k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca" 100.0])
+(expect "Alice has 650.0 after transfer and burn" 650.0
+  (get-balance "k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"))
+(expect "total supply on chain 0 is 900.0" 900.0 (total-supply))
+(expect "list-accounts returns both holders" 2 (length (list-accounts)))
+(commit-tx)
+
+;; Cross-chain transfer: Alice sends 150.0 from chain 0 to Bob on chain 1.
+(env-chain-data { "chain-id": "0" })
+(begin-tx "Cross-chain transfer step 0 (chain 0 -> chain 1)")
+(use {{namespace}}.{{name}})
+(env-sigs
+  [ { "key": "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+    , "caps":
+      [ (TRANSFER_XCHAIN
+          "k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+          "k:6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"
+          150.0
+          "1") ] } ])
+(transfer-crosschain
+  "k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+  "k:6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"
+  (read-keyset "bob")
+  "1"
+  150.0)
+(commit-tx)
+(expect "Alice debited to 500.0 on chain 0" 500.0
+  ({{namespace}}.{{name}}.get-balance "k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"))
+(expect "chain 0 supply reduced to 750.0" 750.0
+  ({{namespace}}.{{name}}.total-supply))
+
+(env-chain-data { "chain-id": "1" })
+(begin-tx "Cross-chain transfer step 1 (redeem on chain 1)")
+(env-sigs [])
+(continue-pact 1)
+(commit-tx)
+(expect "Bob credited 150.0 on chain 1" 150.0
+  ({{namespace}}.{{name}}.get-balance "k:6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"))
+(expect "chain 1 supply increased to 150.0" 150.0
+  ({{namespace}}.{{name}}.total-supply))
+
+(env-chain-data { "chain-id": "0" })
+(begin-tx "Admin upgrade preserves balances and supply")
+(env-data { "upgrade": true })
+(env-keys ["368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"])
+(load "{{name}}.pact")
+(expect "supply survives upgrade" 750.0 ({{namespace}}.{{name}}.total-supply))
+(typecheck "{{namespace}}.{{name}}")
+(commit-tx)

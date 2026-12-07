@@ -1,0 +1,113 @@
+(env-chains 2 true)
+
+(env-data
+  { "admin": { "keys": ["368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"], "pred": "keys-all" }
+  , "upgrade": false })
+(env-sigs
+  [ { "key": "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+    , "caps": [] } ])
+
+(begin-tx "Deploy {{name}}")
+(define-namespace "{{namespace}}" (read-keyset "admin") (read-keyset "admin"))
+(namespace "{{namespace}}")
+(define-keyset "{{namespace}}.admin" (read-keyset "admin"))
+(load "{{name}}.pact")
+(commit-tx)
+
+(env-chain-data { "chain-id": "0" })
+
+(env-data
+  { "s0": { "keys": ["368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"], "pred": "keys-all" }
+  , "s1": { "keys": ["6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"], "pred": "keys-all" }
+  , "s2": { "keys": ["3a9dd532d73dace195dbb64d1dba6572fb783d0fdd324685e32fbda2f89f99a6"], "pred": "keys-all" }
+  , "s3": { "keys": ["43f2adb1de192000cb3777bacc7f983b6614fd9c1715cd44cd484b6d3a0d34c8"], "pred": "keys-all" } })
+
+(begin-tx "Create a 2-of-3 DAO treasury vault")
+(use {{namespace}}.{{name}})
+(expect "vault creation returns vault id" "dao-main"
+  (create-vault
+    "dao-main"
+    "Core DAO Treasury"
+    ["sender00" "sender01" "sender02"]
+    [(read-keyset "s0") (read-keyset "s1") (read-keyset "s2")]
+    2))
+(expect-emitted "emits VAULT_CREATED" "{{namespace}}.{{name}}.VAULT_CREATED"
+  ["dao-main" "Core DAO Treasury" ["sender00" "sender01" "sender02"] 2])
+(expect "vault starts with 0.0 KDA" 0.0 (vault-balance "dao-main"))
+(expect "vault metadata reads back" 2 (at 'threshold (get-vault "dao-main")))
+(expect "vault is listed" ["dao-main"] (map (at 'id) (list-vaults)))
+(commit-tx)
+
+(begin-tx "Deposit 50 KDA into the treasury")
+(use {{namespace}}.{{name}})
+(env-sigs
+  [ { "key": "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+    , "caps": [(coin.TRANSFER "sender00" (vault-account "dao-main") 50.0)] } ])
+(expect "deposit returns new balance" 50.0 (deposit "dao-main" "sender00" 50.0))
+(expect-emitted "emits DEPOSITED" "{{namespace}}.{{name}}.DEPOSITED"
+  ["dao-main" "sender00" 50.0])
+(expect "vault balance is 50 KDA" 50.0 (vault-balance "dao-main"))
+(commit-tx)
+
+(begin-tx "sender00 proposes a 15 KDA payout to sender03")
+(use {{namespace}}.{{name}})
+(env-sigs
+  [ { "key": "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+    , "caps": [(OWNER_AUTH "dao-main" "sender00")] } ])
+(expect "propose returns proposal id" "prop-1"
+  (propose "dao-main" "prop-1" "sender00" "sender03" (read-keyset "s3") 15.0 "Contributor grant Q1"))
+(expect-emitted "emits PROPOSED" "{{namespace}}.{{name}}.PROPOSED"
+  ["dao-main" "prop-1" "sender00" "sender03" 15.0])
+(expect "proposer approval is pre-counted" ["sender00"]
+  (at 'approvals (get-proposal "prop-1")))
+(expect-failure "execute fails with only 1 of 2 approvals" "Insufficient approvals: 1/2"
+  (execute "prop-1" "sender00"))
+(commit-tx)
+
+(begin-tx "Non-owner cannot approve proposal")
+(use {{namespace}}.{{name}})
+(env-sigs
+  [ { "key": "43f2adb1de192000cb3777bacc7f983b6614fd9c1715cd44cd484b6d3a0d34c8"
+    , "caps": [(OWNER_AUTH "dao-main" "sender03")] } ])
+(expect-failure "sender03 is not a vault owner" "is not an owner"
+  (approve "prop-1" "sender03"))
+(rollback-tx)
+
+(begin-tx "sender01 approves, revokes, and re-approves; execute pays 15 KDA to sender03")
+(use {{namespace}}.{{name}})
+(let ((recipient-before (coin.get-balance "sender03")))
+  (env-sigs
+    [ { "key": "6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"
+      , "caps": [(OWNER_AUTH "dao-main" "sender01")] } ])
+  (expect "approval brings count to 2" 2 (approve "prop-1" "sender01"))
+  (expect-emitted "emits APPROVED" "{{namespace}}.{{name}}.APPROVED"
+    ["dao-main" "prop-1" "sender01" 2])
+  (expect-failure "duplicate approval is rejected" "already approved"
+    (approve "prop-1" "sender01"))
+  (expect "revoke brings count back to 1" 1 (revoke "prop-1" "sender01"))
+  (expect-emitted "emits REVOKED" "{{namespace}}.{{name}}.REVOKED"
+    ["dao-main" "prop-1" "sender01" 1])
+  (expect-failure "execute fails after revoke" "Insufficient approvals: 1/2"
+    (execute "prop-1" "sender01"))
+  (expect "re-approval brings count back to 2" 2 (approve "prop-1" "sender01"))
+  (expect "execute succeeds with 2/2 approvals" "prop-1" (execute "prop-1" "sender01"))
+  (expect-emitted "emits EXECUTED" "{{namespace}}.{{name}}.EXECUTED"
+    ["dao-main" "prop-1" "sender01" "sender03" 15.0])
+  (expect "vault balance dropped by 15 KDA" 35.0 (vault-balance "dao-main"))
+  (expect "sender03 received 15 KDA" (+ recipient-before 15.0) (coin.get-balance "sender03"))
+  (expect-failure "double execute is rejected" "Proposal already executed"
+    (execute "prop-1" "sender01"))
+  (expect "proposal is marked executed" true (at 'executed (get-proposal "prop-1"))))
+(commit-tx)
+
+(begin-tx "Validation guards invalid vault configs")
+(use {{namespace}}.{{name}})
+(expect-failure "threshold 0 rejected" "Threshold must be at least 1"
+  (create-vault "bad-1" "Bad" ["sender00"] [(read-keyset "s0")] 0))
+(expect-failure "threshold > owners rejected" "Threshold cannot exceed owner count"
+  (create-vault "bad-2" "Bad" ["sender00"] [(read-keyset "s0")] 2))
+(expect-failure "mismatched principal guard rejected" "does not match guard"
+  (create-vault "bad-3" "Bad"
+    ["k:6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"]
+    [(read-keyset "s0")] 1))
+(rollback-tx)

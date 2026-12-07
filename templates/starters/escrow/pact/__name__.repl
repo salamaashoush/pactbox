@@ -1,0 +1,144 @@
+(env-chains 2 true)
+(env-chain-data { "chain-id": "0" })
+
+(begin-tx "Deploy {{name}} and fund k: accounts from sender00 and sender01")
+(env-data
+  { "admin": { "keys": ["368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"], "pred": "keys-all" }
+  , "buyer-ks": { "keys": ["368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"], "pred": "keys-all" }
+  , "seller-ks": { "keys": ["6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"], "pred": "keys-all" }
+  , "upgrade": false })
+(env-keys ["368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"])
+(define-namespace "{{namespace}}" (read-keyset "admin") (read-keyset "admin"))
+(namespace "{{namespace}}")
+(define-keyset "{{namespace}}.admin" (read-keyset "admin"))
+(load "{{name}}.pact")
+
+;; Fund k: principal accounts for buyer (sender00 key) and seller (sender01 key).
+(env-sigs
+  [ { "key": "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+    , "caps": [(coin.TRANSFER "sender00" "k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca" 100.0)] }
+  , { "key": "6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"
+    , "caps": [(coin.TRANSFER "sender01" "k:6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7" 50.0)] } ])
+(coin.transfer-create
+  "sender00"
+  "k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+  (read-keyset "buyer-ks")
+  100.0)
+(coin.transfer-create
+  "sender01"
+  "k:6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"
+  (read-keyset "seller-ks")
+  50.0)
+(commit-tx)
+
+;; 1. Happy path: buyer opens escrow, then releases KDA to seller in step 1.
+(begin-tx "Buyer opens escrow trade")
+(use {{namespace}}.{{name}})
+(env-data
+  { "buyer-ks": { "keys": ["368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"], "pred": "keys-all" }
+  , "seller-ks": { "keys": ["6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"], "pred": "keys-all" } })
+(env-sigs
+  [ { "key": "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+    , "caps": [(coin.TRANSFER "k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca" (vault-account) 25.0)] } ])
+(defconst DEADLINE_1 (add-time (at 'block-time (chain-data)) (minutes 5)))
+(defconst TRADE_1 (tx-hash))
+(expect "trade returns pact id" TRADE_1
+  (trade
+    "k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+    (read-keyset "buyer-ks")
+    "k:6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"
+    (read-keyset "seller-ks")
+    25.0
+    "Hardware wallet OTC"
+    DEADLINE_1))
+(expect-emitted "opening emits ESCROW_OPENED" "{{namespace}}.{{name}}.ESCROW_OPENED"
+  [ TRADE_1
+    "k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+    "k:6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"
+    25.0
+    DEADLINE_1 ])
+(expect "buyer balance deducted" 75.0
+  (coin.get-balance "k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"))
+(expect "vault holds locked KDA" 25.0 (coin.get-balance (vault-account)))
+(expect "escrow status is open" "open" (at 'status (get-escrow TRADE_1)))
+(commit-tx)
+
+(begin-tx "Seller cannot release buyer's escrow")
+(use {{namespace}}.{{name}})
+(env-sigs
+  [ { "key": "6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"
+    , "caps": [(BUYER_AUTH TRADE_1)] } ])
+(expect-failure "seller cannot release escrow" "Keyset failure"
+  (continue-pact 1 false TRADE_1))
+(rollback-tx)
+
+(begin-tx "Buyer releases escrow in step 1")
+(use {{namespace}}.{{name}})
+(env-sigs
+  [ { "key": "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+    , "caps": [(BUYER_AUTH TRADE_1)] } ])
+(expect "continue-pact step 1 returns pact id" TRADE_1
+  (continue-pact 1 false TRADE_1))
+(expect-emitted "release emits ESCROW_RELEASED" "{{namespace}}.{{name}}.ESCROW_RELEASED"
+  [ TRADE_1
+    "k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+    "k:6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"
+    25.0 ])
+(expect "seller receives escrowed KDA" 75.0
+  (coin.get-balance "k:6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"))
+(expect "vault balance returns to zero" 0.0 (coin.get-balance (vault-account)))
+(expect "escrow status is released" "released" (at 'status (get-escrow TRADE_1)))
+(commit-tx)
+
+;; 2. Timeout rollback path: refund fails before deadline, succeeds after mining past deadline.
+(begin-tx "Buyer opens second escrow with 2-minute deadline")
+(use {{namespace}}.{{name}})
+(env-data
+  { "buyer-ks": { "keys": ["368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"], "pred": "keys-all" }
+  , "seller-ks": { "keys": ["6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"], "pred": "keys-all" } })
+(env-sigs
+  [ { "key": "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+    , "caps": [(coin.TRANSFER "k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca" (vault-account) 15.0)] } ])
+(defconst TRADE_2 (tx-hash))
+(expect "second trade returns pact id" TRADE_2
+  (trade
+    "k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+    (read-keyset "buyer-ks")
+    "k:6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"
+    (read-keyset "seller-ks")
+    15.0
+    "Design milestone"
+    (add-time (at 'block-time (chain-data)) (minutes 2))))
+(expect "buyer balance deducted for second escrow" 60.0
+  (coin.get-balance "k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"))
+(commit-tx)
+
+(begin-tx "Rollback before deadline is rejected")
+(use {{namespace}}.{{name}})
+(env-sigs
+  [ { "key": "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+    , "caps": [(BUYER_AUTH TRADE_2)] } ])
+(expect-failure "cannot refund before deadline" "Cannot refund before deadline"
+  (continue-pact 0 true TRADE_2))
+(rollback-tx)
+
+;; Advance chain block-time past the 2-minute deadline (5 blocks * 30s = 150s).
+(env-mine 5)
+
+(begin-tx "Rollback after deadline refunds buyer")
+(use {{namespace}}.{{name}})
+(env-sigs
+  [ { "key": "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+    , "caps": [(BUYER_AUTH TRADE_2)] } ])
+(expect "rollback step 0 returns pact id" TRADE_2
+  (continue-pact 0 true TRADE_2))
+(expect-emitted "rollback emits ESCROW_REFUNDED" "{{namespace}}.{{name}}.ESCROW_REFUNDED"
+  [ TRADE_2
+    "k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+    15.0 ])
+(expect "buyer refunded in full" 75.0
+  (coin.get-balance "k:368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"))
+(expect "vault balance is zero again" 0.0 (coin.get-balance (vault-account)))
+(expect "escrow status is refunded" "refunded" (at 'status (get-escrow TRADE_2)))
+(expect "list-escrows returns both records" 2 (length (list-escrows)))
+(commit-tx)

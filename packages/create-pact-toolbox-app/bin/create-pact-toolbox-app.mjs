@@ -16,6 +16,7 @@ Create a new Pact smart contract and dApp project (delegates to \`pact new\`).
 Options:
   --app                       Scaffold a dApp + contracts project (default)
   --contracts                 Scaffold a contracts-only project
+  -t, --template <template>   Starter: todo, token, nft, escrow, crowdfund, multisig, or amm
   --framework <framework>     App framework: react, vanilla, or next
   --bundler <bundler>         App bundler: vite or rsbuild
   --test <runner>             JS test runner: vitest, rstest, or none
@@ -43,7 +44,7 @@ const flagPart = ddIndex >= 0 ? userArgs.slice(0, ddIndex) : userArgs;
 const positional = [
   ...(ddIndex >= 0 ? userArgs.slice(ddIndex + 1) : []),
 ];
-const VALUE_FLAGS = new Set(["--framework", "--bundler", "--test", "--pm"]);
+const VALUE_FLAGS = new Set(["-t", "--template", "--framework", "--bundler", "--test", "--pm"]);
 for (let i = 0; i < flagPart.length; i++) {
   const arg = flagPart[i];
   if (VALUE_FLAGS.has(arg)) {

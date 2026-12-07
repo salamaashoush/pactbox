@@ -1,0 +1,101 @@
+(env-chains 2 true)
+
+(env-data
+  { "admin": { "keys": ["368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"], "pred": "keys-all" }
+  , "upgrade": false })
+(env-sigs
+  [ { "key": "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+    , "caps": [] } ])
+
+(begin-tx "Deploy {{name}}")
+(define-namespace "{{namespace}}" (read-keyset "admin") (read-keyset "admin"))
+(namespace "{{namespace}}")
+(define-keyset "{{namespace}}.admin" (read-keyset "admin"))
+(load "{{name}}.pact")
+(commit-tx)
+
+(env-chain-data { "chain-id": "0" })
+
+(env-data
+  { "s0": { "keys": ["368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"], "pred": "keys-all" }
+  , "s1": { "keys": ["6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"], "pred": "keys-all" } })
+
+(begin-tx "Mint demo tokens from faucet and seed 100 KDA + 500 PUSD pool")
+(use {{namespace}}.{{name}})
+(expect "initial pool is empty" 0.0 (at 'total-lp (pool-stats)))
+(expect "faucet mints 1000 PUSD" 1000.0 (faucet "sender00" (read-keyset "s0") 1000.0))
+(expect-emitted "emits FAUCET_MINTED" "{{namespace}}.{{name}}.FAUCET_MINTED"
+  ["sender00" 1000.0])
+(expect "sender00 holds 1000 PUSD" 1000.0 (token-balance "sender00"))
+
+(env-sigs
+  [ { "key": "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+    , "caps":
+      [ (coin.TRANSFER "sender00" (vault-account) 100.0)
+      , (USER_AUTH "sender00") ] } ])
+(let ((lp (add-liquidity "sender00" (read-keyset "s0") 100.0 500.0)))
+  (expect "LP minted is positive" true (> lp 0.0))
+  (expect "sender00 LP balance matches" lp (lp-balance "sender00"))
+  (expect "reserve KDA is 100.0" 100.0 (at 'reserve-kda (pool-stats)))
+  (expect "reserve token is 500.0" 500.0 (at 'reserve-token (pool-stats)))
+  (expect "vault holds 100.0 KDA" 100.0 (coin.get-balance (vault-account)))
+  (expect "sender00 has 500 PUSD left" 500.0 (token-balance "sender00")))
+(commit-tx)
+
+(begin-tx "Swap 10 KDA for PUSD and verify k = x * y never decreases")
+(use {{namespace}}.{{name}})
+(let* ((before (pool-stats))
+       (k-before (* (at 'reserve-kda before) (at 'reserve-token before)))
+       (quoted (quote-kda-to-token 10.0)))
+  (expect "quote is positive" true (> quoted 0.0))
+  (env-sigs
+    [ { "key": "6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"
+      , "caps": [(coin.TRANSFER "sender01" (vault-account) 10.0)] } ])
+  (expect-failure "slippage protection rejects unrealistic min-out" "Slippage exceeded"
+    (swap-kda-for-token "sender01" (read-keyset "s1") 10.0 (+ quoted 1.0)))
+  (let ((received (swap-kda-for-token "sender01" (read-keyset "s1") 10.0 quoted)))
+    (expect "received equals quoted output" quoted received)
+    (expect-emitted "emits SWAPPED" "{{namespace}}.{{name}}.SWAPPED"
+      ["sender01" "KDA->TOKEN" 10.0 received])
+    (expect "sender01 received PUSD" received (token-balance "sender01"))
+    (let* ((after (pool-stats))
+           (k-after (* (at 'reserve-kda after) (at 'reserve-token after))))
+      (expect "invariant k = x * y never decreases" true (>= k-after k-before))
+      (expect "swap count incremented" 1 (at 'swap-count after))
+      (expect "volume tracked" 10.0 (at 'volume-kda after)))))
+(commit-tx)
+
+(begin-tx "Swap PUSD back for KDA with slippage check")
+(use {{namespace}}.{{name}})
+(let* ((kda-before (coin.get-balance "sender01"))
+       (quoted-kda (quote-token-to-kda 20.0)))
+  (expect "quote token->KDA is positive" true (> quoted-kda 0.0))
+  (env-sigs
+    [ { "key": "6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"
+      , "caps": [(USER_AUTH "sender01")] } ])
+  (expect-failure "slippage protection rejects high min-kda-out" "Slippage exceeded"
+    (swap-token-for-kda "sender01" (read-keyset "s1") 20.0 (+ quoted-kda 1.0)))
+  (let ((got-kda (swap-token-for-kda "sender01" (read-keyset "s1") 20.0 quoted-kda)))
+    (expect "received matches quote" quoted-kda got-kda)
+    (expect-emitted "emits SWAPPED" "{{namespace}}.{{name}}.SWAPPED"
+      ["sender01" "TOKEN->KDA" 20.0 got-kda])
+    (expect "sender01 KDA balance increased" (+ kda-before got-kda) (coin.get-balance "sender01"))
+    (expect "swap count is 2" 2 (at 'swap-count (pool-stats)))))
+(commit-tx)
+
+(begin-tx "Remove half of sender00 LP shares")
+(use {{namespace}}.{{name}})
+(let* ((shares (lp-balance "sender00"))
+       (half (floor (/ shares 2.0) PRECISION))
+       (kda-before (coin.get-balance "sender00"))
+       (tok-before (token-balance "sender00")))
+  (env-sigs
+    [ { "key": "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+      , "caps": [(USER_AUTH "sender00")] } ])
+  (let ((out (remove-liquidity "sender00" half)))
+    (expect "kda-out is positive" true (> (at 'kda-out out) 0.0))
+    (expect "token-out is positive" true (> (at 'token-out out) 0.0))
+    (expect "sender00 KDA increased" (+ kda-before (at 'kda-out out)) (coin.get-balance "sender00"))
+    (expect "sender00 PUSD increased" (+ tok-before (at 'token-out out)) (token-balance "sender00"))
+    (expect "remaining LP matches" (- shares half) (lp-balance "sender00"))))
+(commit-tx)
