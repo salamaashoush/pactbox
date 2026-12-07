@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -28,6 +28,7 @@ const HOST_PACKAGE_DIRS = [
 const HOST_PACKAGES = "virtual:pact-toolbox/host-packages";
 const HOST_PACKAGES_PATH = "host-packages/";
 const STARTER_EXAMPLES = "virtual:pact-toolbox/starter-examples";
+const TYPE_LIBS = "virtual:pact-toolbox/type-libs";
 
 interface HostPackage {
   /** The package's folder under `host-packages/`. */
@@ -215,6 +216,83 @@ function previewOrigin(): PluginOption {
   };
 }
 
+/**
+ * Collects `.d.ts` and `package.json` files for all workspace `@pact-toolbox/*`
+ * packages plus React/Vite types so Monaco's built-in TypeScript worker has
+ * complete IntelliSense, hover docs, diagnostics, and Go to Definition across
+ * every starter project.
+ */
+function typeLibs(): PluginOption {
+  const resolved = `\0${TYPE_LIBS}`;
+  let cached: string | undefined;
+  const workspacePkg = (dir: string) => path.join(REPO_ROOT, "packages", dir);
+  const installedPkg = (name: string) => path.join(path.dirname(fileURLToPath(import.meta.url)), "node_modules", name);
+
+  const WORKSPACE_PKGS: readonly string[] = [
+    ...HOST_PACKAGE_DIRS,
+    "unplugin/dist",
+  ];
+  const INSTALLED_PKGS: readonly (readonly [string, readonly string[]])[] = [
+    ["@types/react", [".", "ts5.0"]],
+    ["@types/react-dom", ["."]],
+    ["csstype", ["."]],
+    ["vite", [".", "types"]],
+  ];
+
+  return {
+    name: "pact-playground:type-libs",
+    resolveId: (id) => (id === TYPE_LIBS ? resolved : undefined),
+    load(id) {
+      if (id !== resolved) return undefined;
+      if (cached !== undefined) return cached;
+      const libs: Record<string, string> = {};
+
+      for (const dir of WORKSPACE_PKGS) {
+        const root = workspacePkg(dir);
+        const manifestPath = path.join(root, "package.json");
+        if (!existsSync(manifestPath)) continue;
+        const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { name?: string };
+        if (manifest.name === undefined) continue;
+        libs[`node_modules/${manifest.name}/package.json`] = readFileSync(manifestPath, "utf8");
+        for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
+          if (!entry.isFile() || !entry.name.endsWith(".d.ts")) continue;
+          const full = path.join(entry.parentPath, entry.name);
+          const rel = path.relative(root, full).split(path.sep).join("/");
+          libs[`node_modules/${manifest.name}/${rel}`] = readFileSync(full, "utf8");
+        }
+      }
+
+      // Also expose `virtual:pact-toolbox/network` & `virtual:pact-toolbox/dev-wallet`
+      // as a global ambient declaration so every file sees them without needing a manual
+      // `/// <reference types="@pact-toolbox/unplugin/client" />`.
+      const clientDts = path.join(REPO_ROOT, "packages/unplugin/dist/client.d.ts");
+      if (existsSync(clientDts)) {
+        libs["node_modules/@pact-toolbox/unplugin-client-globals.d.ts"] = readFileSync(clientDts, "utf8");
+      }
+
+      for (const [name, roots] of INSTALLED_PKGS) {
+        const folder = installedPkg(name);
+        const manifestPath = path.join(folder, "package.json");
+        if (!existsSync(manifestPath)) continue;
+        libs[`node_modules/${name}/package.json`] = readFileSync(manifestPath, "utf8");
+        for (const sub of roots) {
+          const base = path.join(folder, sub);
+          if (!existsSync(base)) continue;
+          for (const entry of readdirSync(base, { recursive: sub !== ".", withFileTypes: true })) {
+            if (!entry.isFile() || !entry.name.endsWith(".d.ts")) continue;
+            const full = path.join(entry.parentPath, entry.name);
+            const rel = path.relative(folder, full).split(path.sep).join("/");
+            libs[`node_modules/${name}/${rel}`] = readFileSync(full, "utf8");
+          }
+        }
+      }
+
+      cached = `export default ${JSON.stringify(libs)};`;
+      return cached;
+    },
+  };
+}
+
 export default defineConfig({
   base: process.env.PLAYGROUND_BASE_PATH ?? "/",
   plugins: [
@@ -225,6 +303,7 @@ export default defineConfig({
     previewOrigin(),
     servedHostPackages(),
     starterExamples(),
+    typeLibs(),
   ],
   server: {
     // Bind explicitly to IPv4 loopback so Vite detects collisions on 127.0.0.1:5173

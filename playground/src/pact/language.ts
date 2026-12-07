@@ -66,14 +66,30 @@ const PACT: LanguageDefinition = {
   identifiers: /^[A-Za-z%#+\-_&$@<>=^?*!|/~][A-Za-z0-9%#+\-_&$@<>=^?*!|/~]*/,
 };
 
+/** TOML manifest highlighting for `pact.toml` and `pact.lock`. */
+const TOML: LanguageDefinition = {
+  name: "toml",
+  label: "TOML",
+  extensions: [".toml", ".lock"],
+  keywords: [],
+  types: [],
+  constants: ["true", "false"],
+  operators: ["=", "."],
+  strings: [{ open: '"' }, { open: "'" }],
+  comments: { line: "#" },
+  numbers: /^-?\d+(?:[._]\d+)*/,
+  identifiers: /^[A-Za-z_][A-Za-z0-9_-]*/,
+};
+
 let builtins: Promise<readonly string[]> | undefined;
 
 /**
- * Registers Pact with Monaco, then again with the builtins the session
- * lists once it has started, so they highlight as functions.
+ * Registers Pact and TOML with Monaco, then Pact again with the builtins the
+ * session lists once it has started, so they highlight as functions.
  */
 export function registerPact(m: typeof monaco, listBuiltins: () => Promise<readonly string[]>): void {
   defineMonacoLanguage(m, PACT);
+  defineMonacoLanguage(m, TOML);
   builtins ??= listBuiltins().catch(() => {
     builtins = undefined;
     return [];

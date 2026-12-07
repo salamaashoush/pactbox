@@ -658,10 +658,43 @@ export function pactDomain(
 
   /**
    * The server's lenses name commands its editor runs: Run goes to this
-   * page's session, so its output reaches the console and the tests, and a
-   * reference count opens Monaco's Peek References widget.
+   * page's session so its output reaches the console and tests, Verify
+   * opens static analysis, and a reference/implementation count opens
+   * Monaco's Peek widget via `editor.trigger` (in Monaco 0.58 those actions
+   * are registered with `registerAction2` in `CommandsRegistry`, so
+   * `editor.getAction(...)` returns null).
    */
+  function triggerPeekOnEditor(
+    uri: string,
+    at: { line: number; character: number },
+    actionId: string,
+    attempt = 0,
+  ): void {
+    const targetUri = monaco.Uri.parse(uri).toString();
+    const editor = monaco.editor
+      .getEditors()
+      .find((ed) => ed.getModel()?.uri.toString() === targetUri);
+    if (editor === undefined) {
+      if (attempt < 10) {
+        setTimeout(() => triggerPeekOnEditor(uri, at, actionId, attempt + 1), 30);
+      }
+      return;
+    }
+    const pos = { lineNumber: at.line + 1, column: at.character + 1 };
+    editor.setPosition(pos);
+    editor.revealPositionInCenterIfOutsideViewport(pos);
+    editor.focus();
+    // Run after Monaco's CodeLens `mousedown` handler finishes so mouseup
+    // cannot steal focus or dismiss the Peek widget as it opens.
+    setTimeout(() => {
+      editor.setPosition(pos);
+      editor.focus();
+      editor.trigger("pact.codeLens", actionId, null);
+    }, 0);
+  }
+
   function lensCommand(command: {
+    title?: string;
     command: string;
     arguments?: unknown[];
   }): boolean {
@@ -671,9 +704,22 @@ export function pactDomain(
       runScript(pathOf(uri), typeof at === "number" ? at : undefined);
       return true;
     }
+    if (command.command === "pact.verify") {
+      void analysis.analyse();
+      playground.layout()?.showPanel("analysis");
+      toast("Static analysis refreshed", {
+        description: "Full SMT formal verification (@model with Z3/cvc5) runs locally via `pact verify`.",
+      });
+      return true;
+    }
     if (command.command === "pact.showReferences" && isPosition(at)) {
       playground.show(uri);
-      client.findReferences(uri, at);
+      const isImpl = /implementation/i.test(command.title ?? "");
+      triggerPeekOnEditor(
+        uri,
+        at,
+        isImpl ? "editor.action.peekImplementation" : "editor.action.referenceSearch.trigger",
+      );
       return true;
     }
     return false;

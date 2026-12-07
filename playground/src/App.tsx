@@ -14,7 +14,7 @@ import { MonacoEditor, type MonacoLanguageClient } from "@barqjs/arc-monaco";
 import { createPlayground } from "@barqjs/arc-playground";
 import * as monaco from "monaco-editor";
 import { place } from "@barqjs/arc/style";
-import { type Child, Show, createSignal, untrack } from "@barqjs/core";
+import { type Child, Show, createSignal, onCleanup, untrack } from "@barqjs/core";
 import { Box } from "@barqjs/lucide/icons/box";
 import { FileCode } from "@barqjs/lucide/icons/file-code";
 import { FileCog } from "@barqjs/lucide/icons/file-cog";
@@ -51,6 +51,7 @@ import { AnalysisPanel } from "./views/AnalysisPanel.tsx";
 import { TargetPicker } from "./views/TargetPicker.tsx";
 import { THEME } from "./theme.ts";
 import { PREVIEW_ORIGIN, type PactDomain, pactDomain } from "./pact/domain.tsx";
+import { serveTypeScript } from "./pact/typescript.ts";
 import { SETTINGS, serverSettings } from "./pact/settings.ts";
 import { type CompileTarget, DEFAULT_COMPILE_TARGET } from "./pact/target.ts";
 import { persisted } from "@barqjs/primitives/storage";
@@ -220,6 +221,8 @@ function Playground() {
   });
   pact = pactDomain(playground, settings, target);
   const { fs } = playground;
+  const stopTypeScript = serveTypeScript(fs);
+  onCleanup(stopTypeScript);
   const client = playground.client as MonacoLanguageClient;
 
   const views: readonly WorkbenchView[] = [

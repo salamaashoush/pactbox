@@ -22,3 +22,9 @@ declare module "virtual:pact-toolbox/starter-examples" {
   }[];
   export default starters;
 }
+
+declare module "virtual:pact-toolbox/type-libs" {
+  /** TypeScript `.d.ts` and `package.json` files laid out under `node_modules/` for Monaco's TS worker. */
+  const typeLibs: Readonly<Record<string, string>>;
+  export default typeLibs;
+}
