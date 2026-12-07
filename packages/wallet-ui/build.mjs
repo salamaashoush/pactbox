@@ -6,7 +6,7 @@
 // and the pairing code, comes as chunks beside them loaded on demand.
 
 import { execFileSync } from "node:child_process";
-import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -132,6 +132,9 @@ for (const file of readdirSync(dist).filter((f) => f.endsWith(".d.ts"))) {
   writeFileSync(path, readFileSync(path, "utf8").replace(/(from "\.\/[^"]+)\.tsx?"/g, '$1.js"'));
 }
 
+cpSync(join(here, "README.md"), join(dist, "README.md"));
+cpSync(join(repoRoot, "LICENSE"), join(dist, "LICENSE"));
+
 writeFileSync(
   join(dist, "package.json"),
   `${JSON.stringify(
@@ -142,6 +145,15 @@ writeFileSync(
       version,
       type: "module",
       license: "BSD-3-Clause",
+      repository: {
+        type: "git",
+        url: "git+https://github.com/salamaashoush/kadena-rs.git",
+        directory: "packages/wallet-ui",
+      },
+      homepage: "https://salamaashoush.github.io/kadena-rs/",
+      bugs: {
+        url: "https://github.com/salamaashoush/kadena-rs/issues",
+      },
       exports: {
         ".": { types: "./index.d.ts", default: "./index.js" },
         "./dev": { types: "./dev.d.ts", default: "./dev.js" },

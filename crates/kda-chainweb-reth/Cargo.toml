@@ -5,6 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
 publish.workspace = true
 description = "Embedded stock reth EVM execution engine for Chainweb Revolution"
 

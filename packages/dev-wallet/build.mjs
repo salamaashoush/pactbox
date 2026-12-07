@@ -29,6 +29,8 @@ mkdirSync(join(dist, "wasm"), { recursive: true });
 for (const file of ["kda_pact_dev_wallet_wasm.js", "kda_pact_dev_wallet_wasm_bg.wasm"]) {
   cpSync(join(here, "src/wasm", file), join(dist, "wasm", file));
 }
+cpSync(join(here, "README.md"), join(dist, "README.md"));
+cpSync(join(here, "../../LICENSE"), join(dist, "LICENSE"));
 
 writeFileSync(
   join(dist, "package.json"),
@@ -41,6 +43,15 @@ writeFileSync(
       type: "module",
       sideEffects: ["./worker.js"],
       license: "BSD-3-Clause",
+      repository: {
+        type: "git",
+        url: "git+https://github.com/salamaashoush/kadena-rs.git",
+        directory: "packages/dev-wallet",
+      },
+      homepage: "https://salamaashoush.github.io/kadena-rs/",
+      bugs: {
+        url: "https://github.com/salamaashoush/kadena-rs/issues",
+      },
       exports: {
         ".": { types: "./index.d.ts", default: "./index.js" },
         "./worker": { types: "./worker.d.ts", default: "./worker.js" },

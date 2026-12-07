@@ -3,7 +3,7 @@
 //   node build.mjs --tsc <tsc>
 
 import { execFileSync } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -19,6 +19,8 @@ const version = /\[workspace\.package\][^[]*?version\s*=\s*"([^"]+)"/s.exec(carg
 const dist = join(here, "dist");
 rmSync(dist, { recursive: true, force: true });
 execFileSync(tsc, ["-p", join(here, "tsconfig.json")], { stdio: "inherit" });
+cpSync(join(here, "README.md"), join(dist, "README.md"));
+cpSync(join(here, "../../LICENSE"), join(dist, "LICENSE"));
 
 writeFileSync(
   join(dist, "package.json"),
@@ -30,6 +32,15 @@ writeFileSync(
       type: "module",
       sideEffects: false,
       license: "BSD-3-Clause",
+      repository: {
+        type: "git",
+        url: "git+https://github.com/salamaashoush/kadena-rs.git",
+        directory: "packages/test",
+      },
+      homepage: "https://salamaashoush.github.io/kadena-rs/",
+      bugs: {
+        url: "https://github.com/salamaashoush/kadena-rs/issues",
+      },
       exports: {
         ".": { types: "./index.d.ts", default: "./index.js" },
       },

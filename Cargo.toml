@@ -65,6 +65,8 @@ edition = "2024"
 rust-version = "1.97.0"
 license = "BSD-3-Clause"
 authors = ["Salama Ashoush"]
+repository = "https://github.com/salamaashoush/kadena-rs"
+homepage = "https://salamaashoush.github.io/kadena-rs/"
 publish = false
 
 [workspace.dependencies]

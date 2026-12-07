@@ -36,6 +36,15 @@ const common = {
   version,
   type: "module",
   license: "BSD-3-Clause",
+  repository: {
+    type: "git",
+    url: "git+https://github.com/salamaashoush/kadena-rs.git",
+    directory: "packages/toolchain",
+  },
+  homepage: "https://salamaashoush.github.io/kadena-rs/",
+  bugs: {
+    url: "https://github.com/salamaashoush/kadena-rs/issues",
+  },
   exports: {
     ".": { types: "./index.d.ts", default: "./index.js" },
     "./package.json": "./package.json",
@@ -51,6 +60,8 @@ function assemble(dir, pkgName, description, imports, keep, extra, extraPkg = {}
     cpSync(join(js, file), join(out, file), { recursive: true });
   }
   extra(out);
+  cpSync(join(here, "README.md"), join(out, "README.md"));
+  cpSync(join(here, "../../LICENSE"), join(out, "LICENSE"));
   writeFileSync(
     join(out, "package.json"),
     `${JSON.stringify({ name: pkgName, description, ...common, ...extraPkg, imports: { "#native": imports } }, null, 2)}\n`,

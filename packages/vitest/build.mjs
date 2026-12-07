@@ -26,6 +26,8 @@ execFileSync(tsc, ["-p", join(here, "tsconfig.json")], { stdio: "inherit" });
 // Remove build-only ambient shims from published dist.
 rmSync(join(dist, "ambient.d.ts"), { force: true });
 cpSync(join(here, "src/client.d.ts"), join(dist, "client.d.ts"));
+cpSync(join(here, "README.md"), join(dist, "README.md"));
+cpSync(join(here, "../../LICENSE"), join(dist, "LICENSE"));
 
 writeFileSync(
   join(dist, "package.json"),
@@ -37,6 +39,15 @@ writeFileSync(
       type: "module",
       sideEffects: ["./setup.js"],
       license: "BSD-3-Clause",
+      repository: {
+        type: "git",
+        url: "git+https://github.com/salamaashoush/kadena-rs.git",
+        directory: "packages/vitest",
+      },
+      homepage: "https://salamaashoush.github.io/kadena-rs/",
+      bugs: {
+        url: "https://github.com/salamaashoush/kadena-rs/issues",
+      },
       exports: {
         ".": { types: "./index.d.ts", default: "./index.js" },
         "./plugin": { types: "./plugin.d.ts", default: "./plugin.js" },
