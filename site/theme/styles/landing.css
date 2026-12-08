@@ -416,8 +416,15 @@ html.dark .kda-btn-primary:hover {
 
 .kda-install-tabs {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.kda-install-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .kda-install-tab {
@@ -430,6 +437,8 @@ html.dark .kda-btn-primary:hover {
   padding: 5px 9px;
   border-radius: 6px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition:
     background-color 0.15s ease,
     color 0.15s ease;
@@ -466,7 +475,7 @@ html.dark .kda-btn-primary:hover {
 
 .kda-install-cmd {
   font-family: var(--rp-font-family-mono);
-  font-size: 0.8rem;
+  font-size: 0.75rem;
   color: var(--kda-ink);
   white-space: nowrap;
   min-width: 0;

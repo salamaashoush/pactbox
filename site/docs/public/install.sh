@@ -1,10 +1,10 @@
 #!/bin/sh
-# PactBox one-shot installer (https://salamaashoush.github.io/pactbox/)
+# PactBox installer (https://salamaashoush.github.io/pactbox/)
 #
 # Usage:
-#   curl --proto '=https' --tlsv1.2 -sSf https://salamaashoush.github.io/pactbox/install.sh | sh
-#   curl --proto '=https' --tlsv1.2 -sSf https://salamaashoush.github.io/pactbox/install.sh | sh -s -- -y
-#   curl --proto '=https' --tlsv1.2 -sSf https://salamaashoush.github.io/pactbox/install.sh | sh -s -- -y --profile minimal
+#   curl -fsSL https://salamaashoush.github.io/pactbox/install.sh | sh
+#   curl -fsSL https://salamaashoush.github.io/pactbox/install.sh | sh -s -- -y
+#   curl -fsSL https://salamaashoush.github.io/pactbox/install.sh | sh -s -- -y --profile minimal
 #
 # Environment overrides:
 #   PACTUP_REPO     GitHub owner/repo (default: salamaashoush/pactbox)

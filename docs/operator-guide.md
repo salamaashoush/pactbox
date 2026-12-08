@@ -4,10 +4,10 @@ This guide covers building, bootstrapping, operating, monitoring, backing up, an
 
 ## 1. Building or Installing
 
-Install all prebuilt release binaries in one shot via the `pactup` installer (or per tool with `pactup`):
+Install prebuilt release binaries with the installer or `pactup`:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -sSf https://salamaashoush.github.io/pactbox/install.sh | sh -s -- -y
+curl -fsSL https://salamaashoush.github.io/pactbox/install.sh | sh -s -- -y
 # or install/upgrade individual binaries:
 pactup install --all latest
 pactup --tool chainweb-node install latest

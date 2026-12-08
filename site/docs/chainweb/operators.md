@@ -55,13 +55,13 @@ Keep at least **30% free disk space** on the NVMe volume hosting `databaseDirect
 
 ## 2. Installing & Building Production Binaries
 
-### Option A: Prebuilt Release Binaries via One-Shot Installer or `pactup`
+### Option A: Prebuilt Release Binaries via `pactup`
 
-Install `pactup` and all four PactBox binaries (`pact`, `chainweb-node`, `pactbox-chainweb-miner`, and `pactbox-chainweb-indexer`) in one step with the non-interactive installer, or install individual tools with `pactup` (see [Installation & Editor Setup](/getting-started/installation) and [CLI Reference](/reference/cli)):
+Install `pactup` and all four PactBox binaries (`pact`, `chainweb-node`, `pactbox-chainweb-miner`, and `pactbox-chainweb-indexer`), or install individual tools with `pactup` (see [Installation & Editor Setup](/getting-started/installation) and [CLI Reference](/reference/cli)):
 
 ```bash
-# Non-interactive one-shot install of all PactBox binaries
-curl --proto '=https' --tlsv1.2 -sSf https://salamaashoush.github.io/pactbox/install.sh | sh -s -- -y
+# Non-interactive install of all PactBox binaries
+curl -fsSL https://salamaashoush.github.io/pactbox/install.sh | sh -s -- -y
 
 # Or install/upgrade specific Chainweb binaries with pactup
 pactup install --all latest

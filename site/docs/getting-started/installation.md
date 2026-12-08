@@ -7,18 +7,18 @@ description: Install pact and Chainweb binaries with pactup, scaffold via npx cr
 
 You can adopt PactBox through four installation paths depending on your workflow:
 
-1. **One-Shot Installer & `pactup` Wizard (Recommended)** — rustup-style installer that SHA-256 verifies and installs `pactup`, `pact`, `chainweb-node`, `pactbox-chainweb-miner`, and `pactbox-chainweb-indexer`, plus shell `PATH` and per-project version switching.
+1. **Installer & `pactup` (Recommended)** — installs `pactup`, `pact`, `chainweb-node`, `pactbox-chainweb-miner`, and `pactbox-chainweb-indexer` with SHA-256 verification, shell `PATH` setup, and per-project version switching.
 2. **Homebrew** — `brew install salamaashoush/tap/pactbox` (installs all five binaries on macOS and Linux).
 3. **`npx create-pactbox-app`** — zero-global-install scaffolding for JavaScript and TypeScript teams (bundles the native toolchain via `@pactbox/toolchain`).
 4. **Cargo / crates.io** — `cargo install pactbox-cli pactbox-up` or build from source for contributors and custom feature flags such as embedded `reth` EVM execution.
 
-## Option 1: One-Shot Installer & `pactup` Wizard (Recommended)
+## Option 1: Install Script & `pactup` (Recommended)
 
-Run the one-shot installer for your platform. It downloads `pactup`, verifies its SHA-256 checksum against the release `SHA256SUMS`, and launches the interactive **`pactup init`** setup wizard:
+Run the installer for your platform. It downloads `pactup`, verifies its SHA-256 checksum against the release `SHA256SUMS`, and launches **`pactup init`**:
 
 ```bash
-# macOS & Linux (interactive wizard)
-curl --proto '=https' --tlsv1.2 -sSf https://salamaashoush.github.io/pactbox/install.sh | sh
+# macOS & Linux
+curl -fsSL https://salamaashoush.github.io/pactbox/install.sh | sh
 ```
 
 ```powershell
@@ -28,7 +28,7 @@ irm https://salamaashoush.github.io/pactbox/install.ps1 | iex
 
 ### What the Interactive Wizard Does
 
-Running the installer (or `pactup init` anytime) presents a `rustup`-style setup menu:
+Running the installer (or `pactup init` anytime) opens an interactive setup menu:
 
 ```text
 Welcome to PactBox!
@@ -58,13 +58,13 @@ Pass flags directly after `--` (or set `PACTUP_YES=1` / `PACTUP_VERSION` / `PACT
 
 ```bash
 # Non-interactive install of all binaries (great for CI / containers)
-curl --proto '=https' --tlsv1.2 -sSf https://salamaashoush.github.io/pactbox/install.sh | sh -s -- -y
+curl -fsSL https://salamaashoush.github.io/pactbox/install.sh | sh -s -- -y
 
 # Minimal non-interactive install (pact CLI only)
-curl --proto '=https' --tlsv1.2 -sSf https://salamaashoush.github.io/pactbox/install.sh | sh -s -- -y --profile minimal
+curl -fsSL https://salamaashoush.github.io/pactbox/install.sh | sh -s -- -y --profile minimal
 
 # Pin an exact version and skip editing shell rc files
-curl --proto '=https' --tlsv1.2 -sSf https://salamaashoush.github.io/pactbox/install.sh | sh -s -- -y --version 0.1.0 --no-modify-path
+curl -fsSL https://salamaashoush.github.io/pactbox/install.sh | sh -s -- -y --version 0.1.0 --no-modify-path
 ```
 
 On Windows PowerShell:

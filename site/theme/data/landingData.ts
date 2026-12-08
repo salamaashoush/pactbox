@@ -138,32 +138,32 @@ export interface ChainwebCard {
 export const INSTALL_METHODS: readonly InstallMethod[] = [
   {
     id: 'pactup',
-    label: 'One-Shot Installer',
+    label: 'Install',
     command:
-      "curl --proto '=https' --tlsv1.2 -sSf https://salamaashoush.github.io/pactbox/install.sh | sh",
-    note: 'Rustup-style wizard: installs pactup, pact, chainweb-node, miner, indexer & shell PATH.',
+      'curl -fsSL https://salamaashoush.github.io/pactbox/install.sh | sh',
+    note: 'Installs pactup, pact, chainweb-node, miner, indexer, and shell PATH.',
   },
   {
     id: 'homebrew',
     label: 'Homebrew',
     command: 'brew install salamaashoush/tap/pactbox',
-    note: 'Installs all five PactBox binaries on macOS and Linux via Homebrew.',
+    note: 'Installs all five PactBox binaries on macOS and Linux.',
   },
   {
     id: 'scaffold',
-    label: 'Scaffold App',
-    command: 'npx create-pactbox-app my-app --template todo',
-    note: 'Generates contracts, .repl & Vitest tests, devnet wiring, and a React UI.',
+    label: 'App',
+    command: 'npx create-pactbox-app my-app',
+    note: 'Scaffolds contracts, .repl & Vitest tests, devnet wiring, and a React UI.',
   },
   {
     id: 'cargo',
     label: 'Cargo',
     command: 'cargo install pactbox-cli pactbox-up',
-    note: 'Builds the native Rust 2024 pact CLI and pactup manager from crates.io.',
+    note: 'Builds the Rust 2024 pact CLI and pactup manager from crates.io.',
   },
   {
     id: 'sdk',
-    label: 'TypeScript SDK',
+    label: 'SDK',
     command:
       'npm install @pactbox/wasm @pactbox/react @pactbox/wallet',
     note: '297 KB gzipped SIMD128 runtime, React hooks, and Shadow DOM wallet stack.',

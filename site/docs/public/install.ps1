@@ -1,4 +1,4 @@
-# PactBox one-shot Windows PowerShell installer (https://salamaashoush.github.io/pactbox/)
+# PactBox Windows PowerShell installer (https://salamaashoush.github.io/pactbox/)
 #
 # Usage:
 #   irm https://salamaashoush.github.io/pactbox/install.ps1 | iex

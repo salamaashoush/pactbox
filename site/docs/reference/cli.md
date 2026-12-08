@@ -415,11 +415,11 @@ pact lsp
 
 `pactup` installs, SHA-256 verifies (`SHA256SUMS`), updates, and switches release versions of all four PactBox runtime binaries: `pact`, `chainweb-node`, `pactbox-chainweb-miner`, and `pactbox-chainweb-indexer` (plus self-management of `pactup` itself).
 
-Install `pactup` and all binaries in one shot via the interactive wizard:
+Install `pactup` and all PactBox binaries:
 
 ```bash
 # macOS & Linux
-curl --proto '=https' --tlsv1.2 -sSf https://salamaashoush.github.io/pactbox/install.sh | sh
+curl -fsSL https://salamaashoush.github.io/pactbox/install.sh | sh
 
 # Windows (PowerShell)
 irm https://salamaashoush.github.io/pactbox/install.ps1 | iex

@@ -24,13 +24,13 @@
 
 ## 60-Second Quickstart
 
-### Install All PactBox Binaries in One Shot (Interactive Wizard)
+### Install
 
-Just like `rustup`, the one-shot installer downloads and SHA-256 verifies `pactup`, then launches an interactive wizard that installs **`pactup`**, **`pact`**, **`chainweb-node`**, **`pactbox-chainweb-miner`**, and **`pactbox-chainweb-indexer`** and configures your shell `PATH`:
+Install **`pactup`**, **`pact`**, **`chainweb-node`**, **`pactbox-chainweb-miner`**, and **`pactbox-chainweb-indexer`** with SHA-256 verification and automatic shell `PATH` setup:
 
 ```bash
-# macOS & Linux (interactive wizard — pass `-s -- -y` for non-interactive CI installs)
-curl --proto '=https' --tlsv1.2 -sSf https://salamaashoush.github.io/pactbox/install.sh | sh
+# macOS & Linux (pass `-s -- -y` for non-interactive installs)
+curl -fsSL https://salamaashoush.github.io/pactbox/install.sh | sh
 ```
 
 ```powershell
