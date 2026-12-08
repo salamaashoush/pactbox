@@ -123,8 +123,7 @@ fn an_slh_dsa_deployer_deploys_to_a_post_quantum_network_and_nowhere_else() {
     .outcomes
     .iter()
     .find(|o| o.step == "fund carol")
-    .map(|o| o.detail.clone())
-    .unwrap_or_default();
+    .map_or_default(|o| o.detail.clone());
   assert!(carol.contains("q:"), "{carol}");
 
   // A network without the fork refuses the deployer's key with the node's
@@ -136,8 +135,7 @@ fn an_slh_dsa_deployer_deploys_to_a_post_quantum_network_and_nowhere_else() {
     .outcomes
     .iter()
     .find(|o| o.status == Status::Failed || o.status == Status::Refused)
-    .map(|o| o.detail.clone())
-    .unwrap_or_default();
+    .map_or_default(|o| o.detail.clone());
   assert!(detail.contains("Invalid keyset format"), "{detail}");
 }
 

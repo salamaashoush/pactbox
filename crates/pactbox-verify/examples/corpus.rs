@@ -194,15 +194,13 @@ fn chain(dir: &Path, prelude: &[(PathBuf, String)], options: &VerifyOptions, out
       eprintln!("prelude {}: {e}", p.display());
     }
   }
-  let mut files: Vec<(PathBuf, String)> = std::fs::read_dir(dir)
-    .map(|rd| {
-      rd.filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter_map(|p| std::fs::read_to_string(&p).ok().map(|c| (p, c)))
-        .filter(|(_, c)| !c.trim().is_empty())
-        .collect()
-    })
-    .unwrap_or_default();
+  let mut files: Vec<(PathBuf, String)> = std::fs::read_dir(dir).map_or_default(|rd| {
+    rd.filter_map(Result::ok)
+      .map(|e| e.path())
+      .filter_map(|p| std::fs::read_to_string(&p).ok().map(|c| (p, c)))
+      .filter(|(_, c)| !c.trim().is_empty())
+      .collect()
+  });
   files.sort();
   let mut pending = files.clone();
   let mut errors: BTreeMap<PathBuf, String> = BTreeMap::new();
@@ -310,8 +308,7 @@ fn tally(p: &Path, took: Duration, report: &VerifyReport, out: &Output<'_>, tota
       .parent()
       .and_then(Path::parent)
       .and_then(Path::file_name)
-      .map(|c| c.to_string_lossy().into_owned())
-      .unwrap_or_default();
+      .map_or_default(|c| c.to_string_lossy().into_owned());
     let _ = std::fs::write(
       dir.join(format!("{chain}-{}.txt", file.to_string_lossy())),
       report.render(),
@@ -375,14 +372,12 @@ fn main() {
     smt_dir,
     replay: true,
   };
-  let mut chains: Vec<PathBuf> = std::fs::read_dir(&root)
-    .map(|rd| {
-      rd.filter_map(Result::ok)
-        .map(|e| e.path().join("latest"))
-        .filter(|p| p.is_dir())
-        .collect()
-    })
-    .unwrap_or_default();
+  let mut chains: Vec<PathBuf> = std::fs::read_dir(&root).map_or_default(|rd| {
+    rd.filter_map(Result::ok)
+      .map(|e| e.path().join("latest"))
+      .filter(|p| p.is_dir())
+      .collect()
+  });
   chains.sort();
   let mut totals = Totals::default();
   for c in &chains {

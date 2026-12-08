@@ -207,7 +207,7 @@ fn check_docker_daemon() -> Result<(), String> {
     })?;
   if !output.status.success() {
     let detail = String::from_utf8_lossy(&output.stderr);
-    let first_line = detail.lines().next().map(str::trim).unwrap_or_default();
+    let first_line = detail.lines().next().map_or_default(str::trim);
     if first_line.is_empty() {
       return Err("Docker daemon is not running; start Docker and retry `pact devnet midnight`".to_owned());
     }

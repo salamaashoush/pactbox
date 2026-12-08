@@ -184,16 +184,14 @@ impl IGuard {
     let parsed = Json::parse(text);
     let strings = |j: Option<&Json>| -> Vec<String> {
       j.and_then(Json::as_array)
-        .map(|items| items.iter().filter_map(Json::as_str).map(str::to_owned).collect())
-        .unwrap_or_default()
+        .map_or_default(|items| items.iter().filter_map(Json::as_str).map(str::to_owned).collect())
     };
     if let Some(j) = &parsed {
       if let Some(fun) = j.get("fun").and_then(Json::as_str) {
         let args = j
           .get("args")
           .and_then(Json::as_array)
-          .map(|a| a.iter().map(Json::to_text).collect())
-          .unwrap_or_default();
+          .map_or_default(|a| a.iter().map(Json::to_text).collect());
         return Self::User(UserGuard {
           fun: fun.to_owned(),
           args,

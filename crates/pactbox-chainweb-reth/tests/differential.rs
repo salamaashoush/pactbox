@@ -1,4 +1,4 @@
-//! Live differential test comparing `EmbeddedReth` (stock `reth v2.11.0`,
+//! Live differential test comparing `EmbeddedReth` (stock `reth v2.12.1`,
 //! in-process) side by side against `kadena-reth:sha-efd0465` (external Engine
 //! API container) on identical Chainweb inputs and identical signed Ethereum
 //! transactions:

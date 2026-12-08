@@ -332,7 +332,7 @@ pub fn resolve(
   locked.sort_by(|a, b| a.name.cmp(&b.name));
   let lock = Lock {
     packages: locked,
-    networks: previous.map(|l| l.networks.clone()).unwrap_or_default(),
+    networks: previous.map_or_default(|l| l.networks.clone()),
   };
   if *mode == Mode::Locked && previous != Some(&lock) {
     return Err(ResolveError::Locked {

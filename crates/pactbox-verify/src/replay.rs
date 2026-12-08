@@ -613,7 +613,7 @@ fn run(case: &Case<'_>, args: &[PactValue], drop_signer: Option<usize>) -> Resul
   }
   let after = rows_after(stored, &mut machine, &log, &rows);
   drop(machine);
-  let log = Rc::try_unwrap(log).map(RefCell::into_inner).unwrap_or_default();
+  let log = Rc::try_unwrap(log).map_or_default(RefCell::into_inner);
   let outcome = Outcome { result, log, after };
   Ok((
     outcome,
@@ -1040,13 +1040,11 @@ fn tables(
   for (table, types) in &facts.table_types {
     let before: Vec<(Text, Option<Object>)> = rows
       .get(table)
-      .map(|r| r.iter().map(|(k, o)| (k.clone(), Some(o.clone()))).collect())
-      .unwrap_or_default();
+      .map_or_default(|r| r.iter().map(|(k, o)| (k.clone(), Some(o.clone()))).collect());
     let after: Vec<(Text, Option<Object>)> = outcome
       .after
       .get(table)
-      .map(|r| r.iter().map(|(k, o)| (k.clone(), o.clone())).collect())
-      .unwrap_or_default();
+      .map_or_default(|r| r.iter().map(|(k, o)| (k.clone(), o.clone())).collect());
     initial.insert(table.clone(), state(t, types, before.into_iter())?);
     last.insert(table.clone(), state(t, types, after.into_iter())?);
   }

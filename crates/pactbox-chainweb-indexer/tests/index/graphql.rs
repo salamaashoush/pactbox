@@ -403,11 +403,7 @@ fn shape(doc: &ServiceDocument) -> BTreeMap<String, BTreeMap<String, String>> {
             .iter()
             .map(|a| {
               let a = &a.node;
-              let default = a
-                .default_value
-                .as_ref()
-                .map(|d| format!(" = {}", d.node))
-                .unwrap_or_default();
+              let default = a.default_value.as_ref().map_or_default(|d| format!(" = {}", d.node));
               format!("{}: {}{default}", a.name.node, ty(&a.ty.node))
             })
             .collect();

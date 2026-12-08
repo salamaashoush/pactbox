@@ -766,8 +766,7 @@ impl Playground {
     };
     let chains: Vec<u64> = local_network(&project)
       .ok()
-      .map(|(_, _, local)| local.chains.chains().map(|c| u64::from(c.0)).collect())
-      .unwrap_or_default();
+      .map_or_default(|(_, _, local)| local.chains.chains().map(|c| u64::from(c.0)).collect());
     Js::object([
       ("name", Js::optional_string(name)),
       ("namespace", Js::optional_string(namespace)),
@@ -1609,7 +1608,7 @@ impl Playground {
       "error": error,
       "errorSpan": error_span,
       "tests": tests,
-      "coverage": self.repl.take_coverage().map(|report| coverage_json(&report)).unwrap_or_default(),
+      "coverage": self.repl.take_coverage().map_or_default(|report| coverage_json(&report)),
     }))
   }
 
@@ -2725,8 +2724,7 @@ fn surface(name: &str, hash: &str, code: &str, host: &TargetModules) -> std::res
   });
   let imports: Vec<String> = interface
     .as_ref()
-    .map(|i| i.imports.iter().map(ToString::to_string).collect())
-    .unwrap_or_default();
+    .map_or_default(|i| i.imports.iter().map(ToString::to_string).collect());
   let defs: Vec<Value> = outline
     .defs
     .iter()
@@ -2734,8 +2732,7 @@ fn surface(name: &str, hash: &str, code: &str, host: &TargetModules) -> std::res
       let member = interface.as_ref().and_then(|i| i.member(&d.name));
       let params = member
         .and_then(Member::callable)
-        .map(|c| c.params.as_slice())
-        .unwrap_or_default();
+        .map_or_default(|c| c.params.as_slice());
       let meta = match member.map(|m| &m.kind) {
         Some(MemberKind::Capability { meta, .. }) => capability_meta(meta),
         _ => d.meta.clone(),

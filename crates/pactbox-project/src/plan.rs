@@ -722,10 +722,7 @@ fn package_deploy_steps(
       .iter()
       .map(|s| format!("{} {}", s.name, s.caps.join(" ")))
       .collect();
-    let data_text = data_json
-      .as_ref()
-      .map(pactbox_value::json::Json::encode)
-      .unwrap_or_default();
+    let data_text = data_json.as_ref().map_or_default(pactbox_value::json::Json::encode);
     let when = if step.when == When::Always {
       When::Always
     } else {
@@ -828,7 +825,7 @@ fn deploy_steps(
       .iter()
       .map(|s| format!("{} {}", s.name, s.caps.join(" ")))
       .collect();
-    let data_text = data.as_ref().map(pactbox_value::json::Json::encode).unwrap_or_default();
+    let data_text = data.as_ref().map_or_default(pactbox_value::json::Json::encode);
     out.push(Step {
       name: step.name.clone(),
       chains: step_chains,
@@ -933,7 +930,7 @@ fn file_step(
       },
       _ => continue,
     };
-    let bare = name.map(|t| t.text().to_owned()).unwrap_or_default();
+    let bare = name.map_or_default(|t| t.text().to_owned());
     forms.push(Form {
       name: if namespace.is_empty() {
         bare

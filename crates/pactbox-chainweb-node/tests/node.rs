@@ -199,7 +199,7 @@ mod tests {
         reply,
         recorded_reply(l),
         "/local {}",
-        l.get("request").map(Json::to_text).unwrap_or_default()
+        l.get("request").map_or_default(Json::to_text)
       );
     }
     for p in polls {

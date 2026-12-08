@@ -39,9 +39,8 @@ fn collect(spec: &str, out: &mut Vec<File>) {
   let path = Path::new(path);
   let mut paths = Vec::new();
   if path.is_dir() {
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(path)
-      .map(|d| d.filter_map(|e| e.ok().map(|e| e.path())).collect())
-      .unwrap_or_default();
+    let mut entries: Vec<PathBuf> =
+      std::fs::read_dir(path).map_or_default(|d| d.filter_map(|e| e.ok().map(|e| e.path())).collect());
     entries.sort();
     paths.extend(
       entries

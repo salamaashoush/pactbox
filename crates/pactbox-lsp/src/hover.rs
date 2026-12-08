@@ -292,8 +292,7 @@ pub(crate) fn inferred(s: &Snapshot, file: FileId, def: u32) -> Option<Member> {
 pub(crate) fn inferred_params(member: &Member) -> Vec<Option<Type>> {
   member
     .callable()
-    .map(|c| c.params.iter().map(|p| p.ty.inferred.clone()).collect())
-    .unwrap_or_default()
+    .map_or_default(|c| c.params.iter().map(|p| p.ty.inferred.clone()).collect())
 }
 
 /// The type inference fixed for a member's result (a constant's own type)

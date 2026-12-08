@@ -516,8 +516,7 @@ fn tx_detail(out: &mut String, row: &TxRow, dec: &Decoded, hist: &History, event
       .result
       .as_ref()
       .and_then(|r| r.logs)
-      .map(pactbox_crypto::PactHash::to_text)
-      .unwrap_or_default(),
+      .map_or_default(pactbox_crypto::PactHash::to_text),
   );
   match dec.out("metaData") {
     Some(m) => value(o.key("metadata"), m),

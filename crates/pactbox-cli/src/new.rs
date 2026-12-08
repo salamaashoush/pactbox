@@ -296,7 +296,7 @@ fn resolve_options(args: &NewArgs) -> Result<ResolvedNew, String> {
     return Err("`--contracts` cannot be combined with `--framework`, `--bundler`, or `--test`".to_owned());
   }
   if matches!(args.framework, Some(FrameworkArg::Next)) && args.bundler.is_some() {
-    let b: Bundler = args.bundler.map(Bundler::from).unwrap_or_default();
+    let b: Bundler = args.bundler.map_or_default(Bundler::from);
     return Err(format!(
       "`--framework next` cannot be combined with `--bundler {}`: Next.js brings its own bundler",
       b.as_str()

@@ -1884,8 +1884,7 @@ impl<'a> MidnightLowerer<'a> {
           .extended
           .enums
           .get(name)
-          .map(|vs| vs.iter().map(|v| sanitize_ident(v.as_ref())).collect())
-          .unwrap_or_default();
+          .map_or_default(|vs| vs.iter().map(|v| sanitize_ident(v.as_ref())).collect());
         let td = TypeDescriptor::Enum {
           name: ir_name.clone(),
           elements: variants,

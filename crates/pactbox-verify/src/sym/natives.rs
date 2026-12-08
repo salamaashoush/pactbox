@@ -1471,11 +1471,7 @@ impl Sym<'_> {
               self.t.ite(x, yes, no)
             },
             Val::Dec(d) if self.t.as_int(d).is_some() => {
-              let text = self
-                .t
-                .as_int(d)
-                .map(|i| dec_unscaled(i).to_pact_string())
-                .unwrap_or_default();
+              let text = self.t.as_int(d).map_or_default(|i| dec_unscaled(i).to_pact_string());
               self.t.str(&text)
             },
             other => match self.shown(&other) {

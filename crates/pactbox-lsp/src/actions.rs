@@ -482,8 +482,7 @@ fn wrap_capability(a: &mut Actions<'_>, offset: u32) {
     let params: Vec<String> = callee
       .module
       .and_then(|m| ws.model(f).def_in(Some(m), cap))
-      .map(|c| ws.def(f, c).params.iter().map(|p| p.name.clone()).collect())
-      .unwrap_or_default();
+      .map_or_default(|c| ws.def(f, c).params.iter().map(|p| p.name.clone()).collect());
     let applied = if params.is_empty() {
       format!("({cap})")
     } else {

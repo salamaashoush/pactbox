@@ -29,12 +29,7 @@ async fn serve() -> (SocketAddr, String) {
         },
         &Window::first(1),
       )?;
-      Ok(
-        x.rows
-          .first()
-          .map(|(_, t)| encode_base64url(&t.request_key))
-          .unwrap_or_default(),
-      )
+      Ok(x.rows.first().map_or_default(|(_, t)| encode_base64url(&t.request_key)))
     })
     .expect("read");
   let log = Arc::new(AccessLog::file(path.parent().expect("a directory")).expect("a log"));

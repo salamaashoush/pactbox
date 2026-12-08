@@ -337,7 +337,7 @@ pub(crate) fn command_js(data: &SigData) -> Js {
 /// signed command's gas this way.
 pub(crate) fn estimating_command(data: &SigData) -> Command {
   let cmd = data.cmd.clone().unwrap_or_default();
-  let signers = Payload::from_client_json(&cmd).map(|p| p.signers).unwrap_or_default();
+  let signers = Payload::from_client_json(&cmd).map_or_default(|p| p.signers);
   Command {
     hash: data.hash,
     sigs: data

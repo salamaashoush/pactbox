@@ -174,7 +174,7 @@ impl MiningSchedule {
       }
       round.left -= 1;
       let chains = if round.left == 0 {
-        self.round.take().map(|r| r.chains).unwrap_or_default()
+        self.round.take().map_or_default(|r| r.chains)
       } else {
         round.chains.clone()
       };

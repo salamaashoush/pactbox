@@ -292,24 +292,19 @@ fn format_block(block: &SimBlock, full: bool) -> Value {
   } else {
     block.txs.iter().map(|t| json!(format!("{:#x}", t.hash))).collect()
   };
-  let withdrawals: Vec<Value> = block
-    .payload
-    .data
-    .as_ref()
-    .map(|d| {
-      d.withdrawals
-        .iter()
-        .map(|w| {
-          json!({
-            "index": hex_u64(w.index),
-            "validatorIndex": hex_u64(w.validator_index),
-            "address": format!("{:#x}", w.address),
-            "amount": hex_u64(w.amount),
-          })
+  let withdrawals: Vec<Value> = block.payload.data.as_ref().map_or_default(|d| {
+    d.withdrawals
+      .iter()
+      .map(|w| {
+        json!({
+          "index": hex_u64(w.index),
+          "validatorIndex": hex_u64(w.validator_index),
+          "address": format!("{:#x}", w.address),
+          "amount": hex_u64(w.amount),
         })
-        .collect()
-    })
-    .unwrap_or_default();
+      })
+      .collect()
+  });
   json!({
     "parentHash": format!("{:#x}", h.parent_hash),
     "sha3Uncles": format!("{:#x}", h.ommers_hash),

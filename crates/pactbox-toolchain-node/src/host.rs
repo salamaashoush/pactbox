@@ -173,7 +173,7 @@ fn build_network_entry(
     },
   };
   let journal = load_journal(project_root, net_name, local);
-  let journal_ns = journal.as_ref().map(Journal::namespaces).unwrap_or_default();
+  let journal_ns = journal.as_ref().map_or_default(Journal::namespaces);
   let resolved_ns = resolve_namespace(home_namespace, &net_cfg.namespace, journal.as_ref(), &journal_ns);
   let mut bindings = std::collections::BTreeMap::new();
   if let Ok(Some(resolution)) = pactbox_packages::locked(project_root) {

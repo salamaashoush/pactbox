@@ -128,7 +128,7 @@ impl Sym<'_> {
   pub(crate) fn havoc_tables(&mut self, g: TermId, caller: &pactbox_value::ModuleName) {
     let keys: Vec<Text> = self.st.db.keys().cloned().collect();
     for k in keys {
-      let owner = k.rsplit_once('.').map(|(m, _)| m.to_owned()).unwrap_or_default();
+      let owner = k.rsplit_once('.').map_or_default(|(m, _)| m.to_owned());
       if owner == caller.to_string() {
         continue;
       }

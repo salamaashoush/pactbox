@@ -84,12 +84,7 @@ impl Transaction {
 impl Transaction {
   #[graphql(complexity = "child_complexity")]
   pub(crate) async fn id(&self) -> ID {
-    let block = self
-      .0
-      .row
-      .as_ref()
-      .map(|r| r.block_hash.to_string())
-      .unwrap_or_default();
+    let block = self.0.row.as_ref().map_or_default(|r| r.block_hash.to_string());
     ids::id("Transaction", &ids::list(&[&block, &self.request_key()]))
   }
 
@@ -171,7 +166,7 @@ impl TransactionCommand {
 
   #[graphql(complexity = "child_complexity")]
   async fn nonce(&self) -> String {
-    self.0.0.payload.as_ref().map(|p| p.nonce.clone()).unwrap_or_default()
+    self.0.0.payload.as_ref().map_or_default(|p| p.nonce.clone())
   }
 
   #[graphql(complexity = "1 + child_complexity")]
@@ -222,21 +217,20 @@ impl TransactionCommand {
           .and_then(|r| r.get(i))
           .and_then(|r| r.get("clist"))
           .and_then(Json::as_array)
-          .map(|c| {
+          .map_or_default(|c| {
             c.iter()
               .map(|cap| TransactionCapability {
                 name: cap.get("name").and_then(Json::as_str).unwrap_or_default().to_owned(),
                 args: cap.get("args").map_or_else(|| "[]".to_owned(), Json::to_text),
               })
               .collect()
-          })
-          .unwrap_or_default();
+          });
         Signer {
           request_key: t.request_key(),
           position: i,
           pubkey: s.pub_key.clone(),
           address: s.address.clone(),
-          scheme: Some(s.scheme.map(|s| s.name().to_owned()).unwrap_or_default()),
+          scheme: Some(s.scheme.map_or_default(|s| s.name().to_owned())),
           clist: caps,
         }
       })
@@ -262,7 +256,7 @@ impl TransactionMeta {
   }
 
   fn from(&self) -> String {
-    self.meta().map(|m| m.sender.clone()).unwrap_or_default()
+    self.meta().map_or_default(|m| m.sender.clone())
   }
 }
 

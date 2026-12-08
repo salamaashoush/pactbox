@@ -79,7 +79,7 @@ pub(crate) fn resolve_language(explicit: Option<&str>) -> (TargetId, LowerOption
   let lower = if explicit.is_some() || target.as_str() != TargetId::KADENA {
     LowerOptions::extended()
   } else {
-    manifest.as_ref().map(Manifest::lower_options).unwrap_or_default()
+    manifest.as_ref().map_or_default(Manifest::lower_options)
   };
   (target, lower)
 }

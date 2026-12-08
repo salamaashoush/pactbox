@@ -24,8 +24,7 @@ pub fn genesis(network: &Network) -> String {
   network
     .chain(ChainId(0))
     .and_then(|c| c.block(0))
-    .map(|b| b.header.hash().to_string())
-    .unwrap_or_default()
+    .map_or_default(|b| b.header.hash().to_string())
 }
 
 /// The network's clock: the latest block time of any chain. Commands are

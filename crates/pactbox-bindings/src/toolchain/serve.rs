@@ -233,8 +233,7 @@ pub(crate) fn route(network: &mut Network, method: &str, target: &str, body: &st
       "poll" => {
         let keys: Vec<String> = json["requestKeys"]
           .as_array()
-          .map(|keys| keys.iter().filter_map(|k| k.as_str().map(ToOwned::to_owned)).collect())
-          .unwrap_or_default();
+          .map_or_default(|keys| keys.iter().filter_map(|k| k.as_str().map(ToOwned::to_owned)).collect());
         ok(&Value::Object(poll(network, chain, &keys)))
       },
       "listen" => {

@@ -125,8 +125,7 @@ pub fn deploy(
     .headers(first, 0, 0)
     .map_err(DeployError::Node)?
     .first()
-    .map(|h| h.hash().to_string())
-    .unwrap_or_default();
+    .map_or_default(|h| h.hash().to_string());
   let dir = options
     .journal
     .clone()

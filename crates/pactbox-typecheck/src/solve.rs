@@ -651,7 +651,7 @@ impl Checker<'_> {
         .map(|(c, n, _)| format!("`{n}` needs {}", class_name(*c)))
         .collect();
       let message = format!("{}: no value is both", needs.join(" and "));
-      let span = cs.last().map(|(_, _, s)| s.clone()).unwrap_or_default();
+      let span = cs.last().map_or_default(|(_, _, s)| s.clone());
       self.report(span, message);
       let _ = self.vars.unify(&Ty::Var(*v), &Ty::Dyn);
     }

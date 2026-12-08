@@ -172,7 +172,7 @@ fn group(items: &[Tree]) -> Vec<Item<'_>> {
       top.0.extend(inner);
     }
   }
-  stack.pop().map(|(items, _)| items).unwrap_or_default()
+  stack.pop().map_or_default(|(items, _)| items)
 }
 
 /// Either no commas or one between every pair; the commas removed.

@@ -339,14 +339,12 @@ impl SessionArgs {
       gas_limit: self.gas_limit,
       coverage,
       chains: self.chains.config(),
-      packages: package::locked_here()
-        .map(|r| {
-          pactbox_packages::roots(&r)
-            .into_iter()
-            .map(|(name, dir)| (name, dir.to_string_lossy().into_owned()))
-            .collect()
-        })
-        .unwrap_or_default(),
+      packages: package::locked_here().map_or_default(|r| {
+        pactbox_packages::roots(&r)
+          .into_iter()
+          .map(|(name, dir)| (name, dir.to_string_lossy().into_owned()))
+          .collect()
+      }),
       zk_stdlib: non_default_target,
       parse_options,
       lower_options,

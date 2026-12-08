@@ -316,7 +316,7 @@ fn fields(items: &mut Items<'_>, schemas: &[(FileId, u32)], typing_tick: bool) {
       let detail = Some(format!(
         "{}{} ({})",
         field.name,
-        field.ty.as_ref().map(|t| format!(":{t}")).unwrap_or_default(),
+        field.ty.as_ref().map_or_default(|t| format!(":{t}")),
         schema.name
       ));
       items.push_text(label, text, CompletionItemKind::FIELD, detail, None);

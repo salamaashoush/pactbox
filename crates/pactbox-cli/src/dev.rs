@@ -8,7 +8,9 @@ use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::ExitCode;
+#[cfg(not(target_os = "linux"))]
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use clap::Args;

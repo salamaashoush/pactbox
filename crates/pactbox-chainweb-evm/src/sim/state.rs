@@ -268,14 +268,7 @@ impl DatabaseRef for SimState {
     if *code_hash == KECCAK256_EMPTY {
       return Ok(Bytecode::default());
     }
-    Ok(
-      self
-        .codes
-        .get(code_hash)
-        .cloned()
-        .map(Bytecode::new_raw)
-        .unwrap_or_default(),
-    )
+    Ok(self.codes.get(code_hash).cloned().map_or_default(Bytecode::new_raw))
   }
 
   fn get_storage(&self, address: &Address, key: &U256) -> Result<U256, Self::Error> {

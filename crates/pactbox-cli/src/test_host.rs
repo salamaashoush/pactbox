@@ -386,15 +386,12 @@ fn plain_node(files: &ProjectFiles, network: &str, url: &str) -> Result<Option<(
     .as_str()
     .ok_or_else(|| format!("{url}/info names no nodeVersion"))?
     .to_owned();
-  let mut chains: Vec<ChainId> = about["nodeChains"]
-    .as_array()
-    .map(|ids| {
-      ids
-        .iter()
-        .filter_map(|c| c.as_str().and_then(|c| c.parse().ok()).map(ChainId))
-        .collect()
-    })
-    .unwrap_or_default();
+  let mut chains: Vec<ChainId> = about["nodeChains"].as_array().map_or_default(|ids| {
+    ids
+      .iter()
+      .filter_map(|c| c.as_str().and_then(|c| c.parse().ok()).map(ChainId))
+      .collect()
+  });
   chains.sort_unstable();
   if chains.is_empty() {
     return Err(format!("{url}/info lists no chains"));
@@ -436,15 +433,12 @@ fn account_names(files: &ProjectFiles) -> Vec<String> {
 fn deploy_devnet(files: &ProjectFiles, network: &str, url: &str) -> Result<(Vec<u32>, Option<String>, u64), String> {
   let about = crate::devnet::http_json("GET", url, "/dev/info", None)
     .map_err(|e| format!("no devnet answers at {url} (start one with `pact devnet start`): {e}"))?;
-  let chains: Vec<u32> = about["chains"]
-    .as_array()
-    .map(|ids| {
-      ids
-        .iter()
-        .filter_map(|c| c.as_u64().and_then(|c| u32::try_from(c).ok()))
-        .collect()
-    })
-    .unwrap_or_default();
+  let chains: Vec<u32> = about["chains"].as_array().map_or_default(|ids| {
+    ids
+      .iter()
+      .filter_map(|c| c.as_u64().and_then(|c| u32::try_from(c).ok()))
+      .collect()
+  });
   let options = DeployOptions {
     url: Some(url.to_owned()),
     journal: Some(test_journal(&files.root, network)),

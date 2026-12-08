@@ -1453,8 +1453,7 @@ fn probe_active_devnet(
     .unwrap_or_else(|| {
       fallback_chains
         .and_then(|n| ChainGraph::parse(&n.to_string()))
-        .map(|g| g.chains().collect())
-        .unwrap_or_default()
+        .map_or_default(|g| g.chains().collect())
     });
   ActiveDevnet {
     endpoint,

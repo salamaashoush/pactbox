@@ -51,7 +51,7 @@ fn module_views() {
   let ModuleItem::Use(import) = items[1] else {
     panic!("{items:?}")
   };
-  let (namespace, name) = import.module().map(ModuleRef::parts).unwrap_or_default();
+  let (namespace, name) = import.module().map_or_default(ModuleRef::parts);
   assert_eq!((text(namespace), text(name)), (Some("util"), Some("guards")));
   let imported: Vec<&str> = import.imports().into_iter().flatten().map(SyntaxToken::text).collect();
   assert_eq!(imported, ["enforce-guard-any"]);

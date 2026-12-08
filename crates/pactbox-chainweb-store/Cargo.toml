@@ -26,7 +26,7 @@ pactbox-db.workspace = true
 pactbox-ir.workspace = true
 pactbox-value.workspace = true
 pactbox-vm.workspace = true
-# Aligned with reth-provider v2.11.0 (only one librocksdb-sys may link in the graph).
+# Aligned with reth-provider v2.12.1 (only one librocksdb-sys may link in the graph).
 rocksdb = { version = "0.24", default-features = false, features = ["bindgen-runtime", "lz4", "zstd"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 tempfile = "3"

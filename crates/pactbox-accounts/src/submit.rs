@@ -114,7 +114,7 @@ impl Flow for Submission {
           let Some(ms) = self.schedule.wait(self.attempt, now_ms, Some(self.deadline_ms)) else {
             return Err(AccountError::Timeout(format!(
               "no result for {} before its TTL ran out",
-              self.key.map(PactHash::to_text).unwrap_or_default()
+              self.key.map_or_default(PactHash::to_text)
             )));
           };
           self.phase = Phase::Poll;

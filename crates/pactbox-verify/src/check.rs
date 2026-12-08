@@ -1570,8 +1570,7 @@ fn facts(sym: &mut Sym<'_>, m: &Arc<Module>, result: Option<Val>) -> Facts {
       .inputs
       .tables
       .get(tx)
-      .map(|t| t.iter().map(|(k, (s, _))| (k.clone(), s.clone())).collect())
-      .unwrap_or_default(),
+      .map_or_default(|t| t.iter().map(|(k, (s, _))| (k.clone(), s.clone())).collect()),
     last: sym.st.db.clone(),
     table_types,
   }

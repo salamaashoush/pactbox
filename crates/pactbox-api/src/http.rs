@@ -284,7 +284,7 @@ fn word32(at: At<'_>) -> Decoded<u32> {
           at.path,
           format!(
             "parsing Word32 failed, value is either floating or will cause over or underflow {}",
-            d.map(|d| show::scientific(&d)).unwrap_or_default()
+            d.map_or_default(|d| show::scientific(&d))
           ),
         ),
       }

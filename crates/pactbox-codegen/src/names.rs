@@ -94,10 +94,7 @@ fn join(name: &str, word: impl Fn(usize, &str) -> String) -> String {
 
 fn upper_first(word: &str) -> String {
   let mut chars = word.chars();
-  chars
-    .next()
-    .map(|c| c.to_uppercase().chain(chars).collect())
-    .unwrap_or_default()
+  chars.next().map_or_default(|c| c.to_uppercase().chain(chars).collect())
 }
 
 /// Words a TypeScript parameter cannot be named in strict mode.
