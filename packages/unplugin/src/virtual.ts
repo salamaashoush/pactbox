@@ -3,6 +3,11 @@ import { join } from "node:path";
 
 import type { ProjectInfo, ProjectNetworkInfo } from "@pactbox/toolchain";
 
+import {
+  type RenderedNetworkEntry,
+  renderVirtualDevWalletStub,
+  renderVirtualNetworkSource,
+} from "./render.js";
 import type { DevJson } from "./types.js";
 
 export interface RenderNetworkOptions {
@@ -85,20 +90,7 @@ export function renderNetworkModule(opts: RenderNetworkOptions): string {
       bindings[opts.project.homeNamespace] = namespace;
     }
 
-    // Public half only: never embed development secret keys in virtual:pactbox/network.
-    const publicAccounts = (dev?.accounts ?? []).map((a) => {
-      const scheme = a.scheme ?? "ED25519";
-      const keysetKey = a.keysetKey ?? (scheme.startsWith("SLH-DSA") ? `q${a.public}` : a.public);
-      return {
-        name: a.name,
-        account: a.account,
-        publicKey: a.public,
-        scheme,
-        keysetKey,
-      };
-    });
-
-    const networksObj: Record<string, unknown> = {};
+    const networksObj: Record<string, RenderedNetworkEntry> = {};
     for (const [key, entry] of Object.entries(opts.project.networks)) {
       if (key === localKey) {
         networksObj[key] = {
@@ -117,22 +109,24 @@ export function renderNetworkModule(opts: RenderNetworkOptions): string {
       }
     }
 
-    return [
-      `import { network as createNetwork, onDeployed as subscribeDeployed } from ${JSON.stringify(runtimePkg)};`,
-      `export const network = createNetwork(${JSON.stringify(networkId)}, ${JSON.stringify({ url: endpoint, bindings, local: true })});`,
-      `export const networks = Object.fromEntries(Object.entries(${JSON.stringify(networksObj)}).map(([k, v]) => [k, createNetwork(v.id, { url: v.url, bindings: v.bindings, local: v.local })]));`,
-      `export const chains = ${JSON.stringify(chains)};`,
-      `export const namespace = ${JSON.stringify(namespace)};`,
-      `export const graphql = ${JSON.stringify(graphql)};`,
-      `export const explorer = ${JSON.stringify(explorer)};`,
-      `export const accounts = ${JSON.stringify(publicAccounts)};`,
-      `export const onDeployed = (cb) => subscribeDeployed(network, cb);`,
-      "",
-    ].join("\n");
+    return renderVirtualNetworkSource({
+      id: networkId,
+      url: endpoint,
+      bindings,
+      local: true,
+      networks: networksObj,
+      chains,
+      namespace,
+      graphql,
+      explorer,
+      accounts: dev?.accounts ?? [],
+      liveDeployEvents: true,
+      runtimePkg,
+    });
   }
 
   const target = resolveProductionNetwork(opts.project, opts.network, opts.allowLocal ?? false);
-  const networksObj: Record<string, unknown> = {};
+  const networksObj: Record<string, RenderedNetworkEntry> = {};
   for (const [key, entry] of Object.entries(opts.project.networks)) {
     if (entry.local && !(opts.allowLocal ?? false)) continue;
     networksObj[key] = {
@@ -143,18 +137,20 @@ export function renderNetworkModule(opts: RenderNetworkOptions): string {
     };
   }
 
-  return [
-    `import { network as createNetwork } from ${JSON.stringify(runtimePkg)};`,
-    `export const network = createNetwork(${JSON.stringify(target.networkId)}, ${JSON.stringify({ url: target.url, bindings: target.bindings, local: target.local })});`,
-    `export const networks = Object.fromEntries(Object.entries(${JSON.stringify(networksObj)}).map(([k, v]) => [k, createNetwork(v.id, { url: v.url, bindings: v.bindings, local: v.local })]));`,
-    `export const chains = ${JSON.stringify(target.chains)};`,
-    `export const namespace = ${JSON.stringify(target.namespace)};`,
-    `export const graphql = null;`,
-    `export const explorer = null;`,
-    `export const accounts = [];`,
-    `export const onDeployed = () => () => {};`,
-    "",
-  ].join("\n");
+  return renderVirtualNetworkSource({
+    id: target.networkId,
+    url: target.url,
+    bindings: target.bindings,
+    local: target.local,
+    networks: networksObj,
+    chains: target.chains,
+    namespace: target.namespace,
+    graphql: null,
+    explorer: null,
+    accounts: [],
+    liveDeployEvents: false,
+    runtimePkg,
+  });
 }
 
 /**
@@ -168,15 +164,7 @@ export function renderNetworkModule(opts: RenderNetworkOptions): string {
  */
 export function renderDevWalletModule(mode: "dev" | "prod", devJson?: DevJson | null): string {
   if (mode === "prod" || !devJson) {
-    return [
-      `"use client";`,
-      `export const devAccounts = [];`,
-      `export const devEndpoint = "";`,
-      `export const devNetworkId = "";`,
-      `export function mountDevWallet() {}`,
-      `export function PactDevWallet() { return null; }`,
-      "",
-    ].join("\n");
+    return renderVirtualDevWalletStub();
   }
 
   const endpoint = devJson.endpoint.replace(/\/+$/, "");

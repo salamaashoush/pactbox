@@ -51,6 +51,7 @@ writeFileSync(
       exports: {
         ".": { types: "./index.d.ts", default: "./index.js" },
         "./client": { types: "./client.d.ts" },
+        "./virtual": { types: "./render.d.ts", default: "./render.js" },
         "./vite": { types: "./vite.d.ts", default: "./vite.js" },
         "./rsbuild": { types: "./rsbuild.d.ts", default: "./rsbuild.js" },
         "./rspack": { types: "./rspack.d.ts", default: "./rspack.js" },
