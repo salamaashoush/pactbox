@@ -26,6 +26,7 @@ use serde_json::json;
 use crate::codegen::{SyncOptions, sync_project};
 use crate::deploy::{network, print};
 use crate::style::Style;
+use crate::ui;
 
 /// How often project files are checked for changes.
 const WATCH: Duration = Duration::from_millis(300);
@@ -52,14 +53,24 @@ pub(crate) struct DevArgs {
   #[arg(long, conflicts_with = "indexer")]
   no_indexer: bool,
 
+  #[command(flatten)]
+  display: DevDisplayFlags,
+
+  /// Exit when this process id is no longer alive (used by bundler plugins).
+  #[arg(long, value_name = "PID")]
+  parent_pid: Option<u32>,
+}
+
+#[derive(Args)]
+struct DevDisplayFlags {
   /// Stream live request logs to stdout while watching (also written to
   /// `.pact/devnet.log`).
   #[arg(long)]
   logs: bool,
 
-  /// Exit when this process id is no longer alive (used by bundler plugins).
-  #[arg(long, value_name = "PID")]
-  parent_pid: Option<u32>,
+  /// Print full development account keys and secrets in the startup table.
+  #[arg(long)]
+  show_secrets: bool,
 }
 
 /// Shared overrides when translating a manifest `[networks.<name>]` local block
@@ -123,7 +134,7 @@ pub(crate) fn run(args: &DevArgs, style: Style) -> ExitCode {
   match start(args, style) {
     Ok(()) => ExitCode::SUCCESS,
     Err(e) => {
-      eprintln!("pact: {e}");
+      ui::print_error(&e);
       ExitCode::FAILURE
     },
   }
@@ -164,7 +175,7 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
   )?;
   let log_path = pact_dir.join("devnet.log");
   let _ = std::fs::remove_file(&log_path);
-  let log = if args.logs {
+  let log = if args.display.logs {
     AccessLog::pretty_tee(&log_path, style.colors_stdout()).map_err(|e| format!("{}: {e}", log_path.display()))?
   } else {
     AccessLog::pretty_file(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?
@@ -177,15 +188,7 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
   let url = format!("http://{addr}");
   lock.update(addr, &url, &root, node.instance_id())?;
 
-  crate::outln!(
-    "Serving {} chains of `development` at {url}/chainweb/0.0/development",
-    local.chains.order()
-  );
   let graphql = config.indexer.as_ref().map(|_| format!("{url}/graphql"));
-  if let Some(g) = &graphql {
-    crate::outln!("Indexing it; GraphQL at {g}");
-  }
-  crate::outln!("Explorer at {url}/explorer");
   let project = files
     .manifest
     .project
@@ -193,30 +196,39 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
     .map_or("", |p| p.name.as_str())
     .to_owned();
   let accounts = dev_accounts(&project, &net);
-  for a in &accounts {
-    crate::outln!("  {:<10} {}  secret {}", a.name, a.account, a.secret);
-  }
+  print_startup(
+    local.chains.order(),
+    &url,
+    graphql.as_deref(),
+    &accounts,
+    args.display.show_secrets,
+    style,
+  );
   let options = DeployOptions {
     url: Some(url.clone()),
     accept_all_breaking: true,
     ..DeployOptions::default()
   };
   let dev = Dev {
+    network: &name,
     url: &url,
     graphql: graphql.as_deref(),
     config: &config,
     accounts: &accounts,
   };
   let mut revision: u64 = 0;
-  let namespace = deploy_and_sync(&files, &name, &options, &dev, style, &events, &mut revision)?;
+  let namespace = deploy_and_sync(&files, &options, &dev, "Deploy", style, &events, &mut revision)?;
   // Refresh only `.pact/deployments/` stamps written by the deploy itself so
   // user edits saved while `pact dev` started are still picked up immediately.
   sync_deployment_stamps(&mut seen, &root);
   events.mark_ready();
-  crate::outln!("Watching for changes; Ctrl-C stops the network.");
+  if style.is_rich_tty() {
+    crate::outln!("\n{}", ui::info("Watching for changes — Ctrl-C stops the network"));
+  } else {
+    crate::outln!("Watching for changes; Ctrl-C stops the network.");
+  }
   let mut watcher = Watcher {
     root: &root,
-    network: &name,
     options: &options,
     style,
     dev: &dev,
@@ -235,7 +247,6 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
 
 struct Watcher<'a> {
   root: &'a Path,
-  network: &'a str,
   options: &'a DeployOptions,
   style: Style,
   dev: &'a Dev<'a>,
@@ -270,9 +281,9 @@ impl Watcher<'_> {
         Ok(files) => {
           let deployed = deploy_and_sync(
             &files,
-            self.network,
             self.options,
             self.dev,
+            "Reload",
             self.style,
             self.events,
             &mut self.revision,
@@ -284,7 +295,7 @@ impl Watcher<'_> {
           sync_deployment_stamps(&mut self.seen, self.root);
         },
         Err(e) => {
-          eprintln!("pact: {e}");
+          ui::print_error(&e.to_string());
           let (file, line, col) = load_error_location(&e);
           self.events.failed(file, line, col, e.to_string());
         },
@@ -306,25 +317,25 @@ fn sync_deployment_stamps(seen: &mut std::collections::BTreeMap<String, std::tim
 /// and announces `deployed` on the event stream (or `failed` on error/refusal).
 fn deploy_and_sync(
   files: &ProjectFiles,
-  network: &str,
   options: &DeployOptions,
   dev: &Dev<'_>,
+  section: &str,
   style: Style,
   events: &DevEvents,
   revision: &mut u64,
 ) -> Result<Option<String>, String> {
-  let input = match pactbox_packages::plan_input(&files.root, &files.manifest, network) {
+  let input = match pactbox_packages::plan_input(&files.root, &files.manifest, dev.network) {
     Ok(i) => i,
     Err(e) => {
-      eprintln!("pact: {e}");
+      ui::print_error(&e);
       let (file, line, col) = parse_error_location(&e);
       events.failed(file, line, col, e);
       return Ok(None);
     },
   };
-  match pactbox_project::deploy(files, network, options, &crate::deploy::secrets(), input) {
+  match pactbox_project::deploy(files, dev.network, options, &crate::deploy::secrets(), input) {
     Ok(report) => {
-      print_changes(&report, style);
+      print_changes(&report, section, style);
       write_dev_json(&files.root, dev, report.namespace.as_deref())?;
       if !report.ok() {
         let first_err = report
@@ -348,7 +359,7 @@ fn deploy_and_sync(
           },
         )
       {
-        eprintln!("pact: codegen: {e}");
+        ui::print_error(&format!("codegen: {e}"));
         let (file, line, col) = parse_error_location(&e);
         events.failed(file, line, col, format!("codegen: {e}"));
         return Ok(report.namespace);
@@ -364,12 +375,93 @@ fn deploy_and_sync(
       Ok(report.namespace)
     },
     Err(e) => {
-      eprintln!("pact: {e}");
       let msg = e.to_string();
+      ui::print_error(&msg);
       let (file, line, col) = parse_error_location(&msg);
       events.failed(file, line, col, msg);
       Ok(None)
     },
+  }
+}
+
+fn is_genesis_sender(name: &str) -> bool {
+  name
+    .strip_prefix("sender")
+    .is_some_and(|rest| rest.len() == 2 && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn print_startup(
+  chains: usize,
+  url: &str,
+  graphql: Option<&str>,
+  accounts: &[pactbox_project::DevAccount],
+  show_secrets: bool,
+  style: Style,
+) {
+  if !style.is_rich_tty() {
+    crate::outln!("Serving {chains} chains of `development` at {url}/chainweb/0.0/development");
+    if let Some(g) = graphql {
+      crate::outln!("Indexing it; GraphQL at {g}");
+    }
+    crate::outln!("Explorer at {url}/explorer");
+    for a in accounts {
+      crate::outln!("  {:<10} {}  secret {}", a.name, a.account, a.secret);
+    }
+    return;
+  }
+
+  let chain_word = if chains == 1 { "chain" } else { "chains" };
+  ui::print_header(&format!(
+    "PactBox Dev  {}",
+    ui::dim(&format!("development · {chains} {chain_word}"))
+  ));
+  ui::print_kv("Endpoint", &ui::url(&format!("{url}/chainweb/0.0/development")), 9);
+  ui::print_kv("Explorer", &ui::url(&format!("{url}/explorer")), 9);
+  if let Some(g) = graphql {
+    ui::print_kv("GraphQL", &ui::url(g), 9);
+  }
+  ui::print_kv("Metadata", &ui::path(".pact/dev.json"), 9);
+
+  if accounts.is_empty() {
+    return;
+  }
+  ui::print_section("Accounts");
+  if show_secrets {
+    let mut table = ui::Table::new(&["Name", "Account", "Secret"]);
+    for a in accounts {
+      table.row([ui::bold(&a.name), ui::cyan(&a.account), a.secret.clone()]);
+    }
+    for line in table.render_for_width(usize::MAX) {
+      crate::outln!("{line}");
+    }
+  } else {
+    let mut table = ui::Table::new(&["Name", "Account", "Key"]).flex(1);
+    let mut genesis: Vec<&str> = Vec::new();
+    for a in accounts {
+      if is_genesis_sender(&a.name) {
+        genesis.push(&a.name);
+      } else {
+        table.row([
+          ui::bold(&a.name),
+          ui::cyan(&ui::short_hex(&a.account, 12, 8)),
+          ui::dim("hidden (--show-secrets)"),
+        ]);
+      }
+    }
+    if let (Some(&first), Some(&last)) = (genesis.first(), genesis.last()) {
+      let label = if genesis.len() == 1 {
+        first.to_owned()
+      } else {
+        format!("{first}–{}", last.strip_prefix("sender").unwrap_or(last))
+      };
+      let count_word = if genesis.len() == 1 { "account" } else { "accounts" };
+      table.row([
+        ui::bold(&label),
+        format!("{} genesis {count_word}", genesis.len()),
+        ui::dim(".pact/dev.json (--show-secrets)"),
+      ]);
+    }
+    table.print();
   }
 }
 
@@ -384,7 +476,10 @@ fn should_codegen(files: &ProjectFiles) -> bool {
 }
 
 /// The report without the steps that were already in place.
-fn print_changes(report: &Report, style: Style) {
+fn print_changes(report: &Report, section: &str, style: Style) {
+  if style.is_rich_tty() {
+    ui::print_section(section);
+  }
   let changed = Report {
     namespace: report.namespace.clone(),
     outcomes: report
@@ -399,6 +494,7 @@ fn print_changes(report: &Report, style: Style) {
 
 /// What `.pact/dev.json` says of the running network.
 struct Dev<'a> {
+  network: &'a str,
   url: &'a str,
   graphql: Option<&'a str>,
   config: &'a NodeConfig,

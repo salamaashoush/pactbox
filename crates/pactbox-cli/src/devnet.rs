@@ -21,7 +21,7 @@ use crate::dev::{
   process_alive, remove_sqlite, write_atomic,
 };
 use crate::style::Style;
-use crate::{parse_graph, parse_mining};
+use crate::{parse_graph, parse_mining, ui};
 
 /// Default instance name when `--name` is omitted.
 const DEFAULT_INSTANCE: &str = "default";
@@ -50,7 +50,7 @@ pub(crate) enum DevnetCommand {
   /// Show devnet instances, endpoints, live heights, and indexer info.
   Status(StatusArgs),
   /// List configured devnet instances and whether each is running.
-  List,
+  List(ListArgs),
   /// Print or follow a devnet's logs.
   Logs(LogsArgs),
   /// Stop (if running) and wipe persisted chain state, index, and logs.
@@ -197,6 +197,13 @@ pub(crate) struct StopArgs {
 }
 
 #[derive(Args)]
+pub(crate) struct ListArgs {
+  /// Output machine-readable JSON.
+  #[arg(long)]
+  json: bool,
+}
+
+#[derive(Args)]
 pub(crate) struct StatusArgs {
   /// Show only this devnet instance.
   #[arg(long, value_name = "INSTANCE")]
@@ -238,6 +245,14 @@ pub(crate) struct AccountsArgs {
   /// Optional `pact.toml` local network name to include project dev accounts.
   #[arg(long, value_name = "NAME")]
   network: Option<String>,
+
+  /// Show full secret keys (hidden by default on interactive terminals).
+  #[arg(long)]
+  secrets: bool,
+
+  /// Output machine-readable JSON (always includes full keys and secrets).
+  #[arg(long)]
+  json: bool,
 }
 
 #[derive(Args)]
@@ -304,7 +319,7 @@ pub(crate) fn run(command: &DevnetCommand, style: Style) -> ExitCode {
     DevnetCommand::Stop(args) => stop(args, style),
     DevnetCommand::Restart(args) => restart(args, style),
     DevnetCommand::Status(args) => status(args, style),
-    DevnetCommand::List => list(style),
+    DevnetCommand::List(args) => list(args, style),
     DevnetCommand::Logs(args) => logs(args),
     DevnetCommand::Reset(args) => reset(args, style),
     DevnetCommand::Accounts(args) => {
@@ -320,7 +335,11 @@ pub(crate) fn run(command: &DevnetCommand, style: Style) -> ExitCode {
   match outcome {
     Ok(()) => ExitCode::SUCCESS,
     Err(e) => {
-      eprintln!("pact devnet: {e}");
+      if console::colors_enabled_stderr() {
+        ui::print_error(&e);
+      } else {
+        eprintln!("pact devnet: {e}");
+      }
       ExitCode::FAILURE
     },
   }
@@ -741,14 +760,17 @@ fn start(args: &StartArgs, style: Style) -> Result<(), String> {
     if let Err(e) = runtime.save(&dir_clone) {
       eprintln!("pact devnet: warning: {e}");
     }
-    let banner = format_banner(&cfg, &runtime, &seeded_accounts, false, style);
     append_log_banner(
       &log_path_clone,
       &format_banner(&cfg, &runtime, &seeded_accounts, false, Style::plain_uncolored()),
     );
     if !is_daemon {
-      crate::out!("{banner}");
-      crate::outln!("{}", style.dim("Press Ctrl-C to stop. Request logs below:"));
+      if style.is_rich_tty() {
+        print_rich_banner(&cfg, &runtime, &seeded_accounts, false);
+      } else {
+        crate::out!("{}", format_banner(&cfg, &runtime, &seeded_accounts, false, style));
+        crate::outln!("{}", style.dim("Press Ctrl-C to stop. Request logs below:"));
+      }
     }
   });
   runtime_guard.cleanup();
@@ -851,7 +873,11 @@ fn spawn_detached(args: &StartArgs, dir: &Path, style: Style) -> Result<(), Stri
       && runtime.is_running()
     {
       let cfg = DevnetConfig::load(dir).unwrap_or(plan.saved_config);
-      crate::out!("{}", format_banner(&cfg, &runtime, &plan.seeded_accounts, true, style));
+      if style.is_rich_tty() {
+        print_rich_banner(&cfg, &runtime, &plan.seeded_accounts, true);
+      } else {
+        crate::out!("{}", format_banner(&cfg, &runtime, &plan.seeded_accounts, true, style));
+      }
       return Ok(());
     }
     std::thread::sleep(Duration::from_millis(50));
@@ -863,6 +889,83 @@ fn spawn_detached(args: &StartArgs, dir: &Path, style: Style) -> Result<(), Stri
     args.name,
     log_path.display()
   ))
+}
+
+fn print_rich_banner(cfg: &DevnetConfig, runtime: &DevnetRuntime, seeded_accounts: &[String], detached: bool) {
+  let mode = if cfg.persist { "persisted" } else { "ephemeral" };
+  let chain_word = if cfg.chains == 1 { "chain" } else { "chains" };
+  ui::print_header(&format!(
+    "Devnet {}  {}  {}",
+    ui::cyan(&cfg.name),
+    ui::badge_ok("running"),
+    ui::dim(&format!(
+      "{} {chain_word} · {} · {} · {mode}",
+      cfg.chains, cfg.network_id, cfg.mining
+    )),
+  ));
+  let kw = 10;
+  ui::print_kv("Endpoint", &ui::url(&runtime.endpoint), kw);
+  ui::print_kv("Explorer", &ui::url(&format!("{}/explorer", runtime.endpoint)), kw);
+  ui::print_kv(
+    "Pact API",
+    &ui::url(&format!(
+      "{}/chainweb/0.0/{}/chain/0/pact/api/v1",
+      runtime.endpoint, cfg.network_id
+    )),
+    kw,
+  );
+  if cfg.network_id == "evm-development" {
+    ui::print_kv(
+      "EVM RPC",
+      &format!(
+        "{}  {}",
+        ui::url(&format!("{}/evm/20", runtime.endpoint)),
+        ui::dim(".. /evm/24 (chainId 1789..1793)")
+      ),
+      kw,
+    );
+    ui::print_kv(
+      "EVM Acct",
+      &format!(
+        "{}  {}",
+        ui::cyan("0x8849BAbdDcfC1327Ad199877861B577cEBd8A7b6"),
+        ui::dim("(1,000,000 KDA)")
+      ),
+      kw,
+    );
+  }
+  if let Some(gql) = &runtime.graphql {
+    ui::print_kv(
+      "Indexer",
+      &format!(
+        "{}  {}",
+        ui::url(gql),
+        ui::dim(&format!("(REST: {}/stats)", runtime.endpoint))
+      ),
+      kw,
+    );
+  }
+  let accounts_val = if seeded_accounts.is_empty() {
+    format!("{} {}", ui::bold("sender00–09"), ui::dim("funded at genesis"))
+  } else {
+    format!("{} + {}", ui::bold("sender00–09"), seeded_accounts.join(", "))
+  };
+  ui::print_kv("Accounts", &accounts_val, kw);
+  ui::print_kv("Logs", &ui::path(&ui::rel_path(&runtime.log_path)), kw);
+  if detached {
+    ui::print_kv("PID", &ui::number(&runtime.pid.to_string()), kw);
+    let suffix = if cfg.name == DEFAULT_INSTANCE {
+      String::new()
+    } else {
+      format!(" --name {}", cfg.name)
+    };
+    let status_cmd = format!("pact devnet status{suffix}");
+    let logs_cmd = format!("pact devnet logs -f{suffix}");
+    let stop_cmd = format!("pact devnet stop{suffix}");
+    ui::print_next_steps(&[("status", &status_cmd), ("logs", &logs_cmd), ("stop", &stop_cmd)]);
+  } else {
+    crate::outln!("\n{}", ui::info("Press Ctrl-C to stop — request logs below"));
+  }
 }
 
 fn format_banner(
@@ -959,7 +1062,11 @@ fn stop(args: &StopArgs, style: Style) -> Result<(), String> {
   if args.all {
     let names = list_instance_names()?;
     if names.is_empty() {
-      crate::outln!("No devnet instances found.");
+      if style.is_rich_tty() {
+        crate::outln!("{}", ui::info("no devnet instances found"));
+      } else {
+        crate::outln!("No devnet instances found.");
+      }
       return Ok(());
     }
     let mut stopped = 0usize;
@@ -969,7 +1076,11 @@ fn stop(args: &StopArgs, style: Style) -> Result<(), String> {
       }
     }
     if stopped == 0 {
-      crate::outln!("No running devnets to stop.");
+      if style.is_rich_tty() {
+        crate::outln!("{}", ui::info("no running devnets to stop"));
+      } else {
+        crate::outln!("No running devnets to stop.");
+      }
     }
     return Ok(());
   }
@@ -991,7 +1102,17 @@ fn stop_one(name: &str, style: Style, error_if_not_running: bool) -> Result<bool
   if !runtime.is_running() {
     let _ = std::fs::remove_file(&runtime_file);
     if error_if_not_running {
-      crate::outln!("Devnet `{name}` was already stopped (cleaned stale runtime lock).");
+      if style.is_rich_tty() {
+        crate::outln!(
+          "{}",
+          ui::info(&format!(
+            "Devnet {} was already stopped (cleaned stale runtime lock)",
+            ui::cyan(name)
+          ))
+        );
+      } else {
+        crate::outln!("Devnet `{name}` was already stopped (cleaned stale runtime lock).");
+      }
     }
     return Ok(false);
   }
@@ -1010,13 +1131,24 @@ fn stop_one(name: &str, style: Style, error_if_not_running: bool) -> Result<bool
   // Remove ONLY `runtime.json` — keep `config.json` so `status` and `restart`
   // preserve `--persist`, `--chains`, `--port`, and `project_root`.
   let _ = std::fs::remove_file(&runtime_file);
-  crate::outln!(
-    "{} `{}` (pid {}, {})",
-    style.pass("Stopped devnet"),
-    name,
-    runtime.pid,
-    runtime.endpoint
-  );
+  if style.is_rich_tty() {
+    crate::outln!(
+      "{}",
+      ui::success(&format!(
+        "Stopped devnet {}  {}",
+        ui::cyan(name),
+        ui::dim(&format!("(pid {}, {})", runtime.pid, runtime.endpoint))
+      ))
+    );
+  } else {
+    crate::outln!(
+      "{} `{}` (pid {}, {})",
+      style.pass("Stopped devnet"),
+      name,
+      runtime.pid,
+      runtime.endpoint
+    );
+  }
   Ok(true)
 }
 
@@ -1048,24 +1180,52 @@ fn restart(args: &InstanceArg, style: Style) -> Result<(), String> {
   start(&start_args, style)
 }
 
-fn list(style: Style) -> Result<(), String> {
+struct ListEntry {
+  name: String,
+  cfg: Option<DevnetConfig>,
+  rt: Option<DevnetRuntime>,
+  running: bool,
+}
+
+fn list(args: &ListArgs, style: Style) -> Result<(), String> {
   let names = list_instance_names()?;
-  if names.is_empty() {
-    crate::outln!("No devnet instances configured. Start one with `pact devnet start`.");
-    return Ok(());
-  }
+  let mut entries = Vec::with_capacity(names.len());
   for name in names {
     let dir = instance_dir(&name)?;
     let cfg = DevnetConfig::load(&dir);
     let rt = DevnetRuntime::load(&dir);
     let running = rt.as_ref().is_some_and(DevnetRuntime::is_running);
-    let badge = if running {
+    entries.push(ListEntry { name, cfg, rt, running });
+  }
+
+  if args.json {
+    print_list_json(&entries);
+    return Ok(());
+  }
+
+  if entries.is_empty() {
+    if style.is_rich_tty() {
+      crate::outln!("{}", ui::info("no devnets"));
+      ui::print_next_steps(&[("start one", "pact devnet start")]);
+    } else {
+      crate::outln!("No devnet instances configured. Start one with `pact devnet start`.");
+    }
+    return Ok(());
+  }
+
+  if style.is_rich_tty() {
+    print_list_rich(&entries);
+    return Ok(());
+  }
+
+  for entry in entries {
+    let badge = if entry.running {
       style.pass("running")
     } else {
       style.dim("stopped")
     };
-    let detail = match (cfg, rt) {
-      (Some(c), Some(r)) if running => {
+    let detail = match (entry.cfg, entry.rt) {
+      (Some(c), Some(r)) if entry.running => {
         format!(
           "{} ({} chains, `{}`, pid {})",
           r.endpoint, c.chains, c.network_id, r.pid
@@ -1078,12 +1238,61 @@ fn list(style: Style) -> Result<(), String> {
         c.network_id,
         if c.persist { "persisted" } else { "ephemeral" }
       ),
-      (None, Some(r)) if running => format!("{} (pid {})", r.endpoint, r.pid),
+      (None, Some(r)) if entry.running => format!("{} (pid {})", r.endpoint, r.pid),
       _ => "uninitialized".to_owned(),
     };
-    crate::outln!("{name:<14}  [{badge}]  {detail}");
+    crate::outln!("{:<14}  [{badge}]  {detail}", entry.name);
   }
   Ok(())
+}
+
+fn print_list_json(entries: &[ListEntry]) {
+  let devnets: Vec<Value> = entries
+    .iter()
+    .map(|entry| {
+      let mut obj = entry.cfg.as_ref().map_or_else(
+        || json!({ "name": entry.name }),
+        |c| serde_json::to_value(c).unwrap_or_else(|_| json!({ "name": entry.name })),
+      );
+      obj["running"] = json!(entry.running);
+      if let Some(r) = &entry.rt {
+        obj["pid"] = json!(r.pid);
+        obj["port"] = json!(r.port);
+        obj["endpoint"] = json!(r.endpoint);
+      }
+      obj
+    })
+    .collect();
+  let payload = json!({ "devnets": devnets });
+  crate::outln!("{payload:#}");
+}
+
+fn print_list_rich(entries: &[ListEntry]) {
+  ui::print_header("Devnets");
+  let mut table = ui::Table::new(&["Name", "Status", "Endpoint", "Network", "Detail"]).flex(4);
+  for entry in entries {
+    let status = if entry.running {
+      ui::badge_ok("running")
+    } else {
+      ui::badge_fail("stopped")
+    };
+    let (endpoint, network, detail) = match (&entry.cfg, &entry.rt) {
+      (Some(c), Some(r)) if entry.running => (
+        ui::url(&r.endpoint),
+        format!("{} · {} chains", c.network_id, c.chains),
+        ui::dim(&format!("pid {}", r.pid)),
+      ),
+      (Some(c), _) => (
+        ui::dim(&format!("port {}", c.port)),
+        format!("{} · {} chains", c.network_id, c.chains),
+        ui::dim(if c.persist { "persisted" } else { "ephemeral" }),
+      ),
+      (None, Some(r)) if entry.running => (ui::url(&r.endpoint), ui::dim("—"), ui::dim(&format!("pid {}", r.pid))),
+      _ => (ui::dim("—"), ui::dim("—"), ui::dim("uninitialized")),
+    };
+    table.row([ui::bold(&entry.name), status, endpoint, network, detail]);
+  }
+  table.print();
 }
 
 fn status(args: &StatusArgs, style: Style) -> Result<(), String> {
@@ -1127,7 +1336,37 @@ fn status(args: &StatusArgs, style: Style) -> Result<(), String> {
   }
 
   if entries.is_empty() && project_dev.is_none() {
-    crate::outln!("No devnet is running. Start one with `pact devnet start` (or `-d` for background).");
+    if style.is_rich_tty() {
+      crate::outln!("{}", ui::info("no running devnets"));
+      ui::print_next_steps(&[
+        ("start foreground", "pact devnet start"),
+        ("start background", "pact devnet start -d"),
+      ]);
+    } else {
+      crate::outln!("No devnet is running. Start one with `pact devnet start` (or `-d` for background).");
+    }
+    return Ok(());
+  }
+
+  if style.is_rich_tty() {
+    for (idx, entry) in entries.iter().enumerate() {
+      print_status_rich(entry, idx == 0);
+    }
+    if let Some(pdev) = project_dev {
+      let title = format!(
+        "Project ({})  {}  {}",
+        ui::dim("pact dev"),
+        ui::badge_ok("running"),
+        ui::dim(&format!("pid {}", pdev.pid))
+      );
+      if entries.is_empty() {
+        ui::print_header(&title);
+      } else {
+        ui::print_section(&title);
+      }
+      ui::print_kv("Endpoint", &ui::url(&pdev.endpoint), 10);
+      ui::print_kv("Project", &ui::path(&pdev.root), 10);
+    }
     return Ok(());
   }
 
@@ -1211,6 +1450,82 @@ fn print_status_json(entries: &[StatusEntry], project_dev: Option<&DevLockInfo>)
   crate::outln!("{payload:#}");
 }
 
+fn print_status_rich(entry: &StatusEntry, first: bool) {
+  let StatusEntry {
+    name,
+    dir,
+    cfg,
+    rt,
+    running,
+    live,
+  } = entry;
+  let running = *running;
+  let badge = if running {
+    ui::badge_ok("running")
+  } else {
+    ui::badge_fail("stopped")
+  };
+  let pid_part = rt.as_ref().filter(|_| running).map_or_else(String::new, |r| {
+    let uptime = if r.started_at > 0 {
+      format!(" · up {}", format_uptime(unix_now().saturating_sub(r.started_at)))
+    } else {
+      String::new()
+    };
+    format!("  {}", ui::dim(&format!("pid {}{uptime}", r.pid)))
+  });
+  let title = format!("Devnet {}  {badge}{pid_part}", ui::cyan(name));
+  if first {
+    ui::print_header(&title);
+  } else {
+    ui::print_section(&title);
+  }
+  if let Some(c) = cfg {
+    let kw = 10;
+    let endpoint = rt
+      .as_ref()
+      .map_or_else(|| format!("http://127.0.0.1:{}", c.port), |r| r.endpoint.clone());
+    let chain_word = if c.chains == 1 { "chain" } else { "chains" };
+    ui::print_kv(
+      "Endpoint",
+      &format!(
+        "{}  {}",
+        ui::url(&endpoint),
+        ui::dim(&format!("({} {chain_word} · {})", c.chains, c.network_id))
+      ),
+      kw,
+    );
+    if running {
+      ui::print_kv("Explorer", &ui::url(&format!("{endpoint}/explorer")), kw);
+    }
+    if let Some(info) = live {
+      let mut parts = vec![c.mining.clone()];
+      if let Some(h) = info.height {
+        parts.push(format!("cut height {}", ui::number(&ui::format_int(h))));
+      }
+      if let Some(txs) = info.tx_count {
+        parts.push(format!("{} indexed txs", ui::number(&ui::format_int(txs))));
+      }
+      ui::print_kv("Mining", &parts.join(&ui::dim(" · ")), kw);
+    }
+    if let Some(gql) = rt.as_ref().and_then(|r| r.graphql.as_ref()) {
+      ui::print_kv("Indexer", &ui::url(gql), kw);
+    }
+    let log_path = rt
+      .as_ref()
+      .map_or_else(|| dir.join("devnet.log"), |r| r.log_path.clone());
+    ui::print_kv(
+      "Storage",
+      &format!(
+        "{}  {}  {}",
+        if c.persist { "persisted" } else { "ephemeral" },
+        ui::dim("·"),
+        ui::path(&ui::rel_path(&log_path))
+      ),
+      kw,
+    );
+  }
+}
+
 fn print_status(entry: &StatusEntry, style: Style) {
   let StatusEntry {
     name,
@@ -1269,6 +1584,14 @@ fn print_status(entry: &StatusEntry, style: Style) {
 }
 
 fn show_accounts(args: &AccountsArgs, style: Style) {
+  if args.json {
+    show_accounts_json(args);
+    return;
+  }
+  if style.is_rich_tty() {
+    show_accounts_rich(args);
+    return;
+  }
   crate::outln!("{}", style.pass("Genesis accounts (funded on all chains):"));
   for i in 0..10 {
     let label = format!("sender{i:02}");
@@ -1276,18 +1599,113 @@ fn show_accounts(args: &AccountsArgs, style: Style) {
       crate::outln!("  {label}    public {}  secret {}", kp.public, kp.secret);
     }
   }
-  if let Ok(cwd) = std::env::current_dir()
-    && let Some(root) = find_root(&cwd)
-    && let Ok(files) = ProjectFiles::load(&root)
-    && let Ok(name) = select_manifest_network(&files.manifest, args.network.as_deref(), true)
-    && let Some(net) = files.manifest.networks.get(&name)
+  if let Some((name, derived)) = load_project_accounts(args.network.as_deref())
+    && !derived.is_empty()
   {
-    let project = files.manifest.project.as_ref().map_or("", |p| p.name.as_str());
-    let derived = dev_accounts(project, net);
-    if !derived.is_empty() {
-      crate::outln!("\n{}", style.pass(&format!("Project accounts ({name}):")));
-      for a in &derived {
-        crate::outln!("  {:<10}  {}  secret {}", a.name, a.account, a.secret);
+    crate::outln!("\n{}", style.pass(&format!("Project accounts ({name}):")));
+    for a in &derived {
+      crate::outln!("  {:<10}  {}  secret {}", a.name, a.account, a.secret);
+    }
+  }
+}
+
+fn load_project_accounts(network: Option<&str>) -> Option<(String, Vec<pactbox_project::DevAccount>)> {
+  let cwd = std::env::current_dir().ok()?;
+  let root = find_root(&cwd)?;
+  let files = ProjectFiles::load(&root).ok()?;
+  let name = select_manifest_network(&files.manifest, network, true).ok()?;
+  let net = files.manifest.networks.get(&name)?;
+  let project = files.manifest.project.as_ref().map_or("", |p| p.name.as_str());
+  Some((name, dev_accounts(project, net)))
+}
+
+fn is_genesis_sender(name: &str) -> bool {
+  name
+    .strip_prefix("sender")
+    .is_some_and(|rest| rest.len() == 2 && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn show_accounts_json(args: &AccountsArgs) {
+  let genesis: Vec<Value> = (0..10)
+    .filter_map(|i| {
+      let label = format!("sender{i:02}");
+      pactbox_project::DevAccount::genesis(&label).map(|kp| {
+        json!({
+          "name": kp.name,
+          "account": kp.account,
+          "public": kp.public,
+          "secret": kp.secret,
+          "scheme": kp.scheme.name(),
+        })
+      })
+    })
+    .collect();
+  let mut payload = json!({ "genesis": genesis });
+  if let Some((name, derived)) = load_project_accounts(args.network.as_deref()) {
+    let project: Vec<Value> = derived
+      .iter()
+      .filter(|a| !is_genesis_sender(&a.name))
+      .map(|a| {
+        json!({
+          "name": a.name,
+          "account": a.account,
+          "public": a.public,
+          "secret": a.secret,
+          "scheme": a.scheme.name(),
+        })
+      })
+      .collect();
+    payload["network"] = json!(name);
+    payload["project"] = json!(project);
+  }
+  crate::outln!("{payload:#}");
+}
+
+fn show_accounts_rich(args: &AccountsArgs) {
+  ui::print_header("Genesis Accounts");
+  if args.secrets {
+    let mut table = ui::Table::new(&["Name", "Public", "Secret"]);
+    for i in 0..10 {
+      let label = format!("sender{i:02}");
+      if let Some(kp) = pactbox_project::DevAccount::genesis(&label) {
+        table.row([ui::bold(&label), ui::cyan(&kp.public), kp.secret]);
+      }
+    }
+    for line in table.render_for_width(usize::MAX) {
+      crate::outln!("{line}");
+    }
+  } else {
+    let mut table = ui::Table::new(&["Name", "Account", "Key"]).flex(1);
+    table.row([
+      ui::bold("sender00–09"),
+      "10 genesis accounts (funded on all chains)".to_owned(),
+      ui::dim("hidden (--secrets)"),
+    ]);
+    table.print();
+  }
+
+  if let Some((name, derived)) = load_project_accounts(args.network.as_deref()) {
+    let project_only: Vec<_> = derived.into_iter().filter(|a| !is_genesis_sender(&a.name)).collect();
+    if !project_only.is_empty() {
+      ui::print_section(&format!("Project Accounts ({name})"));
+      if args.secrets {
+        let mut table = ui::Table::new(&["Name", "Account", "Secret"]);
+        for a in &project_only {
+          table.row([ui::bold(&a.name), ui::cyan(&a.account), a.secret.clone()]);
+        }
+        for line in table.render_for_width(usize::MAX) {
+          crate::outln!("{line}");
+        }
+      } else {
+        let mut table = ui::Table::new(&["Name", "Account", "Key"]).flex(1);
+        for a in &project_only {
+          table.row([
+            ui::bold(&a.name),
+            ui::cyan(&ui::short_hex(&a.account, 12, 8)),
+            ui::dim("hidden (--secrets)"),
+          ]);
+        }
+        table.print();
       }
     }
   }
@@ -1384,7 +1802,11 @@ fn reset(args: &ResetArgs, style: Style) -> Result<(), String> {
   if dir.exists() {
     std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
   }
-  crate::outln!("{} `{}`", style.pass("Reset devnet"), args.name);
+  if style.is_rich_tty() {
+    crate::outln!("{}", ui::success(&format!("Reset devnet {}", ui::cyan(&args.name))));
+  } else {
+    crate::outln!("{} `{}`", style.pass("Reset devnet"), args.name);
+  }
   if args.start {
     let start_args = match saved {
       Some(cfg) => cfg.to_start_args(true),
@@ -1570,14 +1992,25 @@ fn mine(args: &MineArgs, style: Style) -> Result<(), String> {
   if !(200..300).contains(&status) {
     return Err(format!("POST /make-blocks failed (HTTP {status}): {resp}"));
   }
-  crate::outln!(
-    "{} {} {} across {} {}",
-    style.pass("Mined"),
-    args.count,
-    if args.count == 1 { "block" } else { "blocks" },
-    all_chains.len(),
-    if all_chains.len() == 1 { "chain" } else { "chains" },
-  );
+  let block_word = if args.count == 1 { "block" } else { "blocks" };
+  let chain_word = if all_chains.len() == 1 { "chain" } else { "chains" };
+  if style.is_rich_tty() {
+    crate::outln!(
+      "{}",
+      ui::success(&format!(
+        "Mined {} {block_word} across {} {chain_word}",
+        ui::number(&args.count.to_string()),
+        ui::number(&all_chains.len().to_string()),
+      ))
+    );
+  } else {
+    crate::outln!(
+      "{} {} {block_word} across {} {chain_word}",
+      style.pass("Mined"),
+      args.count,
+      all_chains.len(),
+    );
+  }
   Ok(())
 }
 
@@ -1588,7 +2021,11 @@ fn snapshot(args: &TargetArgs, style: Style) -> Result<(), String> {
     .get("id")
     .and_then(Value::as_u64)
     .ok_or_else(|| format!("unexpected response from /dev/snapshot: {resp}"))?;
-  crate::outln!("{} {id}", style.pass("Snapshot"));
+  if style.is_rich_tty() {
+    crate::outln!("{}", ui::success(&format!("Snapshot {}", ui::number(&id.to_string()))));
+  } else {
+    crate::outln!("{} {id}", style.pass("Snapshot"));
+  }
   Ok(())
 }
 
@@ -1596,7 +2033,14 @@ fn revert(args: &RevertArgs, style: Style) -> Result<(), String> {
   let endpoint = resolve_target_endpoint(&args.target)?;
   let body = json!({ "id": args.id }).to_string();
   let _ = http_json("POST", &endpoint, "/dev/revert", Some(&body))?;
-  crate::outln!("{} {}", style.pass("Reverted to snapshot"), args.id);
+  if style.is_rich_tty() {
+    crate::outln!(
+      "{}",
+      ui::success(&format!("Reverted to snapshot {}", ui::number(&args.id.to_string())))
+    );
+  } else {
+    crate::outln!("{} {}", style.pass("Reverted to snapshot"), args.id);
+  }
   Ok(())
 }
 
@@ -1614,7 +2058,14 @@ fn time_control(args: &TimeArgs, style: Style) -> Result<(), String> {
     .get("time")
     .and_then(Value::as_i64)
     .ok_or_else(|| format!("unexpected response from /dev/time: {resp}"))?;
-  crate::outln!("{} {time} µs", style.pass("Devnet clock:"));
+  if style.is_rich_tty() {
+    crate::outln!(
+      "{}",
+      ui::success(&format!("Devnet clock: {} µs", ui::number(&time.to_string())))
+    );
+  } else {
+    crate::outln!("{} {time} µs", style.pass("Devnet clock:"));
+  }
   Ok(())
 }
 

@@ -24,6 +24,7 @@ use crate::check::{
   format_target_diagnostic, human, project_default_target, resolve_language, target_diagnostic_to_json,
 };
 use crate::style::Style;
+use crate::ui;
 
 #[derive(Args)]
 pub(crate) struct BuildArgs {
@@ -242,14 +243,15 @@ fn emit_build_success(
   style: Style,
 ) {
   if !as_json {
+    let err_style = style.for_stderr();
     for d in &checked.analysis.diagnostics {
       if d.severity == Severity::Warning {
-        eprintln!("{}", human(file_display, d, style));
+        eprintln!("{}", human(file_display, d, err_style));
       }
     }
     for d in &checked.target_diagnostics {
       if d.severity != DiagnosticSeverity::Error {
-        eprintln!("{}", format_target_diagnostic(file_display, d, style));
+        eprintln!("{}", format_target_diagnostic(file_display, d, err_style));
       }
     }
   }
@@ -280,6 +282,23 @@ fn emit_build_success(
         "artifacts": artifacts_json,
         "diagnostics": warnings_json,
       })
+    );
+  } else if style.is_rich_tty() {
+    ui::print_header(&format!("Build {} ({resolved_target})", module_names.join(", ")));
+    let mut table = ui::Table::new(&["Artifact", "Size"]).flex(0).right_align(1);
+    for art in written {
+      let size = u64::try_from(art.bytes).unwrap_or(u64::MAX);
+      table.row([ui::path(&ui::rel_path(&art.full)), ui::format_bytes(size)]);
+    }
+    table.print();
+    crate::outln!(
+      "{}",
+      ui::success(&format!(
+        "built {} for `{resolved_target}` ({} artifact{})",
+        module_names.join(", "),
+        written.len(),
+        if written.len() == 1 { "" } else { "s" }
+      ))
     );
   } else {
     crate::outln!(
@@ -423,11 +442,12 @@ fn fail_diagnostics(
       })
     );
   } else {
+    let err_style = style.for_stderr();
     for d in check_diags {
-      eprintln!("{}", human(file, d, style));
+      eprintln!("{}", human(file, d, err_style));
     }
     for d in target_diags {
-      eprintln!("{}", format_target_diagnostic(file, d, style));
+      eprintln!("{}", format_target_diagnostic(file, d, err_style));
     }
   }
   ExitCode::FAILURE

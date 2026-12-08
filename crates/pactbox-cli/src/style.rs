@@ -1,17 +1,20 @@
-//! Terminal colours, used only on a stream that is a terminal and only when
-//! `NO_COLOR` is unset.
+//! Stream-aware terminal colours, synchronized with [`crate::ui`] policy
+//! (`--color`, `NO_COLOR`, `CLICOLOR_FORCE`, and agent-session detection).
 
-use std::io::IsTerminal;
+use crate::ui;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Style {
   out: bool,
   err: bool,
+  rich: bool,
 }
 
 const RED: &str = "\x1b[1;31m";
 const GREEN: &str = "\x1b[1;32m";
 const YELLOW: &str = "\x1b[1;33m";
+const CYAN: &str = "\x1b[36m";
+const BOLD: &str = "\x1b[1m";
 const DIM: &str = "\x1b[2m";
 const RESET: &str = "\x1b[0m";
 
@@ -25,20 +28,35 @@ fn paint(on: bool, code: &str, text: &str) -> String {
 
 impl Style {
   pub(crate) fn detect() -> Self {
-    let allowed = std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
     Self {
-      out: allowed && std::io::stdout().is_terminal(),
-      err: allowed && std::io::stderr().is_terminal(),
+      out: console::colors_enabled(),
+      err: console::colors_enabled_stderr(),
+      rich: ui::is_rich_tty(),
     }
   }
 
   pub(crate) const fn plain_uncolored() -> Self {
-    Self { out: false, err: false }
+    Self {
+      out: false,
+      err: false,
+      rich: false,
+    }
   }
 
   #[cfg(test)]
   pub(crate) fn plain() -> Self {
     Self::plain_uncolored()
+  }
+
+  /// Returns a `Style` whose `out` stream mirrors `self.err` so formatters
+  /// targeting stderr (such as `check::human` called from `build` / `zk`)
+  /// respect stderr's TTY state instead of stdout's.
+  pub(crate) const fn for_stderr(self) -> Self {
+    Self {
+      out: self.err,
+      err: self.err,
+      rich: self.err && self.rich,
+    }
   }
 
   /// For stderr.
@@ -74,11 +92,24 @@ impl Style {
     paint(self.out, YELLOW, text)
   }
 
+  pub(crate) fn cyan(self, text: &str) -> String {
+    paint(self.out, CYAN, text)
+  }
+
+  pub(crate) fn bold(self, text: &str) -> String {
+    paint(self.out, BOLD, text)
+  }
+
   pub(crate) fn dim(self, text: &str) -> String {
     paint(self.out, DIM, text)
   }
 
   pub(crate) const fn colors_stdout(self) -> bool {
     self.out
+  }
+
+  /// True when structured rich TTY formatting (tables, banners, badges) is active.
+  pub(crate) const fn is_rich_tty(self) -> bool {
+    self.rich
   }
 }

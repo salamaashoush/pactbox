@@ -13,6 +13,8 @@ use pactbox_packages::{
 };
 use pactbox_project::{Dependency, GitPin, MANIFEST, Manifest, find_root};
 
+use crate::ui;
+
 #[derive(Args)]
 pub(crate) struct AddArgs {
   /// The dependency's name, its package's `[package].name`.
@@ -51,7 +53,7 @@ pub(crate) struct UpdateArgs {
 }
 
 fn fail(e: impl std::fmt::Display) -> ExitCode {
-  eprintln!("pact: {e}");
+  ui::print_error(&e.to_string());
   ExitCode::FAILURE
 }
 
@@ -115,6 +117,22 @@ fn report(resolution: &Resolution) {
   }
 }
 
+fn report_rich(header: &str, empty_note: Option<&str>, resolution: &Resolution) {
+  crate::outln!("{}", ui::success(header));
+  if resolution.packages.is_empty() {
+    if let Some(note) = empty_note {
+      crate::outln!("{}", ui::info(note));
+    }
+    return;
+  }
+  let mut table = ui::Table::new(&["Package", "Version", "Source"]).flex(2);
+  for r in &resolution.packages {
+    let version = r.locked.version.as_deref().map_or_else(|| ui::dim("—"), ui::cyan);
+    table.row([ui::bold(r.name()), version, ui::dim(&r.locked.source.to_string())]);
+  }
+  table.print();
+}
+
 pub(crate) fn add(args: &AddArgs) -> ExitCode {
   let run = || -> Result<(), String> {
     let root = project_root()?;
@@ -123,8 +141,12 @@ pub(crate) fn add(args: &AddArgs) -> ExitCode {
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let edited = add_dependency(&text, &args.name, &dependency)?;
     let resolution = resolve_and_write(&root, Some(&edited), &Mode::Normal)?;
-    crate::outln!("Added {}; the project now depends on:", args.name);
-    report(&resolution);
+    if ui::is_rich_tty() {
+      report_rich(&format!("added `{}`", args.name), None, &resolution);
+    } else {
+      crate::outln!("Added {}; the project now depends on:", args.name);
+      report(&resolution);
+    }
     Ok(())
   };
   run().map_or_else(fail, |()| ExitCode::SUCCESS)
@@ -137,8 +159,16 @@ pub(crate) fn remove(args: &RemoveArgs) -> ExitCode {
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let edited = remove_dependency(&text, &args.name)?;
     let resolution = resolve_and_write(&root, Some(&edited), &Mode::Normal)?;
-    crate::outln!("Removed {}; the project now depends on:", args.name);
-    report(&resolution);
+    if ui::is_rich_tty() {
+      report_rich(
+        &format!("removed `{}`", args.name),
+        Some("no dependencies remaining"),
+        &resolution,
+      );
+    } else {
+      crate::outln!("Removed {}; the project now depends on:", args.name);
+      report(&resolution);
+    }
     Ok(())
   };
   run().map_or_else(fail, |()| ExitCode::SUCCESS)
@@ -150,8 +180,12 @@ pub(crate) fn update(args: &UpdateArgs) -> ExitCode {
     let names: BTreeSet<String> = args.names.iter().cloned().collect();
     let mode = Mode::Update((!names.is_empty()).then_some(names));
     let resolution = resolve_and_write(&root, None, &mode)?;
-    crate::outln!("Updated pact.lock:");
-    report(&resolution);
+    if ui::is_rich_tty() {
+      report_rich("updated pact.lock", Some("no dependencies"), &resolution);
+    } else {
+      crate::outln!("Updated pact.lock:");
+      report(&resolution);
+    }
     Ok(())
   };
   run().map_or_else(fail, |()| ExitCode::SUCCESS)
@@ -169,8 +203,16 @@ pub(crate) fn vendor() -> ExitCode {
     let resolution = resolve(&root, &manifest, lock.as_ref(), &mut fetch, &Mode::Normal).map_err(|e| e.to_string())?;
     user.vendor(&resolution, &Cache::new(root.join(VENDOR)))?;
     write_lock(&root, &resolution.lock)?;
-    crate::outln!("Vendored into {VENDOR}/; pact now reads these packages from there:");
-    report(&resolution);
+    if ui::is_rich_tty() {
+      report_rich(
+        &format!("vendored into {VENDOR}/"),
+        Some("no dependencies to vendor"),
+        &resolution,
+      );
+    } else {
+      crate::outln!("Vendored into {VENDOR}/; pact now reads these packages from there:");
+      report(&resolution);
+    }
     Ok(())
   };
   run().map_or_else(fail, |()| ExitCode::SUCCESS)

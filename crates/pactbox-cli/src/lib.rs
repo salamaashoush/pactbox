@@ -26,6 +26,7 @@ mod signals;
 mod style;
 mod test;
 pub mod test_host;
+mod ui;
 mod verify;
 mod zk;
 
@@ -65,8 +66,23 @@ pub(crate) use out;
 static VERSION: LazyLock<String> = LazyLock::new(|| format!("{} (Pact {PACT_VERSION})", env!("CARGO_PKG_VERSION")));
 
 #[derive(Parser)]
-#[command(name = "pact", version = VERSION.as_str(), about = "Run, test and explore Pact code", arg_required_else_help = true)]
+#[command(
+  name = "pact",
+  version = VERSION.as_str(),
+  about = "Run, test and explore Pact code",
+  arg_required_else_help = true,
+  styles = ui::clap_styles(),
+  max_term_width = 100
+)]
 struct Cli {
+  /// When to use terminal colours: auto, always, or never.
+  #[arg(long, value_enum, global = true, default_value_t = ui::ColorMode::Auto, help_heading = "Global")]
+  color: ui::ColorMode,
+
+  /// Suppress incidental notes and hints.
+  #[arg(short, long, global = true, help_heading = "Global")]
+  quiet: bool,
+
   #[command(subcommand)]
   command: Command,
 }
@@ -466,6 +482,7 @@ where
 }
 
 fn dispatch(cli: Cli) -> ExitCode {
+  ui::init(cli.color, cli.quiet);
   let style = Style::detect();
   match cli.command {
     Command::Repl(session) => interactive::run(session.config(false), style),

@@ -16,6 +16,7 @@ use serde_json::json;
 
 use crate::SessionArgs;
 use crate::style::Style;
+use crate::ui;
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Solver {
@@ -149,6 +150,26 @@ fn to_json(report: &VerifyReport, file: &Path, setup: Option<&Path>) -> serde_js
   })
 }
 
+fn render_rich(report: &VerifyReport) {
+  for l in &report.lines {
+    let loc = match &l.span {
+      Some(s) => ui::dim(&format!("{}:{}:{}:", s.source, s.start.line + 1, s.start.col)),
+      None => ui::dim(":"),
+    };
+    let label = match l.kind {
+      LineKind::Failure => ui::red("OutputFailure"),
+      LineKind::Warning => ui::yellow("OutputWarning"),
+    };
+    crate::outln!("{loc}{label}: {}", l.text);
+  }
+  let summary = report.summary();
+  if report.failed() {
+    crate::outln!("{}", ui::failure(&ui::red(&summary)));
+  } else {
+    crate::outln!("{}", ui::success(&ui::green(&summary)));
+  }
+}
+
 pub(crate) fn run(args: &VerifyArgs, style: Style) -> ExitCode {
   let options = args.options();
   if let Err(e) = solver_found(&options) {
@@ -197,6 +218,7 @@ pub(crate) fn run(args: &VerifyArgs, style: Style) -> ExitCode {
       }
       failed |= report.failed();
       match args.format {
+        Format::Human if style.is_rich_tty() => render_rich(&report),
         Format::Human => crate::out!("{}", report.render()),
         Format::Json => reports.push(to_json(&report, file, setup.as_deref())),
       }

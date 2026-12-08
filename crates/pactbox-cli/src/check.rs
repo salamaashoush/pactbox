@@ -14,6 +14,7 @@ use pactbox_target::{DiagnosticSeverity, TargetDiagnostic, TargetId, module_uses
 use serde_json::json;
 
 use crate::style::Style;
+use crate::ui;
 
 #[derive(Args)]
 pub(crate) struct CheckArgs {
@@ -163,7 +164,24 @@ pub(crate) fn run(args: &CheckArgs, style: Style) -> ExitCode {
           crate::outln!("{}", format_target_diagnostic(&report.path, d, style));
         }
       }
-      if errors + warnings > 0 {
+      if style.is_rich_tty() {
+        if errors + warnings == 0 {
+          if !unreadable {
+            crate::outln!("{}", ui::success("0 errors, 0 warnings"));
+          }
+        } else {
+          let summary = format!(
+            "{errors} error{}, {warnings} warning{}",
+            plural(errors),
+            plural(warnings)
+          );
+          if errors > 0 {
+            crate::outln!("{}", ui::failure(&summary));
+          } else {
+            crate::outln!("{}", ui::warning(&summary));
+          }
+        }
+      } else if errors + warnings > 0 {
         eprintln!(
           "{} error{}, {warnings} warning{}",
           errors,
@@ -219,9 +237,10 @@ pub(crate) fn format_target_diagnostic(fallback_path: &str, d: &TargetDiagnostic
     },
     None => fallback_path.to_owned(),
   };
+  let code = style.cyan(&format!("[{}]", d.code));
   match &d.hint {
-    Some(hint) => format!("{loc}: {severity}[{}]: {message}\n  hint: {hint}", d.code),
-    None => format!("{loc}: {severity}[{}]: {message}", d.code),
+    Some(hint) => format!("{loc}: {severity}{code}: {message}\n  {} {hint}", style.cyan("hint:")),
+    None => format!("{loc}: {severity}{code}: {message}"),
   }
 }
 

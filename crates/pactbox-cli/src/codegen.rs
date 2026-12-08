@@ -12,6 +12,9 @@ use pactbox_codegen::{HEADER, Options};
 use pactbox_packages::PackageHost;
 use pactbox_project::CodegenRuntime;
 use pactbox_repl::check::{Disk, Host};
+use serde_json::json;
+
+use crate::ui;
 
 #[derive(Args)]
 pub(crate) struct CodegenArgs {
@@ -34,6 +37,10 @@ pub(crate) struct CodegenArgs {
   /// `@pactbox/node`; `[codegen] runtime` by default.
   #[arg(long, value_enum)]
   runtime: Option<Runtime>,
+
+  /// Emit a machine-readable JSON codegen report.
+  #[arg(long)]
+  json: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -47,7 +54,11 @@ pub(crate) fn run(args: &CodegenArgs) -> ExitCode {
     Ok(true) => ExitCode::SUCCESS,
     Ok(false) => ExitCode::FAILURE,
     Err(e) => {
-      eprintln!("pact: {e}");
+      if args.json {
+        crate::outln!("{}", json!({ "ok": false, "error": e, "changes": [], "errors": [] }));
+      } else {
+        ui::print_error(&e);
+      }
       ExitCode::FAILURE
     },
   }
@@ -61,6 +72,36 @@ pub(crate) struct SyncOptions<'a> {
   pub(crate) verbose: bool,
 }
 
+#[derive(Clone, Copy)]
+enum ChangeAction {
+  Wrote,
+  Removed,
+  OutOfDate,
+}
+
+impl ChangeAction {
+  const fn as_str(self) -> &'static str {
+    match self {
+      Self::Wrote => "wrote",
+      Self::Removed => "removed",
+      Self::OutOfDate => "out_of_date",
+    }
+  }
+}
+
+struct SyncChange {
+  relative: String,
+  full: PathBuf,
+  action: ChangeAction,
+}
+
+struct SyncReport {
+  ok: bool,
+  out_dir: PathBuf,
+  changes: Vec<SyncChange>,
+  errors: Vec<String>,
+}
+
 fn codegen(args: &CodegenArgs) -> Result<bool, String> {
   let project = crate::deploy::project()?;
   let runtime = match args.runtime {
@@ -68,17 +109,88 @@ fn codegen(args: &CodegenArgs) -> Result<bool, String> {
     Some(Runtime::Node) => Some(CodegenRuntime::Node),
     None => None,
   };
-  let (ok, _) = sync_project(
+  let report = sync_project_inner(
     &project,
     &SyncOptions {
       out_override: args.out.as_deref(),
       declared_only: args.declared_only,
       runtime,
       check: args.check,
-      verbose: true,
+      verbose: false,
     },
   )?;
-  Ok(ok)
+  emit_codegen_report(args, &report);
+  Ok(report.ok)
+}
+
+fn emit_codegen_report(args: &CodegenArgs, report: &SyncReport) {
+  if args.json {
+    let changes: Vec<serde_json::Value> = report
+      .changes
+      .iter()
+      .map(|c| {
+        json!({
+          "path": c.relative,
+          "output_path": c.full.to_string_lossy(),
+          "action": c.action.as_str(),
+        })
+      })
+      .collect();
+    crate::outln!(
+      "{}",
+      json!({
+        "ok": report.ok,
+        "check": args.check,
+        "out": report.out_dir.to_string_lossy(),
+        "changes": changes,
+        "errors": report.errors,
+      })
+    );
+    return;
+  }
+
+  if ui::is_rich_tty() {
+    for e in &report.errors {
+      ui::print_error(e);
+    }
+    if report.changes.is_empty() {
+      if report.errors.is_empty() {
+        crate::outln!("{}", ui::success("TypeScript bindings up to date"));
+      }
+      return;
+    }
+    ui::print_header("Codegen");
+    let col = if args.check { "Status" } else { "Action" };
+    let mut table = ui::Table::new(&["File", col]).flex(0);
+    for c in &report.changes {
+      let action = match c.action {
+        ChangeAction::Wrote => ui::green("wrote"),
+        ChangeAction::Removed => ui::yellow("removed"),
+        ChangeAction::OutOfDate => ui::yellow("out of date"),
+      };
+      table.row([ui::path(&ui::rel_path(&c.full)), action]);
+    }
+    table.print();
+    let count = report.changes.len();
+    let plural = if count == 1 { "" } else { "s" };
+    if args.check {
+      crate::outln!("{}", ui::failure(&format!("{count} file{plural} out of date")));
+    } else if report.errors.is_empty() {
+      crate::outln!("{}", ui::success(&format!("{count} file{plural} updated")));
+    }
+    return;
+  }
+
+  for e in &report.errors {
+    eprintln!("pact: {e}");
+  }
+  for c in &report.changes {
+    match c.action {
+      ChangeAction::OutOfDate => eprintln!("pact: {} is out of date", c.full.display()),
+      ChangeAction::Wrote => crate::outln!("wrote {}", c.full.display()),
+      ChangeAction::Removed => crate::outln!("removed {}", c.full.display()),
+    }
+  }
 }
 
 /// Generates TypeScript for `project` and writes only files whose content
@@ -88,6 +200,28 @@ pub(crate) fn sync_project(
   project: &pactbox_project::ProjectFiles,
   opts: &SyncOptions<'_>,
 ) -> Result<(bool, Vec<String>), String> {
+  let report = sync_project_inner(project, opts)?;
+  for e in &report.errors {
+    eprintln!("pact: {e}");
+  }
+  if opts.check {
+    for c in &report.changes {
+      eprintln!("pact: {} is out of date", c.full.display());
+    }
+  } else if opts.verbose {
+    for c in &report.changes {
+      match c.action {
+        ChangeAction::Wrote => crate::outln!("wrote {}", c.full.display()),
+        ChangeAction::Removed => crate::outln!("removed {}", c.full.display()),
+        ChangeAction::OutOfDate => {},
+      }
+    }
+  }
+  let paths = report.changes.into_iter().map(|c| c.relative).collect();
+  Ok((report.ok, paths))
+}
+
+fn sync_project_inner(project: &pactbox_project::ProjectFiles, opts: &SyncOptions<'_>) -> Result<SyncReport, String> {
   let resolution = pactbox_packages::locked(&project.root)?;
   if resolution.is_none() && !project.manifest.dependencies.is_empty() {
     return Err("pact.toml declares dependencies, but pact.lock is missing; run `pact update` first".to_owned());
@@ -107,38 +241,56 @@ pub(crate) fn sync_project(
     declared_only: opts.declared_only,
     runtime: opts.runtime.unwrap_or(project.manifest.codegen.runtime),
   };
-  let (files, errors) = generate(project, host, &bound, options);
-  for e in &errors {
-    eprintln!("pact: {e}");
-  }
+  let (files, raw_errors) = generate(project, host, &bound, options);
+  let errors: Vec<String> = raw_errors.into_iter().map(|e| e.to_string()).collect();
   let out = opts
     .out_override
     .map_or_else(|| project.root.join(&project.manifest.codegen.out), Path::to_path_buf);
   let stale = stale(&out, &files);
+  let mut changes = Vec::with_capacity(stale.len());
   if opts.check {
-    for path in &stale {
-      eprintln!("pact: {} is out of date", out.join(path).display());
+    for path in stale {
+      let full = out.join(&path);
+      changes.push(SyncChange {
+        relative: path,
+        full,
+        action: ChangeAction::OutOfDate,
+      });
     }
-    return Ok((errors.is_empty() && stale.is_empty(), stale));
+    return Ok(SyncReport {
+      ok: errors.is_empty() && changes.is_empty(),
+      out_dir: out,
+      changes,
+      errors,
+    });
   }
-  for path in &stale {
-    let file = out.join(path);
-    let Some(text) = files.get(path) else {
+  for path in stale {
+    let file = out.join(&path);
+    let Some(text) = files.get(&path) else {
       std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-      if opts.verbose {
-        crate::outln!("removed {}", file.display());
-      }
+      changes.push(SyncChange {
+        relative: path,
+        full: file,
+        action: ChangeAction::Removed,
+      });
       continue;
     };
     if let Some(dir) = file.parent() {
       std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
-    if opts.verbose {
-      crate::outln!("wrote {}", file.display());
-    }
+    changes.push(SyncChange {
+      relative: path,
+      full: file,
+      action: ChangeAction::Wrote,
+    });
   }
-  Ok((errors.is_empty(), stale))
+  Ok(SyncReport {
+    ok: errors.is_empty(),
+    out_dir: out,
+    changes,
+    errors,
+  })
 }
 
 /// The paths under `out` that differ from `files`: missing or other text,

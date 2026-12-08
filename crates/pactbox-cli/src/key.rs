@@ -8,8 +8,11 @@ use std::process::ExitCode;
 use clap::Subcommand;
 use pactbox_api::{Scheme, SigningKey, signing_scheme};
 use pactbox_crypto::decode_base16;
-use pactbox_project::{Key, Keystore, keychain};
+use pactbox_project::{Key, Keystore, StoredKey, keychain};
 use pactbox_value::json::Json;
+use serde_json::json;
+
+use crate::ui;
 
 #[derive(Subcommand)]
 pub(crate) enum KeyCommand {
@@ -26,7 +29,11 @@ pub(crate) enum KeyCommand {
   Import { name: String, file: PathBuf },
   /// The keystore's keys, each with its scheme and its public key as a
   /// keyset holds it.
-  List,
+  List {
+    /// Print the keys as JSON.
+    #[arg(long)]
+    json: bool,
+  },
   /// A key's public key as a keyset holds it (`q` and hex for SLH-DSA), or
   /// with --secret its secret key once the passphrase is given.
   Export {
@@ -103,60 +110,128 @@ pub(crate) fn key_file(path: &Path) -> Result<SigningKey, String> {
   Ok(key)
 }
 
+fn print_stored_key(verb: &str, stored: &StoredKey) {
+  if ui::is_rich_tty() {
+    crate::outln!("{}", ui::success(&format!("{verb} key `{}`", stored.name)));
+    ui::print_kv("Name", &ui::bold(&stored.name), 12);
+    ui::print_kv("Scheme", &ui::cyan(stored.scheme.name()), 12);
+    ui::print_kv("Public key", &stored.keyset_key(), 12);
+  } else {
+    crate::outln!("{}  {}", stored.name, stored.keyset_key());
+  }
+}
+
+fn print_key_list(keys: &[StoredKey], as_json: bool) {
+  if as_json {
+    let entries: Vec<serde_json::Value> = keys
+      .iter()
+      .map(|k| {
+        json!({
+          "name": k.name,
+          "scheme": k.scheme.name(),
+          "public": k.public,
+          "keyset_key": k.keyset_key(),
+        })
+      })
+      .collect();
+    crate::outln!("{}", serde_json::Value::Array(entries));
+    return;
+  }
+  if ui::is_rich_tty() {
+    if keys.is_empty() {
+      crate::outln!("{}", ui::info("no keys in keystore"));
+      ui::print_next_steps(&[("create a key", "pact key new deployer")]);
+      return;
+    }
+    ui::print_header("Keys");
+    let mut table = ui::Table::new(&["Name", "Scheme", "Public key"]).flex(2);
+    for k in keys {
+      table.row([ui::bold(&k.name), ui::cyan(k.scheme.name()), k.keyset_key()]);
+    }
+    table.print();
+    return;
+  }
+  for k in keys {
+    crate::outln!("{}  {}", k.name, k.keyset_key());
+  }
+}
+
 pub(crate) fn run(command: &KeyCommand) -> ExitCode {
   let outcome = keystore().and_then(|ks| match command {
     KeyCommand::New { name, scheme } => {
       let key = SigningKey::generate(*scheme).map_err(|e| format!("no randomness for a key: {e}"))?;
       let pass = new_passphrase(name)?;
       let stored = ks.create(name, &key, &pass).map_err(|e| e.to_string())?;
-      Ok(format!("{}  {}", stored.name, stored.keyset_key()))
+      print_stored_key("created", &stored);
+      Ok(())
     },
     KeyCommand::Import { name, file } => {
       let key = key_file(file)?;
       let pass = new_passphrase(name)?;
       let stored = ks.create(name, &key, &pass).map_err(|e| e.to_string())?;
-      Ok(format!("{}  {}", stored.name, stored.keyset_key()))
+      print_stored_key("imported", &stored);
+      Ok(())
     },
-    KeyCommand::List => Ok(
-      ks.list()
-        .map_err(|e| e.to_string())?
-        .iter()
-        .map(|k| format!("{}  {}", k.name, k.keyset_key()))
-        .collect::<Vec<_>>()
-        .join("\n"),
-    ),
-    KeyCommand::Export { name, secret: false } => ks.public(name).map(|k| k.keyset_key()).map_err(|e| e.to_string()),
+    KeyCommand::List { json } => {
+      let keys = ks.list().map_err(|e| e.to_string())?;
+      print_key_list(&keys, *json);
+      Ok(())
+    },
+    KeyCommand::Export { name, secret: false } => {
+      let key = ks.public(name).map(|k| k.keyset_key()).map_err(|e| e.to_string())?;
+      crate::outln!("{key}");
+      Ok(())
+    },
     KeyCommand::Export { name, secret: true } => {
       let pass = passphrase(&format!("Passphrase for {name}: "))?;
-      ks.unlock(name, &pass)
+      let secret = ks
+        .unlock(name, &pass)
         .map(|k| k.secret_hex().to_string())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+      crate::outln!("{secret}");
+      Ok(())
     },
     KeyCommand::Remove { name } => {
       ks.remove(name).map_err(|e| e.to_string())?;
       keychain::forget(name)?;
-      Ok(format!("Removed {name}"))
+      if ui::is_rich_tty() {
+        crate::outln!("{}", ui::success(&format!("removed `{name}`")));
+      } else {
+        crate::outln!("Removed {name}");
+      }
+      Ok(())
     },
     KeyCommand::Unlock { name } => {
       let pass = passphrase(&format!("Passphrase for {name}: "))?;
       ks.unlock(name, &pass).map_err(|e| e.to_string())?;
       keychain::remember(name, &pass)?;
-      Ok(format!("The keychain remembers the passphrase for {name}"))
+      if ui::is_rich_tty() {
+        crate::outln!(
+          "{}",
+          ui::success(&format!("keychain remembers the passphrase for `{name}`"))
+        );
+      } else {
+        crate::outln!("The keychain remembers the passphrase for {name}");
+      }
+      Ok(())
     },
     KeyCommand::Lock { name } => {
       keychain::forget(name)?;
-      Ok(format!("The keychain forgot the passphrase for {name}"))
+      if ui::is_rich_tty() {
+        crate::outln!(
+          "{}",
+          ui::success(&format!("keychain forgot the passphrase for `{name}`"))
+        );
+      } else {
+        crate::outln!("The keychain forgot the passphrase for {name}");
+      }
+      Ok(())
     },
   });
   match outcome {
-    Ok(out) => {
-      if !out.is_empty() {
-        crate::outln!("{out}");
-      }
-      ExitCode::SUCCESS
-    },
+    Ok(()) => ExitCode::SUCCESS,
     Err(e) => {
-      eprintln!("pact: {e}");
+      ui::print_error(&e);
       ExitCode::FAILURE
     },
   }

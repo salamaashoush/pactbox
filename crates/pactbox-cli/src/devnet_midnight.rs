@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::style::Style;
+use crate::ui;
 
 const DEFAULT_INSTANCE: &str = "default";
 const DEFAULT_NODE_PORT: u16 = 9944;
@@ -333,11 +334,43 @@ fn start(args: &StartArgs, style: Style) -> Result<(), String> {
     ));
   }
 
-  crate::outln!("{} Midnight devnet running: {}", style.pass("ok"), args.name);
-  crate::outln!("  Node WS:      ws://127.0.0.1:{}", cfg.node_port);
-  crate::outln!("  Indexer:      http://127.0.0.1:{}", cfg.indexer_port);
-  crate::outln!("  Proof server: http://127.0.0.1:{}", cfg.proof_server_port);
-  crate::outln!("  Compose file: {}", compose_path.display());
+  if style.is_rich_tty() {
+    ui::print_header(&format!(
+      "Midnight Devnet {}  {}",
+      ui::cyan(&args.name),
+      ui::badge_ok("running")
+    ));
+    let kw = 13;
+    ui::print_kv("Node WS", &ui::url(&format!("ws://127.0.0.1:{}", cfg.node_port)), kw);
+    ui::print_kv(
+      "Indexer",
+      &ui::url(&format!("http://127.0.0.1:{}", cfg.indexer_port)),
+      kw,
+    );
+    ui::print_kv(
+      "Proof server",
+      &ui::url(&format!("http://127.0.0.1:{}", cfg.proof_server_port)),
+      kw,
+    );
+    ui::print_kv("Compose file", &ui::path(&ui::rel_path(&compose_path)), kw);
+    if !args.foreground {
+      let suffix = if args.name == DEFAULT_INSTANCE {
+        String::new()
+      } else {
+        format!(" --name {}", args.name)
+      };
+      let status_cmd = format!("pact devnet midnight status{suffix}");
+      let logs_cmd = format!("pact devnet midnight logs -f{suffix}");
+      let stop_cmd = format!("pact devnet midnight stop{suffix}");
+      ui::print_next_steps(&[("status", &status_cmd), ("logs", &logs_cmd), ("stop", &stop_cmd)]);
+    }
+  } else {
+    crate::outln!("{} Midnight devnet running: {}", style.pass("ok"), args.name);
+    crate::outln!("  Node WS:      ws://127.0.0.1:{}", cfg.node_port);
+    crate::outln!("  Indexer:      http://127.0.0.1:{}", cfg.indexer_port);
+    crate::outln!("  Proof server: http://127.0.0.1:{}", cfg.proof_server_port);
+    crate::outln!("  Compose file: {}", compose_path.display());
+  }
   Ok(())
 }
 
@@ -347,7 +380,17 @@ fn stop(args: &InstanceArgs, style: Style) -> Result<(), String> {
   let dir = instance_dir(&args.name)?;
   let compose_path = dir.join("docker-compose.yml");
   if !compose_path.is_file() {
-    crate::outln!("Midnight devnet `{}` is not configured (nothing to stop)", args.name);
+    if style.is_rich_tty() {
+      crate::outln!(
+        "{}",
+        ui::info(&format!(
+          "Midnight devnet {} is not configured (nothing to stop)",
+          ui::cyan(&args.name)
+        ))
+      );
+    } else {
+      crate::outln!("Midnight devnet `{}` is not configured (nothing to stop)", args.name);
+    }
     return Ok(());
   }
 
@@ -360,7 +403,14 @@ fn stop(args: &InstanceArgs, style: Style) -> Result<(), String> {
   if !status.success() {
     return Err(format!("docker compose down exited with status {status}"));
   }
-  crate::outln!("{} Midnight devnet stopped: {}", style.pass("ok"), args.name);
+  if style.is_rich_tty() {
+    crate::outln!(
+      "{}",
+      ui::success(&format!("Midnight devnet stopped: {}", ui::cyan(&args.name)))
+    );
+  } else {
+    crate::outln!("{} Midnight devnet stopped: {}", style.pass("ok"), args.name);
+  }
   Ok(())
 }
 
@@ -405,6 +455,19 @@ fn status(args: &StatusArgs, style: Style) -> Result<(), String> {
           "services": [],
         })
       );
+    } else if style.is_rich_tty() {
+      ui::print_header(&format!(
+        "Midnight Devnet {}  {}",
+        ui::cyan(&args.name),
+        ui::badge_fail("stopped")
+      ));
+      crate::outln!("  {}", ui::info("not initialized"));
+      let start_cmd = if args.name == DEFAULT_INSTANCE {
+        "pact devnet midnight start".to_owned()
+      } else {
+        format!("pact devnet midnight start --name {}", args.name)
+      };
+      ui::print_next_steps(&[("start", &start_cmd)]);
     } else {
       crate::outln!(
         "Midnight devnet `{}`: {} (not initialized; run `pact devnet midnight start`)",
@@ -504,6 +567,35 @@ fn render_status(
     return;
   }
 
+  if style.is_rich_tty() {
+    let badge = if any_running {
+      ui::badge_ok("running")
+    } else {
+      ui::badge_fail("stopped")
+    };
+    ui::print_header(&format!("Midnight Devnet {}  {badge}", ui::cyan(&args.name)));
+    let kw = 13;
+    ui::print_kv("Node WS", &ui::url(&endpoints.node_ws), kw);
+    ui::print_kv("Indexer", &ui::url(&endpoints.indexer), kw);
+    ui::print_kv("Proof server", &ui::url(&endpoints.proof_server), kw);
+    if services.is_empty() {
+      ui::print_kv("Services", &ui::dim("none active"), kw);
+    } else {
+      ui::print_section("Services");
+      let mut table = ui::Table::new(&["Service", "State", "Status"]).flex(2);
+      for svc in services {
+        let state_cell = if svc.state.eq_ignore_ascii_case("running") {
+          ui::green(&svc.state)
+        } else {
+          ui::dim(&svc.state)
+        };
+        table.row([ui::bold(&svc.service), state_cell, ui::dim(&svc.detail)]);
+      }
+      table.print();
+    }
+    return;
+  }
+
   let badge = if any_running {
     style.pass("running")
   } else {
@@ -572,6 +664,13 @@ fn reset(args: &InstanceArgs, style: Style) -> Result<(), String> {
   if dir.exists() {
     std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
   }
-  crate::outln!("{} Midnight devnet reset: {}", style.pass("ok"), args.name);
+  if style.is_rich_tty() {
+    crate::outln!(
+      "{}",
+      ui::success(&format!("Midnight devnet reset: {}", ui::cyan(&args.name)))
+    );
+  } else {
+    crate::outln!("{} Midnight devnet reset: {}", style.pass("ok"), args.name);
+  }
   Ok(())
 }

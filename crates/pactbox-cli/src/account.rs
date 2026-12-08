@@ -18,6 +18,8 @@ use pactbox_num::Decimal;
 use pactbox_project::{LOCAL_PORT, NetworkKind, find_root};
 use pactbox_value::{Guard, KeySet, KeySetPredicate, PactValue, Text};
 
+use crate::ui;
+
 #[derive(Subcommand)]
 pub(crate) enum AccountCommand {
   /// An account's balance and guard on each chain.
@@ -163,11 +165,23 @@ pub(crate) struct FundArgs {
   network: NetworkArgs,
 }
 
+enum AccountFailure {
+  Message(String),
+  Reported,
+}
+
+impl From<String> for AccountFailure {
+  fn from(message: String) -> Self {
+    Self::Message(message)
+  }
+}
+
 pub(crate) fn run(command: &AccountCommand) -> ExitCode {
   match account(command) {
     Ok(()) => ExitCode::SUCCESS,
-    Err(e) => {
-      eprintln!("pact: {e}");
+    Err(AccountFailure::Reported) => ExitCode::FAILURE,
+    Err(AccountFailure::Message(e)) => {
+      ui::print_error(&e);
       ExitCode::FAILURE
     },
   }
@@ -287,12 +301,77 @@ fn run_flow(flow: &mut dyn Flow, api: &mut NodeApi) -> Result<Outcome, AccountEr
   })
 }
 
-fn account(command: &AccountCommand) -> Result<(), String> {
+fn account(command: &AccountCommand) -> Result<(), AccountFailure> {
   match command {
-    AccountCommand::Balance(args) => balance(args),
-    AccountCommand::Create(args) => create(args),
+    AccountCommand::Balance(args) => balance(args).map_err(Into::into),
+    AccountCommand::Create(args) => create(args).map_err(Into::into),
     AccountCommand::Transfer(args) => transfer_command(args),
-    AccountCommand::Fund(args) => fund_command(args),
+    AccountCommand::Fund(args) => fund_command(args).map_err(Into::into),
+  }
+}
+
+fn balance_decimal(val: &PactValue) -> Option<Decimal> {
+  match val {
+    PactValue::Decimal(d) => Some(d.clone()),
+    PactValue::Integer(i) => Some(Decimal::from_integer(i.clone())),
+    _ => None,
+  }
+}
+
+fn print_rich_balance(account: &str, found: &[pactbox_accounts::ChainAccount]) {
+  let mut table = ui::Table::new(&["Chain", "Balance", "Guard"]).right_align(1).flex(2);
+  let mut empty_count = 0usize;
+  let mut total = Decimal::default();
+  let mut balance_count = 0usize;
+
+  for a in found {
+    match &a.details {
+      Some(PactValue::Object(o)) => {
+        let bal_val = o.iter().find(|(k, _)| &*k.0 == "balance").map(|(_, v)| v);
+        let bal_str = bal_val.map_or_else(String::new, PactValue::render_show);
+        if let Some(d) = bal_val.and_then(balance_decimal) {
+          total = total.add(&d);
+          balance_count += 1;
+        }
+        let guard_str = o
+          .iter()
+          .find(|(k, _)| &*k.0 == "guard")
+          .map_or_else(String::new, |(_, v)| v.render_show());
+        table.row([a.chain.to_string(), format!("{bal_str} KDA"), ui::dim(&guard_str)]);
+      },
+      Some(other) => {
+        table.row([a.chain.to_string(), other.render_show(), String::new()]);
+      },
+      None => empty_count += 1,
+    }
+  }
+
+  if table.is_empty() {
+    let msg = if empty_count == 1 {
+      format!("{account} has no account on 1 chain")
+    } else {
+      format!("{account} has no account on {empty_count} chains")
+    };
+    crate::outln!("{}", ui::info(&msg));
+    return;
+  }
+
+  ui::print_header(&format!("Account {account}"));
+  table.print();
+  if balance_count > 1 {
+    crate::outln!(
+      "  {} {}",
+      ui::dim("Total:"),
+      ui::bold(&format!("{} KDA", total.to_pact_string()))
+    );
+  }
+  if empty_count > 0 {
+    let msg = if empty_count == 1 {
+      "1 other chain has no account".to_owned()
+    } else {
+      format!("{empty_count} other chains have no account")
+    };
+    crate::outln!("  {}", ui::info(&ui::dim(&msg)));
   }
 }
 
@@ -324,6 +403,10 @@ fn balance(args: &BalanceArgs) -> Result<(), String> {
     crate::outln!("[{}]", entries.join(","));
     return Ok(());
   }
+  if ui::is_rich_tty() {
+    print_rich_balance(&args.account, &found);
+    return Ok(());
+  }
   for a in &found {
     match &a.details {
       Some(PactValue::Object(o)) => {
@@ -353,22 +436,54 @@ pub(crate) fn operator(network: &str) -> Result<Option<(String, SigningKey)>, St
   })
 }
 
-fn report(outcome: &Outcome, json: bool) -> Result<(), String> {
+fn report(action: &str, outcome: &Outcome, json: bool) -> Result<(), String> {
   let results = match outcome {
     Outcome::Result(r) => vec![r],
     Outcome::CrossChain { start, finish } => vec![start, finish],
     Outcome::Accounts(_) => Vec::new(),
   };
-  for r in results {
+  let mut rendered = Vec::with_capacity(results.len());
+  for r in &results {
     let value = match &r.result {
       PactResult::Success(v) => v.render_show(),
       PactResult::Failure(e) => return Err(e.message.clone()),
     };
-    if json {
+    rendered.push((*r, value));
+  }
+  if json {
+    for (r, _) in &rendered {
       crate::outln!("{}", r.to_json());
-    } else {
-      crate::outln!("{}  {value}", r.req_key.to_text());
     }
+    return Ok(());
+  }
+  if ui::is_rich_tty() {
+    match rendered.as_slice() {
+      [(r, value)] => {
+        crate::outln!("{}  {}  {value}", ui::success(action), ui::dim(&r.req_key.to_text()));
+      },
+      [(start, start_val), (finish, finish_val)] => {
+        crate::outln!("{}", ui::success(action));
+        ui::print_kv(
+          "Start",
+          &format!("{}  {start_val}", ui::dim(&start.req_key.to_text())),
+          8,
+        );
+        ui::print_kv(
+          "Finish",
+          &format!("{}  {finish_val}", ui::dim(&finish.req_key.to_text())),
+          8,
+        );
+      },
+      _ => {
+        for (r, value) in &rendered {
+          crate::outln!("{}  {}  {value}", ui::success(action), ui::dim(&r.req_key.to_text()));
+        }
+      },
+    }
+    return Ok(());
+  }
+  for (r, value) in &rendered {
+    crate::outln!("{}  {value}", r.req_key.to_text());
   }
   Ok(())
 }
@@ -394,10 +509,11 @@ fn create(args: &CreateArgs) -> Result<(), String> {
   )
   .map_err(|e| e.to_string())?;
   let outcome = run_flow(&mut flow, &mut t.api).map_err(|e| e.to_string())?;
-  report(&outcome, args.network.json)
+  let action = format!("created {} on chain {}", args.account, args.chain);
+  report(&action, &outcome, args.network.json)
 }
 
-fn transfer_command(args: &TransferArgs) -> Result<(), String> {
+fn transfer_command(args: &TransferArgs) -> Result<(), AccountFailure> {
   let mut t = target(&args.network)?;
   let cx = Context::new(&t.id);
   let key = signer(&args.signer)?;
@@ -416,10 +532,10 @@ fn transfer_command(args: &TransferArgs) -> Result<(), String> {
   if let Some(state) = &args.resume {
     let state = CrossChainState::from_json(state).map_err(|e| e.to_string())?;
     let mut flow = CrossChain::resume(&cx, state, payer()?, now_ms()).map_err(|e| e.to_string())?;
-    return cross_chain(&mut flow, &mut t.api, args.network.json);
+    return cross_chain("resumed cross-chain transfer", &mut flow, &mut t.api, args.network.json);
   }
   let (Some(from), Some(to), Some(text), Some(chain)) = (&args.from, &args.to, &args.amount, args.chain) else {
-    return Err("give FROM, TO, AMOUNT and --chain".to_owned());
+    return Err("give FROM, TO, AMOUNT and --chain".to_owned().into());
   };
   let key = required(key)?;
   let public = key.keyset_key();
@@ -445,28 +561,33 @@ fn transfer_command(args: &TransferArgs) -> Result<(), String> {
         now_ms(),
       )
       .map_err(|e| e.to_string())?;
-      cross_chain(&mut flow, &mut t.api, args.network.json)
+      let action = format!("transferred {text} KDA from {from} (chain {chain}) to {to} (chain {target_chain})");
+      cross_chain(&action, &mut flow, &mut t.api, args.network.json)
     },
     _ => {
       let mut flow = transfer(&cx, ChainId(chain), spec, vec![key], now_ms()).map_err(|e| e.to_string())?;
       let outcome = run_flow(&mut flow, &mut t.api).map_err(|e| e.to_string())?;
-      report(&outcome, args.network.json)
+      let action = format!("transferred {text} KDA from {from} to {to} on chain {chain}");
+      report(&action, &outcome, args.network.json).map_err(Into::into)
     },
   }
 }
 
 /// Runs a cross-chain transfer, and on failure prints the state to resume
 /// it from, unless it is past resuming.
-fn cross_chain(flow: &mut CrossChain, api: &mut NodeApi, json: bool) -> Result<(), String> {
+fn cross_chain(action: &str, flow: &mut CrossChain, api: &mut NodeApi, json: bool) -> Result<(), AccountFailure> {
   match run_flow(flow, api) {
-    Ok(outcome) => report(&outcome, json),
-    Err(e @ AccountError::Expired(_)) => Err(e.to_string()),
+    Ok(outcome) => report(action, &outcome, json).map_err(Into::into),
+    Err(e @ AccountError::Expired(_)) => Err(AccountFailure::Message(e.to_string())),
     Err(e) => {
-      eprintln!(
-        "resume with: pact account transfer --resume '{}'",
-        flow.state().to_json()
-      );
-      Err(e.to_string())
+      let cmd = format!("pact account transfer --resume '{}'", flow.state().to_json());
+      if ui::is_rich_tty() {
+        ui::print_error_with_try(&e.to_string(), &[("resume", &cmd)]);
+        Err(AccountFailure::Reported)
+      } else {
+        eprintln!("resume with: {cmd}");
+        Err(AccountFailure::Message(e.to_string()))
+      }
     },
   }
 }
@@ -525,5 +646,9 @@ fn fund_command(args: &FundArgs) -> Result<(), String> {
     }
   })
   .map_err(|e| e.to_string())?;
-  report(&outcome, args.network.json)
+  let action = format!(
+    "funded {} with {} KDA on chain {}",
+    args.account, args.amount, args.chain
+  );
+  report(&action, &outcome, args.network.json)
 }

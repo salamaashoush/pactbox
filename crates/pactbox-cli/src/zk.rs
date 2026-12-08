@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 
 use crate::check::{format_target_diagnostic, human};
 use crate::style::Style;
+use crate::ui;
 
 #[derive(Subcommand)]
 pub(crate) enum ZkCommand {
@@ -57,6 +58,10 @@ pub(crate) struct CompileArgs {
   /// Optional directory to write `.circuit.json`, `.acir.json`, and `.r1cs.json`.
   #[arg(short, long, value_name = "DIR")]
   out: Option<PathBuf>,
+
+  /// Emit a machine-readable JSON compilation report.
+  #[arg(long)]
+  json: bool,
 }
 
 #[derive(Args)]
@@ -71,6 +76,10 @@ pub(crate) struct SetupArgs {
   /// Directory to write `.pk.bin`, `.vk.bin`, `.vk-hash`, and `-verifier.pact`.
   #[arg(short, long, value_name = "DIR", default_value = "artifacts")]
   out: PathBuf,
+
+  /// Emit a machine-readable JSON setup report.
+  #[arg(long)]
+  json: bool,
 }
 
 #[derive(Args)]
@@ -108,6 +117,10 @@ pub(crate) struct VerifyArgs {
   /// Path to the proof JSON file produced by `pact zk prove`.
   #[arg(long, value_name = "PATH")]
   proof: PathBuf,
+
+  /// Emit a machine-readable JSON verification report.
+  #[arg(long)]
+  json: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -133,6 +146,10 @@ pub(crate) struct AuditArgs {
   /// Emit the self-contained SMT-LIB2 uniqueness query without invoking a solver.
   #[arg(long)]
   smtlib: bool,
+
+  /// Emit a machine-readable JSON audit report.
+  #[arg(long, conflicts_with = "smtlib")]
+  json: bool,
 }
 
 struct LoweredCircuit {
@@ -183,8 +200,9 @@ fn load_circuits(file: &Path, fn_filter: Option<&str>, style: Style) -> Result<V
     .iter()
     .any(|d| d.severity == Severity::Error)
   {
+    let err_style = style.for_stderr();
     for d in &checked.analysis.diagnostics {
-      eprintln!("{}", human(&file_display, d, style));
+      eprintln!("{}", human(&file_display, d, err_style));
     }
     return Err(ExitCode::FAILURE);
   }
@@ -250,8 +268,9 @@ fn lower_selected_circuits(
   }
 
   if !diags.is_empty() {
+    let err_style = style.for_stderr();
     for d in &diags {
-      eprintln!("{}", format_target_diagnostic(file_display, d, style));
+      eprintln!("{}", format_target_diagnostic(file_display, d, err_style));
     }
     return Err(ExitCode::FAILURE);
   }
@@ -273,12 +292,118 @@ fn write_file_checked(path: &Path, bytes: &[u8]) -> Result<(), String> {
   std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+struct CompiledStats {
+  hash_hex: String,
+  r1cs_vars: usize,
+  r1cs_constraints: usize,
+  r1cs_public_wires: usize,
+  acir_opcodes: usize,
+  written: Vec<PathBuf>,
+}
+
+fn emit_compile_circuit(item: &LoweredCircuit, stats: &CompiledStats, style: Style) {
+  if style.is_rich_tty() {
+    ui::print_header(&format!("ZK Compile {}.{}", item.module_name, item.fn_name));
+    ui::print_kv("Field", &item.circuit.field.to_string(), 10);
+    ui::print_kv("Hash", &ui::dim(&stats.hash_hex), 10);
+    ui::print_kv(
+      "Circuit",
+      &format!(
+        "{} wires, {} gates, {} public, {} witnesses, {} outputs",
+        ui::number(&ui::format_int(u64::from(item.circuit.next_wire))),
+        ui::number(&ui::format_int(u64::try_from(item.circuit.gates.len()).unwrap_or(0))),
+        item.circuit.public_inputs.len(),
+        item.circuit.witnesses.len(),
+        item.circuit.outputs.len(),
+      ),
+      10,
+    );
+    ui::print_kv(
+      "R1CS",
+      &format!(
+        "{} variables, {} constraints, {} public wires",
+        ui::number(&ui::format_int(u64::try_from(stats.r1cs_vars).unwrap_or(0))),
+        ui::number(&ui::format_int(u64::try_from(stats.r1cs_constraints).unwrap_or(0))),
+        stats.r1cs_public_wires,
+      ),
+      10,
+    );
+    ui::print_kv(
+      "ACIR",
+      &format!(
+        "{} opcodes",
+        ui::number(&ui::format_int(u64::try_from(stats.acir_opcodes).unwrap_or(0)))
+      ),
+      10,
+    );
+    for path in &stats.written {
+      ui::print_kv("Wrote", &ui::path(&ui::rel_path(path)), 10);
+    }
+    return;
+  }
+
+  crate::outln!(
+    "{} {}.{} ({}) hash={}",
+    style.pass("compiled"),
+    item.module_name,
+    item.fn_name,
+    item.circuit.field,
+    stats.hash_hex
+  );
+  crate::outln!(
+    "  circuit: wires={} gates={} public={} witnesses={} outputs={}",
+    item.circuit.next_wire,
+    item.circuit.gates.len(),
+    item.circuit.public_inputs.len(),
+    item.circuit.witnesses.len(),
+    item.circuit.outputs.len()
+  );
+  crate::outln!(
+    "  r1cs:    variables={} constraints={} public_wires={}",
+    stats.r1cs_vars,
+    stats.r1cs_constraints,
+    stats.r1cs_public_wires
+  );
+  crate::outln!("  acir:    opcodes={}", stats.acir_opcodes);
+  for path in &stats.written {
+    crate::outln!("  wrote {}", path.display());
+  }
+}
+
+fn write_compile_artifacts<R: serde::Serialize>(
+  out_dir: &Path,
+  item: &LoweredCircuit,
+  acir: &Value,
+  r1cs: &R,
+) -> Result<Vec<PathBuf>, String> {
+  let circuit_json =
+    serde_json::to_string_pretty(&item.circuit).map_err(|e| format!("failed to serialize circuit JSON: {e}"))?;
+  let acir_json = serde_json::to_string_pretty(acir).map_err(|e| format!("failed to serialize ACIR JSON: {e}"))?;
+  let r1cs_json = serde_json::to_string_pretty(r1cs).map_err(|e| format!("failed to serialize R1CS JSON: {e}"))?;
+
+  let circuit_path = out_dir.join(format!("{}.circuit.json", item.fn_name));
+  let acir_path = out_dir.join(format!("{}.acir.json", item.fn_name));
+  let r1cs_path = out_dir.join(format!("{}.r1cs.json", item.fn_name));
+
+  let mut written = Vec::with_capacity(3);
+  for (path, content) in [
+    (circuit_path, circuit_json.as_bytes()),
+    (acir_path, acir_json.as_bytes()),
+    (r1cs_path, r1cs_json.as_bytes()),
+  ] {
+    write_file_checked(&path, content)?;
+    written.push(path);
+  }
+  Ok(written)
+}
+
 fn run_compile(args: &CompileArgs, style: Style) -> ExitCode {
   let circuits = match load_circuits(&args.file, args.function.as_deref(), style) {
     Ok(c) => c,
     Err(code) => return code,
   };
 
+  let mut json_entries = Vec::with_capacity(circuits.len());
   for item in &circuits {
     let acir = match export_acir_json(&item.circuit) {
       Ok(v) => v,
@@ -296,73 +421,97 @@ fn run_compile(args: &CompileArgs, style: Style) -> ExitCode {
     };
     let hash_hex = encode_base16(&item.circuit.circuit_hash());
     let acir_opcodes = acir.get("opcodes").and_then(Value::as_array).map_or(0, Vec::len);
-
-    crate::outln!(
-      "{} {}.{} ({}) hash={}",
-      style.pass("compiled"),
-      item.module_name,
-      item.fn_name,
-      item.circuit.field,
-      hash_hex
-    );
-    crate::outln!(
-      "  circuit: wires={} gates={} public={} witnesses={} outputs={}",
-      item.circuit.next_wire,
-      item.circuit.gates.len(),
-      item.circuit.public_inputs.len(),
-      item.circuit.witnesses.len(),
-      item.circuit.outputs.len()
-    );
-    crate::outln!(
-      "  r1cs:    variables={} constraints={} public_wires={}",
-      r1cs.num_variables,
-      r1cs.constraints.len(),
-      r1cs.public_wires.len()
-    );
-    crate::outln!("  acir:    opcodes={acir_opcodes}");
-
-    if let Some(out_dir) = &args.out {
-      let circuit_json = match serde_json::to_string_pretty(&item.circuit) {
-        Ok(s) => s,
+    let written = match &args.out {
+      Some(out_dir) => match write_compile_artifacts(out_dir, item, &acir, &r1cs) {
+        Ok(w) => w,
         Err(e) => {
-          eprintln!("pact zk compile: failed to serialize circuit JSON: {e}");
-          return ExitCode::FAILURE;
-        },
-      };
-      let acir_json = match serde_json::to_string_pretty(&acir) {
-        Ok(s) => s,
-        Err(e) => {
-          eprintln!("pact zk compile: failed to serialize ACIR JSON: {e}");
-          return ExitCode::FAILURE;
-        },
-      };
-      let r1cs_json = match serde_json::to_string_pretty(&r1cs) {
-        Ok(s) => s,
-        Err(e) => {
-          eprintln!("pact zk compile: failed to serialize R1CS JSON: {e}");
-          return ExitCode::FAILURE;
-        },
-      };
-
-      let circuit_path = out_dir.join(format!("{}.circuit.json", item.fn_name));
-      let acir_path = out_dir.join(format!("{}.acir.json", item.fn_name));
-      let r1cs_path = out_dir.join(format!("{}.r1cs.json", item.fn_name));
-
-      for (path, content) in [
-        (&circuit_path, circuit_json.as_bytes()),
-        (&acir_path, acir_json.as_bytes()),
-        (&r1cs_path, r1cs_json.as_bytes()),
-      ] {
-        if let Err(e) = write_file_checked(path, content) {
           eprintln!("pact zk compile: {e}");
           return ExitCode::FAILURE;
-        }
-        crate::outln!("  wrote {}", path.display());
-      }
+        },
+      },
+      None => Vec::new(),
+    };
+    let stats = CompiledStats {
+      hash_hex,
+      r1cs_vars: r1cs.num_variables,
+      r1cs_constraints: r1cs.constraints.len(),
+      r1cs_public_wires: r1cs.public_wires.len(),
+      acir_opcodes,
+      written,
+    };
+
+    if args.json {
+      let artifacts: Vec<String> = stats.written.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+      json_entries.push(json!({
+        "module": item.module_name.to_string(),
+        "function": item.fn_name,
+        "field": item.circuit.field.to_string(),
+        "hash": stats.hash_hex,
+        "circuit": {
+          "wires": item.circuit.next_wire,
+          "gates": item.circuit.gates.len(),
+          "public_inputs": item.circuit.public_inputs.len(),
+          "witnesses": item.circuit.witnesses.len(),
+          "outputs": item.circuit.outputs.len(),
+        },
+        "r1cs": {
+          "variables": stats.r1cs_vars,
+          "constraints": stats.r1cs_constraints,
+          "public_wires": stats.r1cs_public_wires,
+        },
+        "acir": { "opcodes": stats.acir_opcodes },
+        "artifacts": artifacts,
+      }));
+    } else {
+      emit_compile_circuit(item, &stats, style);
     }
   }
 
+  if args.json {
+    crate::outln!("{}", json!({ "ok": true, "circuits": json_entries }));
+  }
   ExitCode::SUCCESS
+}
+
+fn emit_setup_circuit(
+  item: &LoweredCircuit,
+  constraints: usize,
+  public_input_count: usize,
+  vk_hash: &str,
+  paths: (&Path, &Path, &Path),
+  style: Style,
+) {
+  let (pk_path, vk_path, verifier_path) = paths;
+  if style.is_rich_tty() {
+    ui::print_header(&format!("ZK Setup {}.{}", item.module_name, item.fn_name));
+    ui::print_kv(
+      "Circuit",
+      &format!(
+        "{} constraints, {public_input_count} public inputs",
+        ui::number(&ui::format_int(u64::try_from(constraints).unwrap_or(0)))
+      ),
+      10,
+    );
+    ui::print_kv("VK hash", &ui::cyan(vk_hash), 10);
+    ui::print_kv("PK", &ui::path(&ui::rel_path(pk_path)), 10);
+    ui::print_kv("VK", &ui::path(&ui::rel_path(vk_path)), 10);
+    ui::print_kv("Verifier", &ui::path(&ui::rel_path(verifier_path)), 10);
+    crate::outln!(
+      "{}",
+      ui::success(&format!("setup {}.{}", item.module_name, item.fn_name))
+    );
+  } else {
+    crate::outln!(
+      "{} setup {}.{} (constraints={constraints}, public_inputs={public_input_count})",
+      style.pass("ok"),
+      item.module_name,
+      item.fn_name,
+    );
+    crate::outln!("  vk-hash:  {vk_hash}");
+    crate::outln!("  pk:       {}", pk_path.display());
+    crate::outln!("  vk:       {}", vk_path.display());
+    crate::outln!("  verifier: {}", verifier_path.display());
+  }
 }
 
 fn run_setup(args: &SetupArgs, style: Style) -> ExitCode {
@@ -372,6 +521,7 @@ fn run_setup(args: &SetupArgs, style: Style) -> ExitCode {
   };
 
   let mut rng = Getrandom03Rng::new();
+  let mut json_entries = Vec::with_capacity(circuits.len());
   for item in &circuits {
     let r1cs = match export_r1cs(&item.circuit) {
       Ok(r) => r,
@@ -425,20 +575,33 @@ fn run_setup(args: &SetupArgs, style: Style) -> ExitCode {
       }
     }
 
-    crate::outln!(
-      "{} setup {}.{} (constraints={}, public_inputs={})",
-      style.pass("ok"),
-      item.module_name,
-      item.fn_name,
-      r1cs.constraints.len(),
-      keys.public_input_count
-    );
-    crate::outln!("  vk-hash:  {}", keys.vk_hash);
-    crate::outln!("  pk:       {}", pk_path.display());
-    crate::outln!("  vk:       {}", vk_path.display());
-    crate::outln!("  verifier: {}", verifier_path.display());
+    if args.json {
+      json_entries.push(json!({
+        "module": item.module_name.to_string(),
+        "function": item.fn_name,
+        "constraints": r1cs.constraints.len(),
+        "public_inputs": keys.public_input_count,
+        "vk_hash": keys.vk_hash,
+        "pk": pk_path.to_string_lossy(),
+        "vk": vk_path.to_string_lossy(),
+        "vk_hash_file": vk_hash_path.to_string_lossy(),
+        "verifier": verifier_path.to_string_lossy(),
+      }));
+    } else {
+      emit_setup_circuit(
+        item,
+        r1cs.constraints.len(),
+        keys.public_input_count,
+        &keys.vk_hash,
+        (&pk_path, &vk_path, &verifier_path),
+        style,
+      );
+    }
   }
 
+  if args.json {
+    crate::outln!("{}", json!({ "ok": true, "circuits": json_entries }));
+  }
   ExitCode::SUCCESS
 }
 
@@ -557,13 +720,25 @@ fn run_prove(args: &ProveArgs, style: Style) -> ExitCode {
       eprintln!("pact zk prove: {e}");
       return ExitCode::FAILURE;
     }
-    crate::outln!(
-      "{} proved {}.{} -> {}",
-      style.pass("ok"),
-      item.module_name,
-      item.fn_name,
-      out_path.display()
-    );
+    if style.is_rich_tty() {
+      crate::outln!(
+        "{}",
+        ui::success(&format!(
+          "proved {}.{} -> {}",
+          item.module_name,
+          item.fn_name,
+          ui::path(&ui::rel_path(out_path))
+        ))
+      );
+    } else {
+      crate::outln!(
+        "{} proved {}.{} -> {}",
+        style.pass("ok"),
+        item.module_name,
+        item.fn_name,
+        out_path.display()
+      );
+    }
   } else {
     crate::outln!("{formatted}");
   }
@@ -650,23 +825,35 @@ fn run_verify(args: &VerifyArgs, style: Style) -> ExitCode {
   }
 
   match verify_native(&vk_bytes, &proof_bytes, &public_inputs) {
-    Ok(true) => {
-      crate::outln!(
-        "{} (vk-hash={}, public_inputs={})",
-        style.pass("VALID"),
-        vk_bytes.vk_hash(),
-        public_inputs.len()
-      );
-      ExitCode::SUCCESS
-    },
-    Ok(false) => {
-      crate::outln!(
-        "{} (vk-hash={}, public_inputs={})",
-        style.fail("INVALID"),
-        vk_bytes.vk_hash(),
-        public_inputs.len()
-      );
-      ExitCode::FAILURE
+    Ok(valid) => {
+      let vk_hash = vk_bytes.vk_hash();
+      if args.json {
+        crate::outln!(
+          "{}",
+          json!({
+            "valid": valid,
+            "vk_hash": vk_hash,
+            "public_inputs": public_inputs.len(),
+          })
+        );
+      } else if style.is_rich_tty() {
+        ui::print_header("ZK Verify");
+        ui::print_kv(
+          "Status",
+          &if valid { ui::green("VALID") } else { ui::red("INVALID") },
+          14,
+        );
+        ui::print_kv("VK hash", &ui::dim(&vk_hash), 14);
+        ui::print_kv("Public inputs", &public_inputs.len().to_string(), 14);
+      } else {
+        let status = if valid {
+          style.pass("VALID")
+        } else {
+          style.fail("INVALID")
+        };
+        crate::outln!("{status} (vk-hash={vk_hash}, public_inputs={})", public_inputs.len());
+      }
+      if valid { ExitCode::SUCCESS } else { ExitCode::FAILURE }
     },
     Err(e) => {
       eprintln!("pact zk verify: {e}");
@@ -693,6 +880,7 @@ fn run_audit(args: &AuditArgs, style: Style) -> ExitCode {
 
   let mut all_unique = true;
   let mut solver_failed = false;
+  let mut json_results = Vec::with_capacity(circuits.len());
 
   for item in &circuits {
     let (mode_label, outcome) = match audit_circuit(&item.circuit, solver_kind) {
@@ -724,9 +912,24 @@ fn run_audit(args: &AuditArgs, style: Style) -> ExitCode {
       },
     };
 
-    if !print_audit_outcome(item, mode_label, &outcome, style) {
+    if args.json {
+      if !matches!(outcome, AuditOutcome::Unique) {
+        all_unique = false;
+      }
+      json_results.push(audit_outcome_to_json(item, mode_label, &outcome));
+    } else if !print_audit_outcome(item, mode_label, &outcome, style) {
       all_unique = false;
     }
+  }
+
+  if args.json {
+    crate::outln!(
+      "{}",
+      json!({
+        "ok": all_unique && !solver_failed,
+        "results": json_results,
+      })
+    );
   }
 
   if solver_failed {
@@ -774,7 +977,83 @@ fn emit_audit_smtlib(circuits: &[LoweredCircuit], solver: AuditSolver) -> ExitCo
   ExitCode::SUCCESS
 }
 
+fn assignment_to_json(map: &BTreeMap<String, Integer>) -> Value {
+  let mut obj = serde_json::Map::with_capacity(map.len());
+  for (k, v) in map {
+    obj.insert(k.clone(), Value::String(v.to_string()));
+  }
+  Value::Object(obj)
+}
+
+fn audit_outcome_to_json(item: &LoweredCircuit, mode_label: &str, outcome: &AuditOutcome) -> Value {
+  match outcome {
+    AuditOutcome::Unique => json!({
+      "module": item.module_name.to_string(),
+      "function": item.fn_name,
+      "mode": mode_label,
+      "status": "UNIQUE",
+    }),
+    AuditOutcome::Underconstrained {
+      public_inputs,
+      witness_a,
+      witness_b,
+      output_a,
+      output_b,
+    } => json!({
+      "module": item.module_name.to_string(),
+      "function": item.fn_name,
+      "mode": mode_label,
+      "status": "UNDERCONSTRAINED",
+      "public_inputs": assignment_to_json(public_inputs),
+      "witness_a": assignment_to_json(witness_a),
+      "output_a": assignment_to_json(output_a),
+      "witness_b": assignment_to_json(witness_b),
+      "output_b": assignment_to_json(output_b),
+    }),
+    AuditOutcome::Unknown(reason) => json!({
+      "module": item.module_name.to_string(),
+      "function": item.fn_name,
+      "mode": mode_label,
+      "status": "UNKNOWN",
+      "reason": reason,
+    }),
+  }
+}
+
 fn print_audit_outcome(item: &LoweredCircuit, mode_label: &str, outcome: &AuditOutcome, style: Style) -> bool {
+  if style.is_rich_tty() {
+    ui::print_header(&format!("ZK Audit {}.{}", item.module_name, item.fn_name));
+    match outcome {
+      AuditOutcome::Unique => {
+        ui::print_kv("Result", &ui::green("UNIQUE"), 15);
+        ui::print_kv("Mode", mode_label, 15);
+        return true;
+      },
+      AuditOutcome::Underconstrained {
+        public_inputs,
+        witness_a,
+        witness_b,
+        output_a,
+        output_b,
+      } => {
+        ui::print_kv("Result", &ui::red("UNDERCONSTRAINED"), 15);
+        ui::print_kv("Mode", mode_label, 15);
+        ui::print_kv("public_inputs", &ui::cyan(&format_assignment(public_inputs)), 15);
+        ui::print_kv("witness_a", &ui::yellow(&format_assignment(witness_a)), 15);
+        ui::print_kv("output_a", &format_assignment(output_a), 15);
+        ui::print_kv("witness_b", &ui::yellow(&format_assignment(witness_b)), 15);
+        ui::print_kv("output_b", &format_assignment(output_b), 15);
+        return false;
+      },
+      AuditOutcome::Unknown(reason) => {
+        ui::print_kv("Result", &ui::yellow("UNKNOWN"), 15);
+        ui::print_kv("Mode", mode_label, 15);
+        ui::print_kv("Reason", reason, 15);
+        return false;
+      },
+    }
+  }
+
   match outcome {
     AuditOutcome::Unique => {
       crate::outln!(

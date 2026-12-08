@@ -201,14 +201,19 @@ fn indent(text: &str, by: &str) -> String {
 
 /// The lines of `span` in `text`, at most three, numbered, the first
 /// underlined from the span's start.
-fn excerpt(text: &str, span: &Span) -> String {
+fn excerpt(text: &str, span: &Span, style: Style) -> String {
   let lines: Vec<&str> = text.lines().collect();
   let first = span.start.line as usize;
   let last = (span.end.line as usize).min(first + 2);
   let width = (last + 1).to_string().len();
   let mut out = String::new();
   for (i, l) in lines.iter().enumerate().take(last + 1).skip(first) {
-    let _ = writeln!(out, "{:>width$} | {l}", i + 1);
+    if style.colors_stdout() {
+      let gutter = style.dim(&format!("{:>width$} │", i + 1));
+      let _ = writeln!(out, "{gutter} {l}");
+    } else {
+      let _ = writeln!(out, "{:>width$} | {l}", i + 1);
+    }
     if i == first {
       let start = span.start.col as usize;
       let end = if span.end.line == span.start.line {
@@ -216,13 +221,13 @@ fn excerpt(text: &str, span: &Span) -> String {
       } else {
         l.chars().count()
       };
-      let _ = writeln!(
-        out,
-        "{} | {}{}",
-        " ".repeat(width),
-        " ".repeat(start),
-        "^".repeat(end.saturating_sub(start).max(1))
-      );
+      let carets = "^".repeat(end.saturating_sub(start).max(1));
+      if style.colors_stdout() {
+        let gutter = style.dim(&format!("{} │", " ".repeat(width)));
+        let _ = writeln!(out, "{gutter} {}{}", " ".repeat(start), style.fail(&carets));
+      } else {
+        let _ = writeln!(out, "{} | {}{carets}", " ".repeat(width), " ".repeat(start));
+      }
     }
   }
   out
@@ -230,28 +235,30 @@ fn excerpt(text: &str, span: &Span) -> String {
 
 /// A failure in full: what was expected and received, where they
 /// differ, and the source; an error is its located block.
-fn failure_text(failure: &Failure, error: bool, read: &dyn Fn(&str) -> Option<String>) -> String {
+fn failure_text(failure: &Failure, error: bool, style: Style, read: &dyn Fn(&str) -> Option<String>) -> String {
   if error {
     return indent(failure.message.trim_end(), "    ");
   }
   let d = &failure.detail;
   let mut out = indent(failure.message.trim_end(), "    ");
   if let Some(e) = &d.expected {
-    let _ = writeln!(out, "    expected: {e}");
+    let _ = writeln!(out, "    {} {e}", style.pass("expected:"));
   }
   if let Some(a) = &d.actual {
-    let _ = writeln!(out, "    received: {a}");
+    let _ = writeln!(out, "    {} {a}", style.fail("received:"));
   }
   let nested: Vec<_> = d.differences.iter().filter(|x| !x.path.is_empty()).collect();
   if !nested.is_empty() {
-    let _ = writeln!(out, "    differences:");
+    let _ = writeln!(out, "    {}", style.dim("differences:"));
     for x in nested {
       let side = |v: &Option<String>| v.clone().unwrap_or_else(|| "nothing".to_owned());
       let _ = writeln!(
         out,
-        "      {}: expected {}, received {}",
-        x.path,
+        "      {}: {} {}, {} {}",
+        style.cyan(&x.path),
+        style.pass("expected"),
         side(&x.expected),
+        style.fail("received"),
         side(&x.actual)
       );
     }
@@ -264,7 +271,7 @@ fn failure_text(failure: &Failure, error: bool, read: &dyn Fn(&str) -> Option<St
   if let Some(span) = &failure.location
     && let Some(text) = read(span.source.as_str())
   {
-    out.push_str(&indent(&excerpt(&text, span), "    "));
+    out.push_str(&indent(&excerpt(&text, span, style), "    "));
   }
   out
 }
@@ -278,7 +285,7 @@ pub(super) fn failures(run: &RunResult, style: Style, read: &dyn Fn(&str) -> Opt
       if let Some(e) = &s.error {
         let name = s.info.name.as_deref().unwrap_or("(unnamed transaction)");
         let _ = writeln!(out, "\n{} {file}  {name}", tag(Status::Error, style));
-        out.push_str(&failure_text(e, true, read));
+        out.push_str(&failure_text(e, true, style, read));
       }
       for t in &s.tests {
         let Some(failure) = &t.failure else { continue };
@@ -290,18 +297,20 @@ pub(super) fn failures(run: &RunResult, style: Style, read: &dyn Fn(&str) -> Opt
           t.info.span.start.line + 1,
           full_name(t)
         );
-        out.push_str(&failure_text(failure, t.status == Status::Error, read));
+        out.push_str(&failure_text(failure, t.status == Status::Error, style, read));
       }
     }
     if let Some(e) = &f.error
       && !error_placed(f)
     {
       let _ = writeln!(out, "\n{} {file}", file_tag(f, style));
-      out.push_str(&failure_text(e, true, read));
+      out.push_str(&failure_text(e, true, style, read));
     }
   }
   if out.is_empty() {
     out
+  } else if style.colors_stdout() {
+    format!("\n{} {}\n{out}", style.cyan("▸"), style.bold("Failures"))
   } else {
     format!("\nFailures:\n{out}")
   }
@@ -321,7 +330,11 @@ pub(super) fn slowest(run: &RunResult, style: Style) -> String {
     return String::new();
   }
   tests.sort_by_key(|(_, t)| std::cmp::Reverse(t.duration));
-  let mut out = String::from("\nSlowest tests:\n");
+  let mut out = if style.colors_stdout() {
+    format!("\n{} {}\n", style.cyan("▸"), style.bold("Slowest tests"))
+  } else {
+    String::from("\nSlowest tests:\n")
+  };
   for (f, t) in tests.into_iter().take(SLOWEST) {
     let _ = writeln!(
       out,

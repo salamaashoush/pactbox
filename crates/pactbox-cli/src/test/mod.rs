@@ -261,7 +261,7 @@ fn plan(args: &TestArgs) -> Result<Plan, String> {
 
 pub(crate) fn run(args: &TestArgs, style: Style) -> ExitCode {
   if args.list {
-    return list(args);
+    return list(args, style);
   }
   let cwd = match std::env::current_dir() {
     Ok(d) => d,
@@ -315,7 +315,7 @@ pub(crate) fn run(args: &TestArgs, style: Style) -> ExitCode {
     }
     return repl_code;
   }
-  finish_with_js(&d, args, &plan, repl_code, &repl_run, defer_json)
+  finish_with_js(&d, args, &plan, repl_code, &repl_run, defer_json, style)
 }
 
 fn run_js_watch(d: &js::Discovered, args: &TestArgs) -> ExitCode {
@@ -361,6 +361,7 @@ fn finish_with_js(
   repl_code: ExitCode,
   repl_run: &RunResult,
   defer_json: bool,
+  style: Style,
 ) -> ExitCode {
   let js_outcome = match js::run(d, args) {
     Ok(o) => o,
@@ -374,7 +375,7 @@ fn finish_with_js(
     report["js"] = js_outcome.to_json();
     crate::outln!("{report}");
   } else if args.format == Format::Human {
-    print_combined_summary(repl_run, &js_outcome);
+    print_combined_summary(repl_run, &js_outcome, style);
   }
   if repl_code == ExitCode::from(2) || js_outcome.signal_or_error {
     ExitCode::from(2)
@@ -385,39 +386,90 @@ fn finish_with_js(
   }
 }
 
-fn print_combined_summary(repl: &RunResult, js: &js::JsOutcome) {
+fn print_combined_summary(repl: &RunResult, js: &js::JsOutcome, style: Style) {
   let c = repl.counts();
   let repl_passed = u64::try_from(c.passed).unwrap_or(0);
   let repl_failed = u64::try_from(c.failed + c.errors).unwrap_or(0);
+  if !style.colors_stdout() {
+    if js.counts_known {
+      let total_passed = repl_passed + js.passed;
+      let total_failed = repl_failed + js.failed;
+      // A file that fails before its tests run (a hook, an import) fails the
+      // run with no test counted as failed.
+      let unfinished = if !js.ok && js.failed == 0 {
+        ", the run failed"
+      } else {
+        ""
+      };
+      crate::outln!(
+        "\nSummary: repl {} passed, {} failed | {} {} passed, {} failed{} | total {} passed, {} failed",
+        repl_passed,
+        repl_failed,
+        js.runner.as_str(),
+        js.passed,
+        js.failed,
+        unfinished,
+        total_passed,
+        total_failed,
+      );
+    } else {
+      let js_status = if js.ok { "passed" } else { "failed" };
+      crate::outln!(
+        "\nSummary: repl {} passed, {} failed | {} {}",
+        repl_passed,
+        repl_failed,
+        js.runner.as_str(),
+        js_status,
+      );
+    }
+    return;
+  }
+
+  let glyph = if repl.passed() && js.ok {
+    style.pass("✓")
+  } else {
+    style.fail("✗")
+  };
+  let sep = style.dim("|");
+  let fmt_failed = |n: u64| {
+    if n > 0 {
+      style.fail(&format!("{n} failed"))
+    } else {
+      style.dim("0 failed")
+    }
+  };
   if js.counts_known {
     let total_passed = repl_passed + js.passed;
     let total_failed = repl_failed + js.failed;
-    // A file that fails before its tests run (a hook, an import) fails the
-    // run with no test counted as failed.
     let unfinished = if !js.ok && js.failed == 0 {
-      ", the run failed"
+      style.fail(", the run failed")
     } else {
-      ""
+      String::new()
     };
     crate::outln!(
-      "\nSummary: repl {} passed, {} failed | {} {} passed, {} failed{} | total {} passed, {} failed",
-      repl_passed,
-      repl_failed,
-      js.runner.as_str(),
-      js.passed,
-      js.failed,
-      unfinished,
-      total_passed,
-      total_failed,
+      "\n{glyph} {} repl {}, {} {sep} {} {}, {}{unfinished} {sep} {} {}, {}",
+      style.bold("Summary:"),
+      style.pass(&format!("{repl_passed} passed")),
+      fmt_failed(repl_failed),
+      style.bold(js.runner.as_str()),
+      style.pass(&format!("{} passed", js.passed)),
+      fmt_failed(js.failed),
+      style.bold("total"),
+      style.pass(&format!("{total_passed} passed")),
+      fmt_failed(total_failed),
     );
   } else {
-    let js_status = if js.ok { "passed" } else { "failed" };
+    let js_status = if js.ok {
+      style.pass("passed")
+    } else {
+      style.fail("failed")
+    };
     crate::outln!(
-      "\nSummary: repl {} passed, {} failed | {} {}",
-      repl_passed,
-      repl_failed,
-      js.runner.as_str(),
-      js_status,
+      "\n{glyph} {} repl {}, {} {sep} {} {js_status}",
+      style.bold("Summary:"),
+      style.pass(&format!("{repl_passed} passed")),
+      fmt_failed(repl_failed),
+      style.bold(js.runner.as_str()),
     );
   }
 }
@@ -514,7 +566,7 @@ fn execute_inner(args: &TestArgs, plan: &Plan, style: Style, defer_json: bool) -
   (code, run)
 }
 
-fn list(args: &TestArgs) -> ExitCode {
+fn list(args: &TestArgs, style: Style) -> ExitCode {
   let mut paths: Vec<PathBuf> = Vec::new();
   for p in &args.paths {
     paths.push(file_and_line(p).map_or_else(|| p.clone(), |(f, _)| f));
@@ -545,6 +597,12 @@ fn list(args: &TestArgs) -> ExitCode {
         tx.filter(|t| t.span.start.line <= u.span.start.line && u.span.end.line <= t.span.end.line)
       };
       match args.format {
+        Format::Human if style.colors_stdout() => {
+          let loc = format!("{name}:{:<5}", u.span.start.line + 1);
+          let kind = format!("{:<14}", u.kind.as_str());
+          let label = u.path.as_deref().unwrap_or("(unnamed)");
+          crate::outln!("{} {} {}", style.cyan(&loc), style.dim(&kind), style.bold(label));
+        },
         Format::Human | Format::Tap => crate::outln!(
           "{name}:{:<5} {:<14} {}",
           u.span.start.line + 1,
