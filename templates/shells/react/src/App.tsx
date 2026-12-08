@@ -1,7 +1,7 @@
-import { PactProvider } from "@pact-toolbox/react";
-import { chainweaverWallet } from "@pact-toolbox/wallet-chainweaver";
-import { eckoWallet } from "@pact-toolbox/wallet-ecko";
-import { chains, network, onDeployed } from "virtual:pact-toolbox/network";
+import { PactProvider } from "@pactbox/react";
+import { chainweaverWallet } from "@pactbox/wallet-chainweaver";
+import { eckoWallet } from "@pactbox/wallet-ecko";
+import { chains, network, onDeployed } from "virtual:pactbox/network";
 
 import { AppView } from "./dapp/AppView.js";
 

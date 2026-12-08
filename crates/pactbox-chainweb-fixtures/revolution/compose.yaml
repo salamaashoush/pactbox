@@ -1,0 +1,82 @@
+# The pinned Chainweb Revolution reference: chainweb-node evm/main
+# bad4d1ae and one kadena-reth efd0465 per EVM chain of evm-development.
+# `record.py` brings it up, mines it and records what it serves.
+name: pactbox-revolution
+
+x-reth: &reth
+  image: ghcr.io/kadena-io/kadena-reth:sha-efd0465@sha256:c905e645064b50f2d3c92275ba54a1d2a2823a4159cd3a18ec8ad392b9969b73
+  entrypoint: ["/app/kadena-reth"]
+
+services:
+  rev-node:
+    image: ghcr.io/kda-community/chainweb-node:sha-bad4d1a-frozen@sha256:72af17c7c42c84ac0c5033a6fd49e62050f8fb2c305568f85db136121574168d
+    platform: linux/amd64
+    entrypoint:
+      - /chainweb/chainweb-node
+      - +RTS
+      - -T
+      - -H400M
+      - -A64M
+      - -RTS
+      - --config-file=/config/consensus.yaml
+      - --config-file=/config/${PACTBOX_REVOLUTION_PROVIDERS:-payload-providers.yaml}
+      - --database-directory=/chainweb/db
+      - --disable-pow
+    ports:
+      - 127.0.0.1:18590:1848
+      - 127.0.0.1:18589:1789
+    volumes:
+      - ./config:/config:ro
+      - node-db:/chainweb/db
+    depends_on: [rev-evm-20, rev-evm-21, rev-evm-22, rev-evm-23, rev-evm-24]
+  rev-evm-20:
+    <<: *reth
+    command: &reth-args
+      - node
+      - --datadir=/root/ethereum
+      - --chain=/specs/chain-spec-20.json
+      - --engine.always-process-payload-attributes-on-canonical-head
+      - --addr=0.0.0.0
+      - --authrpc.jwtsecret=/config/jwtsecret
+      - --authrpc.addr=0.0.0.0
+      - --authrpc.port=8551
+      - --http
+      - --http.addr=0.0.0.0
+      - --http.port=8545
+      - --rpc.eth-proof-window=1024
+      - --http.api=eth,net,web3,debug,txpool,rpc,reth
+      - --disable-nat
+      - --nat=none
+      - --disable-dns-discovery
+      - --engine.persistence-threshold=0
+      - --engine.memory-block-buffer-target=0
+    ports: [127.0.0.1:18620:8545, 127.0.0.1:18720:8551]
+    volumes: [./config:/config:ro, ./chain-specs:/specs:ro, evm-20:/root/ethereum]
+  rev-evm-21:
+    <<: *reth
+    command: [node, --datadir=/root/ethereum, --chain=/specs/chain-spec-21.json, --engine.always-process-payload-attributes-on-canonical-head, --addr=0.0.0.0, --authrpc.jwtsecret=/config/jwtsecret, --authrpc.addr=0.0.0.0, --authrpc.port=8551, --http, --http.addr=0.0.0.0, --http.port=8545, --rpc.eth-proof-window=1024, "--http.api=eth,net,web3,debug,txpool,rpc,reth", --disable-nat, --nat=none, --disable-dns-discovery, --engine.persistence-threshold=0, --engine.memory-block-buffer-target=0]
+    ports: [127.0.0.1:18621:8545, 127.0.0.1:18721:8551]
+    volumes: [./config:/config:ro, ./chain-specs:/specs:ro, evm-21:/root/ethereum]
+  rev-evm-22:
+    <<: *reth
+    command: [node, --datadir=/root/ethereum, --chain=/specs/chain-spec-22.json, --engine.always-process-payload-attributes-on-canonical-head, --addr=0.0.0.0, --authrpc.jwtsecret=/config/jwtsecret, --authrpc.addr=0.0.0.0, --authrpc.port=8551, --http, --http.addr=0.0.0.0, --http.port=8545, --rpc.eth-proof-window=1024, "--http.api=eth,net,web3,debug,txpool,rpc,reth", --disable-nat, --nat=none, --disable-dns-discovery, --engine.persistence-threshold=0, --engine.memory-block-buffer-target=0]
+    ports: [127.0.0.1:18622:8545, 127.0.0.1:18722:8551]
+    volumes: [./config:/config:ro, ./chain-specs:/specs:ro, evm-22:/root/ethereum]
+  rev-evm-23:
+    <<: *reth
+    command: [node, --datadir=/root/ethereum, --chain=/specs/chain-spec-23.json, --engine.always-process-payload-attributes-on-canonical-head, --addr=0.0.0.0, --authrpc.jwtsecret=/config/jwtsecret, --authrpc.addr=0.0.0.0, --authrpc.port=8551, --http, --http.addr=0.0.0.0, --http.port=8545, --rpc.eth-proof-window=1024, "--http.api=eth,net,web3,debug,txpool,rpc,reth", --disable-nat, --nat=none, --disable-dns-discovery, --engine.persistence-threshold=0, --engine.memory-block-buffer-target=0]
+    ports: [127.0.0.1:18623:8545, 127.0.0.1:18723:8551]
+    volumes: [./config:/config:ro, ./chain-specs:/specs:ro, evm-23:/root/ethereum]
+  rev-evm-24:
+    <<: *reth
+    command: [node, --datadir=/root/ethereum, --chain=/specs/chain-spec-24.json, --engine.always-process-payload-attributes-on-canonical-head, --addr=0.0.0.0, --authrpc.jwtsecret=/config/jwtsecret, --authrpc.addr=0.0.0.0, --authrpc.port=8551, --http, --http.addr=0.0.0.0, --http.port=8545, --rpc.eth-proof-window=1024, "--http.api=eth,net,web3,debug,txpool,rpc,reth", --disable-nat, --nat=none, --disable-dns-discovery, --engine.persistence-threshold=0, --engine.memory-block-buffer-target=0]
+    ports: [127.0.0.1:18624:8545, 127.0.0.1:18724:8551]
+    volumes: [./config:/config:ro, ./chain-specs:/specs:ro, evm-24:/root/ethereum]
+
+volumes:
+  node-db:
+  evm-20:
+  evm-21:
+  evm-22:
+  evm-23:
+  evm-24:

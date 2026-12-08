@@ -1,0 +1,32 @@
+[package]
+name = "pactbox-accounts"
+description = "Coin accounts on a Chainweb network: balances across chains, creating, transferring (cross-chain as a resumable flow) and funding, as state machines a node client drives"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Driving flows with `NodeApi` (ureq), for the CLI and native tools.
+native = ["pactbox-chainweb-sync/native"]
+
+[dependencies]
+pactbox-chainweb-sync.workspace = true
+pactbox-chainweb-version.workspace = true
+pactbox-api.workspace = true
+pactbox-crypto.workspace = true
+pactbox-num.workspace = true
+pactbox-value.workspace = true
+
+[dev-dependencies]
+pactbox-api = { workspace = true, features = ["slh-dsa-signing"] }
+pactbox-db.workspace = true
+pactbox-network.workspace = true
+pactbox-value.workspace = true

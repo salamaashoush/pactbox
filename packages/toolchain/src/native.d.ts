@@ -1,5 +1,5 @@
-// The native module of @pact-toolbox/toolchain and @pact-toolbox/toolchain-wasm.
-// Generated from kda-pact-bindings; regenerate rather than edit.
+// The native module of @pactbox/toolchain and @pactbox/toolchain-wasm.
+// Generated from pactbox-bindings; regenerate rather than edit.
 
 export interface SignatureEntry {
   readonly pubKey: string;
@@ -112,7 +112,7 @@ export interface StarterTemplate {
 
 export type StarterTemplateId = "todo" | "token" | "nft" | "escrow" | "crowdfund" | "multisig" | "amm";
 
-/** Template options matching `pact new` / `create-pact-toolbox-app`. */
+/** Template options matching `pact new` / `create-pactbox-app`. */
 export interface ScaffoldOptions {
   readonly kind?: "contracts" | "app";
   readonly template?: StarterTemplateId;
@@ -121,7 +121,7 @@ export interface ScaffoldOptions {
   readonly testRunner?: "vitest" | "rstest" | "none";
 }
 
-/** A public network, as `kda-chainweb-version` defines it. */
+/** A public network, as `pactbox-chainweb-version` defines it. */
 export interface PublicNetwork {
   readonly id: string;
   readonly count: number;
@@ -444,7 +444,7 @@ export declare class LanguageServer {
   idle(): readonly unknown[];
 }
 
-/** Node-only multi-worker test network host (present on `@pact-toolbox/toolchain`, absent on wasm). */
+/** Node-only multi-worker test network host (present on `@pactbox/toolchain`, absent on wasm). */
 export interface NativeTestHost {
   handle(): unknown;
   redeploy(): unknown;
@@ -457,7 +457,7 @@ export declare const TestHost:
     }
   | undefined;
 
-/** Node-only `pact` CLI entry point (present on `@pact-toolbox/toolchain`, absent on wasm). */
+/** Node-only `pact` CLI entry point (present on `@pactbox/toolchain`, absent on wasm). */
 export declare const runCli: ((args: readonly string[]) => number) | undefined;
 
 /** Node-only project metadata reader for bundler plugins. */

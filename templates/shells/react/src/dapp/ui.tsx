@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from "react";
-import { ConnectButton, type SendTransactionOutcome, usePact } from "@pact-toolbox/react";
+import { ConnectButton, type SendTransactionOutcome, usePact } from "@pactbox/react";
 
 export interface TxStatus {
   readonly tone: "info" | "ok" | "err";

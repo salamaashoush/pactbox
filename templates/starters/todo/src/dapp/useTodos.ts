@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
-import { useAccount, useLocalRead, useSendTransaction } from "@pact-toolbox/react";
-import { type Transaction, keyset } from "@pact-toolbox/wasm";
+import { useAccount, useLocalRead, useSendTransaction } from "@pactbox/react";
+import { type Transaction, keyset } from "@pactbox/wasm";
 
 import { coin, {{camel_name}} as todoContract } from "../pact/index.js";
 import type { Todo } from "../pact/{{name}}.js";

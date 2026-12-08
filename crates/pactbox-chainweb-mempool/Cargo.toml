@@ -1,0 +1,22 @@
+[package]
+name = "pactbox-chainweb-mempool"
+description = "A chain's pending transactions as Chainweb keeps them: insert checks, badlist, block filling, reorgs and the sync protocol between peers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pactbox-chainweb-pact.workspace = true
+pactbox-chainweb-version.workspace = true
+pactbox-api.workspace = true
+pactbox-crypto.workspace = true
+pactbox-num.workspace = true
+pactbox-value.workspace = true

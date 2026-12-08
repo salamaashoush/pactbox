@@ -5,7 +5,7 @@ import {
   useBalance,
   useLocalRead,
   useSendTransaction,
-} from "@pact-toolbox/react";
+} from "@pactbox/react";
 import {
   type Guard,
   type PactDecimal,
@@ -14,7 +14,7 @@ import {
   formatDecimal,
   keyset,
   shortenAccount,
-} from "@pact-toolbox/wasm";
+} from "@pactbox/wasm";
 
 import { type Proposal, type Vault, coin, {{camel_name}} } from "../pact/index.js";
 import { DappShell, StatCard, Tabs, type TxStatus, formatTxError, formatTxOutcome, ui } from "./ui.js";

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "{{test_runner_pkg}}";
-import { type Capability, type Transaction, compareDecimal, decimal, keyset } from "@pact-toolbox/wasm";
+import { type Capability, type Transaction, compareDecimal, decimal, keyset } from "@pactbox/wasm";
 
 import { coin, {{camel_name}} } from "../src/pact/index.js";
 

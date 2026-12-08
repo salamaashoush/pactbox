@@ -1,0 +1,42 @@
+[package]
+name = "pactbox-bench"
+description = "Benchmarks of the Pact pipeline against the reference implementation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Replaces the global allocator with a counting one, which slows every
+# allocation; timings from a build with it are not comparable.
+count-allocations = ["dep:allocation-counter"]
+
+[dependencies]
+allocation-counter = { version = "0.8", optional = true }
+pactbox-api = { workspace = true, features = ["vm"] }
+pactbox-conformance.workspace = true
+pactbox-crypto.workspace = true
+pactbox-db.workspace = true
+pactbox-db-sqlite.workspace = true
+pactbox-ir.workspace = true
+pactbox-num.workspace = true
+pactbox-repl.workspace = true
+pactbox-server.workspace = true
+pactbox-syntax.workspace = true
+pactbox-value.workspace = true
+pactbox-vm.workspace = true
+mimalloc = { version = "0.1", default-features = false }
+
+[dev-dependencies]
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "pipeline"
+harness = false

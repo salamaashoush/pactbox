@@ -1,6 +1,6 @@
-import { pactToolbox } from "@pact-toolbox/unplugin/vite";
+import { pactbox } from "@pactbox/unplugin/vite";
 import { defineConfig } from "vite";
 
 export default defineConfig({
-  plugins: [pactToolbox()],
+  plugins: [pactbox()],
 });

@@ -1,0 +1,46 @@
+[package]
+name = "pactbox-server"
+description = "The reference's `pact -s` HTTP server: /send, /local, /poll, /listen and /version over one Pact database"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["evm"]
+# Pure-Rust, wasm-capable EVM simulator routes (`/evm/{chain}`) for `evm-development`.
+evm = ["pactbox-network/evm"]
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+http-body = "1"
+pactbox-chainweb-indexer.workspace = true
+pactbox-chainweb-rest.workspace = true
+pactbox-api = { workspace = true, features = ["vm"] }
+pactbox-crypto.workspace = true
+pactbox-db.workspace = true
+pactbox-db-sqlite.workspace = true
+pactbox-ir.workspace = true
+pactbox-network = { workspace = true, features = ["rest", "sqlite"] }
+pactbox-value.workspace = true
+pactbox-vm.workspace = true
+rusqlite = { version = "0.43", features = ["bundled"] }
+tokio = { version = "1", features = ["net", "rt-multi-thread", "signal", "sync", "time"] }
+
+[dev-dependencies]
+alloy-consensus = { version = "2.5", default-features = false }
+alloy-eips = { version = "2.5", default-features = false }
+alloy-primitives = { version = "1.6", default-features = false }
+alloy-signer = { version = "2.5", default-features = false }
+alloy-signer-local = { version = "2.5", default-features = false }
+pactbox-chainweb-evm = { workspace = true, features = ["sim"] }
+pactbox-num.workspace = true
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }

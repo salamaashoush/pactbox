@@ -1,0 +1,24 @@
+[package]
+name = "pactbox-chainweb-spv"
+description = "Chainweb SPV: transaction output proofs and their verification"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pactbox-chainweb-header.workspace = true
+pactbox-chainweb-payload.workspace = true
+pactbox-chainweb-version.workspace = true
+pactbox-api.workspace = true
+pactbox-crypto.workspace = true
+pactbox-db.workspace = true
+pactbox-num.workspace = true
+pactbox-value.workspace = true

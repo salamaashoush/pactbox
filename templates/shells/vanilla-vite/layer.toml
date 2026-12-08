@@ -5,17 +5,17 @@ test = "pact test"
 codegen = "pact codegen"
 
 [dependencies]
-"@pact-toolbox/wallet" = "{{version}}"
-"@pact-toolbox/wallet-chainweaver" = "{{version}}"
-"@pact-toolbox/wallet-ecko" = "{{version}}"
-"@pact-toolbox/wallet-ui" = "{{version}}"
-"@pact-toolbox/wasm" = "{{version}}"
+"@pactbox/wallet" = "{{version}}"
+"@pactbox/wallet-chainweaver" = "{{version}}"
+"@pactbox/wallet-ecko" = "{{version}}"
+"@pactbox/wallet-ui" = "{{version}}"
+"@pactbox/wasm" = "{{version}}"
 
 [devDependencies]
-"@pact-toolbox/dev-wallet" = "{{version}}"
-"@pact-toolbox/toolchain" = "{{version}}"
-"@pact-toolbox/unplugin" = "{{version}}"
-"@pact-toolbox/wallet-dev" = "{{version}}"
+"@pactbox/dev-wallet" = "{{version}}"
+"@pactbox/toolchain" = "{{version}}"
+"@pactbox/unplugin" = "{{version}}"
+"@pactbox/wallet-dev" = "{{version}}"
 typescript = "^7.0.2"
 vite = "^8.4.1"
 

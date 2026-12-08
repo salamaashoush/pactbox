@@ -1,5 +1,5 @@
 import { type FormEvent, useCallback, useMemo, useState } from "react";
-import { useAccount, useLocalRead, usePact, useSendTransaction } from "@pact-toolbox/react";
+import { useAccount, useLocalRead, usePact, useSendTransaction } from "@pactbox/react";
 import {
   type Capability,
   type Guard,
@@ -9,7 +9,7 @@ import {
   formatDecimal,
   keyset,
   shortenAccount,
-} from "@pact-toolbox/wasm";
+} from "@pactbox/wasm";
 
 import {
   type CollectionRecord,

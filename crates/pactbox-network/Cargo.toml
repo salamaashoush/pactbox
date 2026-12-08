@@ -1,0 +1,51 @@
+[package]
+name = "pactbox-network"
+description = "A local Chainweb for developing Pact: chains with separate Pact state that seal blocks together, built on the Chainweb crates"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["sqlite"]
+# Chains kept in SQLite files (`Backend::Sqlite`); without it, in memory only.
+sqlite = ["dep:pactbox-db-sqlite"]
+# The network as a backend of Chainweb's service API (`pactbox-chainweb-rest`).
+rest = ["dep:pactbox-chainweb-rest"]
+# Pure-Rust, wasm-capable EVM chain execution and Ethereum JSON-RPC subset (Decision D7).
+evm = ["dep:pactbox-chainweb-evm"]
+
+[dependencies]
+pactbox-chainweb-evm = { workspace = true, features = ["sim"], optional = true }
+pactbox-chainweb-genesis.workspace = true
+pactbox-chainweb-header.workspace = true
+pactbox-chainweb-mempool.workspace = true
+pactbox-chainweb-payload.workspace = true
+pactbox-chainweb-pact.workspace = true
+pactbox-chainweb-rest = { workspace = true, optional = true }
+pactbox-chainweb-spv.workspace = true
+pactbox-chainweb-version.workspace = true
+pactbox-api = { workspace = true, features = ["slh-dsa-signing"] }
+pactbox-crypto.workspace = true
+pactbox-db.workspace = true
+pactbox-db-sqlite = { workspace = true, optional = true }
+pactbox-ir.workspace = true
+pactbox-num.workspace = true
+pactbox-syntax.workspace = true
+pactbox-value.workspace = true
+pactbox-vm.workspace = true
+
+[dev-dependencies]
+alloy-consensus = { version = "2.5", default-features = false }
+alloy-eips = { version = "2.5", default-features = false }
+alloy-primitives = { version = "1.6", default-features = false }
+alloy-signer = { version = "2.5", default-features = false }
+alloy-signer-local = { version = "2.5", default-features = false }
+serde_json = "1"

@@ -1,0 +1,25 @@
+[package]
+name = "pactbox-chainweb-provider"
+description = "Chainweb payload providers: the seam between consensus and a chain's execution, and the Minimal provider"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pactbox-chainweb-header.workspace = true
+pactbox-chainweb-payload.workspace = true
+pactbox-chainweb-version.workspace = true
+
+[dev-dependencies]
+pactbox-chainweb-fixtures.workspace = true
+pactbox-chainweb-pact.workspace = true
+pactbox-crypto.workspace = true
+pactbox-value.workspace = true

@@ -1,0 +1,491 @@
+//! The check pipeline's analysis of each file (`pactbox_repl::check`),
+//! computed on demand and cached until something it read changes.
+//!
+//! - Reuses `FileModel::parse` via `analyze_parsed` / `analyze_parsed_with_target`
+//!   (no double-parsing).
+//! - Module dependencies validate against `FileModel::interface_hash`
+//!   (early-cutoff: editing whitespace, comments, or typed function bodies
+//!   does not invalidate downstream files).
+//! - Single-flight deduplication prevents concurrent worker threads from
+//!   redundantly analyzing the same edited file.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::hash::{Hash as _, Hasher as _};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+
+use pactbox_ir::{LowerOptions, ModuleData};
+use pactbox_repl::check::{
+  Analysis, AnalyzedModule, CheckOptions, Host, ZkStdlibMode, analyze_parsed, analyze_parsed_with_target,
+};
+use pactbox_repl::setup::normalize;
+use pactbox_target::{TargetProfile, ZK_VIRTUAL_URI};
+use pactbox_value::{ModuleName, NamespaceName};
+
+use crate::model::{FileModel, ModName};
+use crate::workspace::{FileId, Workspace};
+
+enum Dep {
+  /// A file read through `load`, and its interface fingerprint if the workspace had it.
+  File(PathBuf, Option<(FileId, u64)>),
+  /// A module the host was asked for, and the declaring file + interface fingerprint.
+  Module(ModuleName, Option<(FileId, u64)>),
+}
+
+pub(crate) struct Entry {
+  model: Arc<FileModel>,
+  target_key: u64,
+  deps: Vec<Dep>,
+  pub(crate) analysis: Analysis,
+  /// When the entry was last used, by the cache's clock.
+  used: AtomicU64,
+}
+
+impl Entry {
+  pub(crate) fn module(&self, name: &ModName) -> Option<&AnalyzedModule> {
+    self.analysis.modules.iter().find(|m| {
+      let n = m.data.name();
+      *n.name == *name.name && n.namespace.as_ref().map(|ns| &*ns.0) == name.namespace.as_deref()
+    })
+  }
+}
+
+/// Deterministic cache key hashing all capability fields of an active
+/// [`TargetProfile`] and [`LowerOptions`].
+pub(crate) fn target_key(profile: &TargetProfile, lower_options: LowerOptions) -> u64 {
+  let mut h = std::hash::DefaultHasher::new();
+  profile.id.hash(&mut h);
+  profile.numeric_model.hash(&mut h);
+  profile.storage_model.hash(&mut h);
+  profile.privacy_taint.hash(&mut h);
+  profile.allow_recursion.hash(&mut h);
+  profile.requires_bounded_loops.hash(&mut h);
+  profile.verification_mode.hash(&mut h);
+  profile.host_intrinsics.hash(&mut h);
+  profile.unsupported_builtins.hash(&mut h);
+  lower_options.allow_recursion.hash(&mut h);
+  lower_options.extended_types.hash(&mut h);
+  lower_options.syntax_sugars.hash(&mut h);
+  h.finish()
+}
+
+/// How many analyses of closed files are kept: those of open files always
+/// are, and the rest are dependencies, reused while they stay recent.
+const CLOSED_LIMIT: usize = 1024;
+
+type Waiter = Arc<(Mutex<Option<Arc<Entry>>>, Condvar)>;
+
+#[derive(Default)]
+pub(crate) struct Analyses {
+  cache: Mutex<BTreeMap<(FileId, u64), Arc<Entry>>>,
+  /// Single-flight slots for top-level analysis requests, keyed by
+  /// `(FileId, model_ptr, target_key)`.
+  in_flight: Mutex<BTreeMap<(FileId, usize, u64), Waiter>>,
+  clock: AtomicU64,
+  computations: AtomicU64,
+}
+
+/// The workspace file declaring the module `name`, other than `from`:
+/// workspace files before the virtual `zk` stdlib, a program before a script,
+/// then the first by path.
+fn declaring(ws: &Workspace, name: &ModuleName, from: FileId) -> Option<FileId> {
+  let namespace = name.namespace.as_ref().map(|ns| &*ns.0);
+  ws.modules_named(&name.name)
+    .iter()
+    .filter(|&&(f, m)| f != from && ws.module_decl(f, m).name.namespace.as_deref() == namespace)
+    .min_by_key(|&&(f, _)| {
+      let file = ws.file(f);
+      (
+        file.uri.as_str() == ZK_VIRTUAL_URI,
+        file.model.script,
+        file.uri.as_str(),
+      )
+    })
+    .map(|&(f, _)| f)
+}
+
+impl Analyses {
+  /// Number of cached entries and total analysis computations performed.
+  pub(crate) fn stats(&self) -> (usize, u64) {
+    let cached = self.cache.lock().unwrap_or_else(PoisonError::into_inner).len();
+    (cached, self.computations.load(Ordering::Relaxed))
+  }
+
+  fn valid(ws: &Workspace, file: FileId, tkey: u64, entry: &Entry) -> bool {
+    entry.target_key == tkey
+      && Arc::ptr_eq(&entry.model, &ws.file(file).model)
+      && entry.deps.iter().all(|d| match d {
+        Dep::File(path, prev) => match (ws.lookup_path(path), prev) {
+          (Some(f), Some((g, hash))) => f == *g && ws.file(f).model.interface_hash == *hash,
+          (None, None) => true,
+          _ => false,
+        },
+        Dep::Module(name, found) => match (declaring(ws, name, file), found) {
+          (Some(f), Some((g, hash))) => f == *g && ws.file(f).model.interface_hash == *hash,
+          (None, None) => true,
+          _ => false,
+        },
+      })
+  }
+
+  /// The cached analysis of `file` under `profile` and `lower_options`, if it
+  /// is still valid.
+  pub(crate) fn cached(
+    &self,
+    ws: &Workspace,
+    file: FileId,
+    profile: &TargetProfile,
+    lower_options: LowerOptions,
+  ) -> Option<Arc<Entry>> {
+    let tkey = target_key(profile, lower_options);
+    let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+    let entry = cache
+      .get(&(file, tkey))
+      .filter(|e| Self::valid(ws, file, tkey, e))
+      .cloned()?;
+    entry
+      .used
+      .store(self.clock.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
+    Some(entry)
+  }
+
+  /// The analysis of `file` under `profile` and `lower_options`, computed now
+  /// unless the cached one is valid.
+  pub(crate) fn get(
+    &self,
+    ws: &Workspace,
+    file: FileId,
+    profile: &TargetProfile,
+    lower_options: LowerOptions,
+  ) -> Arc<Entry> {
+    self.get_within(ws, file, profile, lower_options, &RefCell::new(Vec::new()))
+  }
+
+  fn get_within(
+    &self,
+    ws: &Workspace,
+    file: FileId,
+    profile: &TargetProfile,
+    lower_options: LowerOptions,
+    stack: &RefCell<Vec<FileId>>,
+  ) -> Arc<Entry> {
+    if let Some(e) = self.cached(ws, file, profile, lower_options) {
+      return e;
+    }
+
+    // Top-level requests coordinate via single-flight so concurrent workers
+    // (diagnostics + hover + inlay) never stampede on the same edited file.
+    // Nested dependency calls bypass waiting to guarantee cycle/deadlock freedom.
+    let top_level = stack.borrow().is_empty();
+    let tkey = target_key(profile, lower_options);
+    let model_ptr = Arc::as_ptr(&ws.file(file).model) as usize;
+    let slot_key = (file, model_ptr, tkey);
+    let own_waiter = if top_level {
+      let mut flight = self.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
+      if let Some(existing) = flight.get(&slot_key).cloned() {
+        drop(flight);
+        let (lock, cvar) = &*existing;
+        let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        while guard.is_none() {
+          guard = cvar.wait(guard).unwrap_or_else(PoisonError::into_inner);
+        }
+        if let Some(entry) = guard.as_ref().filter(|e| Self::valid(ws, file, tkey, e)) {
+          return entry.clone();
+        }
+        // Snapshot dependency changed while waiting; fall through and compute fresh.
+        None
+      } else {
+        let waiter: Waiter = Arc::new((Mutex::new(None), Condvar::new()));
+        flight.insert(slot_key, waiter.clone());
+        Some(waiter)
+      }
+    } else {
+      None
+    };
+
+    let entry = self.compute(ws, file, profile, lower_options, tkey, stack);
+
+    if let Some(waiter) = own_waiter {
+      let (lock, cvar) = &*waiter;
+      *lock.lock().unwrap_or_else(PoisonError::into_inner) = Some(entry.clone());
+      cvar.notify_all();
+      self
+        .in_flight
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&slot_key);
+    }
+
+    entry
+  }
+
+  fn compute(
+    &self,
+    ws: &Workspace,
+    file: FileId,
+    profile: &TargetProfile,
+    lower_options: LowerOptions,
+    tkey: u64,
+    stack: &RefCell<Vec<FileId>>,
+  ) -> Arc<Entry> {
+    stack.borrow_mut().push(file);
+    let f = ws.file(file);
+    let host = WorkspaceHost {
+      ws,
+      db: self,
+      file,
+      profile,
+      lower_options,
+      deps: RefCell::new(Vec::new()),
+      stack,
+    };
+    let namespace = f.origin.namespace.as_deref().map(|n| NamespaceName(n.into()));
+    let effective_lower = LowerOptions {
+      allow_recursion: lower_options.allow_recursion || profile.allow_recursion,
+      extended_types: lower_options.extended_types,
+      syntax_sugars: lower_options.syntax_sugars,
+    };
+    let analysis = if effective_lower == LowerOptions::default() {
+      analyze_parsed(&f.name(), &f.model.text, &f.model.parse, &host, namespace.as_ref())
+    } else {
+      let options = CheckOptions {
+        target: profile.id.clone(),
+        lower: effective_lower,
+        zk_stdlib: false,
+        zk_stdlib_mode: Some(ZkStdlibMode::Disabled),
+      };
+      analyze_parsed_with_target(
+        &f.name(),
+        &f.model.text,
+        &f.model.parse,
+        &host,
+        namespace.as_ref(),
+        &options,
+      )
+      .analysis
+    };
+    self.computations.fetch_add(1, Ordering::Relaxed);
+    stack.borrow_mut().pop();
+    let entry = Arc::new(Entry {
+      model: f.model.clone(),
+      target_key: tkey,
+      deps: host.deps.into_inner(),
+      analysis,
+      used: AtomicU64::new(self.clock.fetch_add(1, Ordering::Relaxed)),
+    });
+    let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+    cache.insert((file, tkey), entry.clone());
+    if cache.len() > 2 * CLOSED_LIMIT {
+      Self::evict(ws, &mut cache);
+    }
+    entry
+  }
+
+  /// Drops the least recently used analyses of closed files beyond
+  /// [`CLOSED_LIMIT`].
+  fn evict(ws: &Workspace, cache: &mut BTreeMap<(FileId, u64), Arc<Entry>>) {
+    let open = |id: &FileId| ws.get(*id).is_some_and(|f| f.version.is_some());
+    let mut closed: Vec<(u64, (FileId, u64))> = cache
+      .iter()
+      .filter(|((id, _), _)| !open(id))
+      .map(|(&k, e)| (e.used.load(Ordering::Relaxed), k))
+      .collect();
+    if closed.len() <= CLOSED_LIMIT {
+      return;
+    }
+    closed.sort_unstable();
+    for (_, k) in &closed[..closed.len() - CLOSED_LIMIT] {
+      cache.remove(k);
+    }
+  }
+
+  /// Forgets the analyses of files no longer in the workspace.
+  pub(crate) fn retain(&self, ws: &Workspace) {
+    let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+    cache.retain(|&(id, _), e| ws.get(id).is_some_and(|f| Arc::ptr_eq(&f.model, &e.model)));
+  }
+}
+
+struct WorkspaceHost<'a> {
+  ws: &'a Workspace,
+  db: &'a Analyses,
+  file: FileId,
+  profile: &'a TargetProfile,
+  lower_options: LowerOptions,
+  deps: RefCell<Vec<Dep>>,
+  /// The files being analysed on this thread, so a cycle of modules
+  /// across files ends.
+  stack: &'a RefCell<Vec<FileId>>,
+}
+
+impl Host for WorkspaceHost<'_> {
+  fn module(&self, name: &ModuleName) -> Option<ModuleData> {
+    let found = declaring(self.ws, name, self.file);
+    self.deps.borrow_mut().push(Dep::Module(
+      name.clone(),
+      found.map(|f| (f, self.ws.file(f).model.interface_hash)),
+    ));
+    let f = found?;
+    if self.stack.borrow().contains(&f) {
+      return None;
+    }
+    let entry = self
+      .db
+      .get_within(self.ws, f, self.profile, self.lower_options, self.stack);
+    entry
+      .analysis
+      .modules
+      .iter()
+      .find(|m| m.data.name() == name)
+      .map(|m| m.data.clone())
+  }
+
+  fn read(&self, path: &str) -> Option<Arc<str>> {
+    let path = normalize(Path::new(path));
+    let open = self.ws.lookup_path(&path);
+    self.deps.borrow_mut().push(Dep::File(
+      path.clone(),
+      open.map(|f| (f, self.ws.file(f).model.interface_hash)),
+    ));
+    match open {
+      Some(f) => Some(self.ws.file(f).model.text.clone()),
+      None => std::fs::read_to_string(&path).ok().map(Arc::from),
+    }
+  }
+
+  fn packages(&self) -> &BTreeMap<String, String> {
+    self.ws.package_dirs()
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use lsp_types::Uri;
+  use pactbox_ir::LowerErrorKind;
+  use pactbox_repl::check::DiagnosticKind;
+  use pactbox_target::{TargetId, kadena_profile, midnight_profile};
+
+  use super::*;
+
+  #[test]
+  fn allow_recursion_threads_to_lower_with_and_isolates_cache() {
+    let src = "(module rec g
+  (defcap g () true)
+  (defun fact:integer (n:integer)
+    (if (<= n 1) 1 (* n (fact (- n 1))))))";
+    let mut ws = Workspace::default();
+    let uri: Uri = "file:///rec.pact".parse().unwrap_or_else(|_| unreachable!());
+    let file = ws.set(uri, Arc::from(src), Some(1));
+    let db = Analyses::default();
+
+    // Default Kadena profile forbids recursion.
+    let kadena = kadena_profile();
+    let e_kadena = db.get(&ws, file, &kadena, LowerOptions::default());
+    assert!(
+      e_kadena
+        .analysis
+        .diagnostics
+        .iter()
+        .any(|d| matches!(d.kind, DiagnosticKind::Lowering(LowerErrorKind::RecursionDetected(..)))),
+      "expected RecursionDetected under kadena, got: {:?}",
+      e_kadena.analysis.diagnostics
+    );
+
+    // Custom profile with allow_recursion = true lowers and typechecks cleanly.
+    let mut recursive_profile = kadena_profile();
+    recursive_profile.id = TargetId::new("recursive-custom");
+    recursive_profile.allow_recursion = true;
+    let e_rec = db.get(&ws, file, &recursive_profile, LowerOptions::default());
+    assert!(
+      e_rec.analysis.diagnostics.is_empty(),
+      "expected no diagnostics with allow_recursion=true, got: {:?}",
+      e_rec.analysis.diagnostics
+    );
+    assert_eq!(e_rec.analysis.modules.len(), 1);
+  }
+
+  #[test]
+  fn allow_recursion_still_runs_native_shadowing_checks() {
+    let src = "(module shadow_rec g
+  (defcap g () true)
+  (defun map:integer (x:integer) x))";
+    let mut ws = Workspace::default();
+    let uri: Uri = "file:///shadow_rec.pact".parse().unwrap_or_else(|_| unreachable!());
+    let file = ws.set(uri, Arc::from(src), Some(1));
+    let db = Analyses::default();
+
+    let mut recursive_profile = kadena_profile();
+    recursive_profile.id = TargetId::new("recursive-custom");
+    recursive_profile.allow_recursion = true;
+    let e_rec = db.get(&ws, file, &recursive_profile, LowerOptions::default());
+    assert!(
+      e_rec
+        .analysis
+        .diagnostics
+        .iter()
+        .any(|d| matches!(d.kind, DiagnosticKind::Shadowing)),
+      "expected Shadowing diagnostic under allow_recursion=true, got: {:?}",
+      e_rec.analysis.diagnostics
+    );
+  }
+
+  #[test]
+  fn target_key_invalidates_analysis_cache_on_all_capability_fields() {
+    let src = "(module m g (defcap g () true) (defun f:integer () 1))";
+    let mut ws = Workspace::default();
+    let uri: Uri = "file:///m.pact".parse().unwrap_or_else(|_| unreachable!());
+    let file = ws.set(uri, Arc::from(src), Some(1));
+    let db = Analyses::default();
+
+    let kadena = kadena_profile();
+    let midnight = midnight_profile();
+    let _ = db.get(&ws, file, &kadena, LowerOptions::default());
+    assert_eq!(db.stats().1, 1);
+    let _ = db.get(&ws, file, &kadena, LowerOptions::default());
+    assert_eq!(db.stats().1, 1);
+    let _ = db.get(&ws, file, &midnight, LowerOptions::extended());
+    assert_eq!(db.stats().1, 2);
+
+    // Mutating any capability field (e.g., privacy_taint) with the same id must
+    // yield a distinct target_key and invalidate the cache.
+    let mut tweaked = kadena.clone();
+    tweaked.privacy_taint = true;
+    assert_ne!(
+      target_key(&kadena, LowerOptions::default()),
+      target_key(&tweaked, LowerOptions::default())
+    );
+    let _ = db.get(&ws, file, &tweaked, LowerOptions::default());
+    assert_eq!(db.stats().1, 3);
+  }
+
+  #[test]
+  fn virtual_zk_has_lowest_precedence_in_declaring() {
+    let mut ws = Workspace::default();
+    assert!(ws.sync_zk_stdlib(&TargetId::midnight()));
+
+    let consumer_uri: Uri = "file:///consumer.pact".parse().unwrap_or_else(|_| unreachable!());
+    let consumer = ws.set(
+      consumer_uri,
+      Arc::from("(module c g (defcap g () true) (defun f () (zk.disclose 1)))"),
+      Some(1),
+    );
+    let zk_name = ModuleName::new("zk", None);
+
+    // Without a user-defined `zk`, declaring resolves to the virtual `zk` URI.
+    let found_virtual = declaring(&ws, &zk_name, consumer).unwrap_or_else(|| unreachable!());
+    assert_eq!(ws.file(found_virtual).uri.as_str(), ZK_VIRTUAL_URI);
+
+    // Adding a workspace file defining `(module zk ...)` overrides virtual `zk`
+    // even if its URI sorts lexicographically after `pact-std:///zk.pact`.
+    let user_uri: Uri = "file:///zzz/zk.pact".parse().unwrap_or_else(|_| unreachable!());
+    let user_file = ws.set(
+      user_uri,
+      Arc::from("(module zk g (defcap g () true) (defun disclose (x) x))"),
+      Some(1),
+    );
+    let found_user = declaring(&ws, &zk_name, consumer).unwrap_or_else(|| unreachable!());
+    assert_eq!(found_user, user_file);
+  }
+}

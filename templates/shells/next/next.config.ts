@@ -1,5 +1,5 @@
-import { withPactToolbox } from "@pact-toolbox/unplugin/next";
+import { withPactbox } from "@pactbox/unplugin/next";
 
-export default withPactToolbox({
+export default withPactbox({
   reactStrictMode: true,
 });

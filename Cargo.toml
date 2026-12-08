@@ -3,60 +3,60 @@ resolver = "3"
 # Listed rather than globbed, so a crate still being created cannot break
 # everyone else's build.
 members = [
-  "crates/kda-chainweb-version",
-  "crates/kda-chainweb-payload",
-  "crates/kda-chainweb-provider",
-  "crates/kda-chainweb-evm",
-  "crates/kda-chainweb-reth",
-  "crates/kda-chainweb-header",
-  "crates/kda-chainweb-spv",
-  "crates/kda-chainweb-store",
-  "crates/kda-chainweb-pact",
-  "crates/kda-chainweb-genesis",
-  "crates/kda-chainweb-fixtures",
-  "crates/kda-chainweb-indexer",
-  "crates/kda-chainweb-sync",
-  "crates/kda-chainweb-mempool",
-  "crates/kda-chainweb-miner",
-  "crates/kda-chainweb-node",
-  "crates/kda-chainweb-rest",
-  "crates/kda-pact-accounts",
-  "crates/kda-pact-api",
-  "crates/kda-pact-bench",
-  "crates/kda-pact-bindings",
-  "crates/kda-pact-cli",
-  "crates/kda-pact-codegen",
-  "crates/kda-pact-conformance",
-  "crates/kda-pact-crypto",
-  "crates/kda-pact-db",
-  "crates/kda-pact-dev-wallet-wasm",
-  "crates/kda-pact-evm-wasm",
-  "crates/kda-pact-fmt",
-  "crates/kda-pact-db-sqlite",
-  "crates/kda-pact-network",
-  "crates/kda-pact-ir",
-  "crates/kda-pact-lsp",
-  "crates/kda-pact-num",
-  "crates/kda-pact-packages",
-  "crates/kda-pact-project",
-  "crates/kda-pact-repl",
-  "crates/kda-pact-repl-targets",
-  "crates/kda-pact-runtime-node",
-  "crates/kda-pact-runtime-wasm",
-  "crates/kda-pact-server",
-  "crates/kda-pact-syntax",
-  "crates/kda-pact-target",
-  "crates/kda-pact-target-midnight",
-  "crates/kda-pact-toolchain-node",
-  "crates/kda-pact-toolchain-wasm",
-  "crates/kda-pact-typecheck",
-  "crates/kda-pact-value",
-  "crates/kda-pact-verify",
-  "crates/kda-pact-vm",
-  "crates/kda-pact-zk-ir",
-  "crates/kda-pact-zk-kadena",
-  "crates/kda-pact-zk-wasm",
-  "crates/kda-pactup",
+  "crates/pactbox-chainweb-version",
+  "crates/pactbox-chainweb-payload",
+  "crates/pactbox-chainweb-provider",
+  "crates/pactbox-chainweb-evm",
+  "crates/pactbox-chainweb-reth",
+  "crates/pactbox-chainweb-header",
+  "crates/pactbox-chainweb-spv",
+  "crates/pactbox-chainweb-store",
+  "crates/pactbox-chainweb-pact",
+  "crates/pactbox-chainweb-genesis",
+  "crates/pactbox-chainweb-fixtures",
+  "crates/pactbox-chainweb-indexer",
+  "crates/pactbox-chainweb-sync",
+  "crates/pactbox-chainweb-mempool",
+  "crates/pactbox-chainweb-miner",
+  "crates/pactbox-chainweb-node",
+  "crates/pactbox-chainweb-rest",
+  "crates/pactbox-accounts",
+  "crates/pactbox-api",
+  "crates/pactbox-bench",
+  "crates/pactbox-bindings",
+  "crates/pactbox-cli",
+  "crates/pactbox-codegen",
+  "crates/pactbox-conformance",
+  "crates/pactbox-crypto",
+  "crates/pactbox-db",
+  "crates/pactbox-dev-wallet-wasm",
+  "crates/pactbox-evm-wasm",
+  "crates/pactbox-fmt",
+  "crates/pactbox-db-sqlite",
+  "crates/pactbox-network",
+  "crates/pactbox-ir",
+  "crates/pactbox-lsp",
+  "crates/pactbox-num",
+  "crates/pactbox-packages",
+  "crates/pactbox-project",
+  "crates/pactbox-repl",
+  "crates/pactbox-repl-targets",
+  "crates/pactbox-runtime-node",
+  "crates/pactbox-runtime-wasm",
+  "crates/pactbox-server",
+  "crates/pactbox-syntax",
+  "crates/pactbox-target",
+  "crates/pactbox-target-midnight",
+  "crates/pactbox-toolchain-node",
+  "crates/pactbox-toolchain-wasm",
+  "crates/pactbox-typecheck",
+  "crates/pactbox-value",
+  "crates/pactbox-verify",
+  "crates/pactbox-vm",
+  "crates/pactbox-zk-ir",
+  "crates/pactbox-zk-kadena",
+  "crates/pactbox-zk-wasm",
+  "crates/pactbox-up",
 ]
 
 [workspace.package]
@@ -65,55 +65,55 @@ edition = "2024"
 rust-version = "1.97.0"
 license = "BSD-3-Clause"
 authors = ["Salama Ashoush"]
-repository = "https://github.com/salamaashoush/kadena-rs"
-homepage = "https://salamaashoush.github.io/kadena-rs/"
+repository = "https://github.com/salamaashoush/pactbox"
+homepage = "https://salamaashoush.github.io/pactbox/"
 publish = false
 
 [workspace.dependencies]
-kda-chainweb-version = { path = "crates/kda-chainweb-version" }
-kda-chainweb-payload = { path = "crates/kda-chainweb-payload" }
-kda-chainweb-header = { path = "crates/kda-chainweb-header" }
-kda-chainweb-spv = { path = "crates/kda-chainweb-spv" }
-kda-chainweb-sync = { path = "crates/kda-chainweb-sync", default-features = false }
-kda-chainweb-pact = { path = "crates/kda-chainweb-pact" }
-kda-chainweb-provider = { path = "crates/kda-chainweb-provider" }
-kda-chainweb-evm = { path = "crates/kda-chainweb-evm" }
-kda-chainweb-reth = { path = "crates/kda-chainweb-reth" }
-kda-chainweb-genesis = { path = "crates/kda-chainweb-genesis" }
-kda-chainweb-fixtures = { path = "crates/kda-chainweb-fixtures" }
-kda-chainweb-indexer = { path = "crates/kda-chainweb-indexer" }
-kda-chainweb-mempool = { path = "crates/kda-chainweb-mempool" }
-kda-chainweb-miner = { path = "crates/kda-chainweb-miner" }
-kda-chainweb-store = { path = "crates/kda-chainweb-store" }
-kda-chainweb-rest = { path = "crates/kda-chainweb-rest" }
-kda-pact-accounts = { path = "crates/kda-pact-accounts" }
-kda-pact-api = { path = "crates/kda-pact-api", default-features = false }
-kda-pact-bindings = { path = "crates/kda-pact-bindings" }
-kda-pact-cli = { path = "crates/kda-pact-cli" }
-kda-pact-codegen = { path = "crates/kda-pact-codegen" }
-kda-pact-conformance = { path = "crates/kda-pact-conformance" }
-kda-pact-ir = { path = "crates/kda-pact-ir" }
-kda-pact-lsp = { path = "crates/kda-pact-lsp" }
-kda-pact-crypto = { path = "crates/kda-pact-crypto" }
-kda-pact-db = { path = "crates/kda-pact-db" }
-kda-pact-db-sqlite = { path = "crates/kda-pact-db-sqlite" }
-kda-pact-network = { path = "crates/kda-pact-network", default-features = false }
-kda-pact-fmt = { path = "crates/kda-pact-fmt" }
-kda-pact-num = { path = "crates/kda-pact-num" }
-kda-pact-packages = { path = "crates/kda-pact-packages" }
-kda-pact-project = { path = "crates/kda-pact-project" }
-kda-pact-repl = { path = "crates/kda-pact-repl" }
-kda-pact-repl-targets = { path = "crates/kda-pact-repl-targets" }
-kda-pact-server = { path = "crates/kda-pact-server" }
-kda-pact-syntax = { path = "crates/kda-pact-syntax" }
-kda-pact-target = { path = "crates/kda-pact-target" }
-kda-pact-target-midnight = { path = "crates/kda-pact-target-midnight" }
-kda-pact-typecheck = { path = "crates/kda-pact-typecheck" }
-kda-pact-value = { path = "crates/kda-pact-value" }
-kda-pact-verify = { path = "crates/kda-pact-verify" }
-kda-pact-vm = { path = "crates/kda-pact-vm" }
-kda-pact-zk-ir = { path = "crates/kda-pact-zk-ir" }
-kda-pact-zk-kadena = { path = "crates/kda-pact-zk-kadena" }
+pactbox-chainweb-version = { path = "crates/pactbox-chainweb-version" }
+pactbox-chainweb-payload = { path = "crates/pactbox-chainweb-payload" }
+pactbox-chainweb-header = { path = "crates/pactbox-chainweb-header" }
+pactbox-chainweb-spv = { path = "crates/pactbox-chainweb-spv" }
+pactbox-chainweb-sync = { path = "crates/pactbox-chainweb-sync", default-features = false }
+pactbox-chainweb-pact = { path = "crates/pactbox-chainweb-pact" }
+pactbox-chainweb-provider = { path = "crates/pactbox-chainweb-provider" }
+pactbox-chainweb-evm = { path = "crates/pactbox-chainweb-evm" }
+pactbox-chainweb-reth = { path = "crates/pactbox-chainweb-reth" }
+pactbox-chainweb-genesis = { path = "crates/pactbox-chainweb-genesis" }
+pactbox-chainweb-fixtures = { path = "crates/pactbox-chainweb-fixtures" }
+pactbox-chainweb-indexer = { path = "crates/pactbox-chainweb-indexer" }
+pactbox-chainweb-mempool = { path = "crates/pactbox-chainweb-mempool" }
+pactbox-chainweb-miner = { path = "crates/pactbox-chainweb-miner" }
+pactbox-chainweb-store = { path = "crates/pactbox-chainweb-store" }
+pactbox-chainweb-rest = { path = "crates/pactbox-chainweb-rest" }
+pactbox-accounts = { path = "crates/pactbox-accounts" }
+pactbox-api = { path = "crates/pactbox-api", default-features = false }
+pactbox-bindings = { path = "crates/pactbox-bindings" }
+pactbox-cli = { path = "crates/pactbox-cli" }
+pactbox-codegen = { path = "crates/pactbox-codegen" }
+pactbox-conformance = { path = "crates/pactbox-conformance" }
+pactbox-ir = { path = "crates/pactbox-ir" }
+pactbox-lsp = { path = "crates/pactbox-lsp" }
+pactbox-crypto = { path = "crates/pactbox-crypto" }
+pactbox-db = { path = "crates/pactbox-db" }
+pactbox-db-sqlite = { path = "crates/pactbox-db-sqlite" }
+pactbox-network = { path = "crates/pactbox-network", default-features = false }
+pactbox-fmt = { path = "crates/pactbox-fmt" }
+pactbox-num = { path = "crates/pactbox-num" }
+pactbox-packages = { path = "crates/pactbox-packages" }
+pactbox-project = { path = "crates/pactbox-project" }
+pactbox-repl = { path = "crates/pactbox-repl" }
+pactbox-repl-targets = { path = "crates/pactbox-repl-targets" }
+pactbox-server = { path = "crates/pactbox-server" }
+pactbox-syntax = { path = "crates/pactbox-syntax" }
+pactbox-target = { path = "crates/pactbox-target" }
+pactbox-target-midnight = { path = "crates/pactbox-target-midnight" }
+pactbox-typecheck = { path = "crates/pactbox-typecheck" }
+pactbox-value = { path = "crates/pactbox-value" }
+pactbox-verify = { path = "crates/pactbox-verify" }
+pactbox-vm = { path = "crates/pactbox-vm" }
+pactbox-zk-ir = { path = "crates/pactbox-zk-ir" }
+pactbox-zk-kadena = { path = "crates/pactbox-zk-kadena" }
 moonproof-contracts = "0.3.0"
 moonproof-ir = { version = "0.3.0", default-features = false }
 moonproof-ledger = "0.3.0"
@@ -147,9 +147,9 @@ float_arithmetic = "deny"
 
 # Shipping builds: `cargo build --profile production`, or `just pgo` for a
 # profile-guided `pact`. One codegen unit with fat LTO lets LLVM inline
-# across crates (every native call crosses from kda-pact-vm into
-# kda-pact-num and kda-pact-value): 3 to 9 per cent faster than `release`
-# in `kda-pact-bench`, see `docs/performance.md`. It adds about a minute to
+# across crates (every native call crosses from pactbox-vm into
+# pactbox-num and pactbox-value): 3 to 9 per cent faster than `release`
+# in `pactbox-bench`, see `docs/performance.md`. It adds about a minute to
 # every link, so `release` keeps the defaults for development and the gates.
 [profile.production]
 inherits = "release"
@@ -157,9 +157,9 @@ lto = "fat"
 codegen-units = 1
 
 # SLH-DSA signing and key generation hash a few million blocks with
-# kda-pact-crypto's own SHA-2 code; unoptimised, each signature takes
+# pactbox-crypto's own SHA-2 code; unoptimised, each signature takes
 # seconds in every debug build and test that signs.
-[profile.dev.package.kda-pact-crypto]
+[profile.dev.package.pactbox-crypto]
 opt-level = 3
 
 # The browser build (`just wasm`): smallest code over speed, which also

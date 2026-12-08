@@ -1,5 +1,5 @@
-// The native module of @pact-toolbox/node and @pact-toolbox/wasm.
-// Generated from kda-pact-bindings; regenerate rather than edit.
+// The native module of @pactbox/node and @pactbox/wasm.
+// Generated from pactbox-bindings; regenerate rather than edit.
 
 /** A module's name as Pact's JSON writes it. */
 export interface ModuleName {
@@ -305,7 +305,7 @@ export declare function addSignatures(command: UnsignedCommand, sigs: readonly S
 /**
  * Signs with a key for every signer of its public key, each
  * signature checked against its signer: a hex secret, whose length
- * tells its scheme, or `{secretKey, scheme}`. `@pact-toolbox/wasm`
+ * tells its scheme, or `{secretKey, scheme}`. `@pactbox/wasm`
  * verifies SLH-DSA signatures but refuses to make them.
  */
 export declare function signWithKey(command: UnsignedCommand, key: SecretKey): UnsignedCommand;

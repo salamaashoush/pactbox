@@ -1,0 +1,64 @@
+[package]
+name = "pactbox-cli"
+description = "The `pact` command: REPL, script runner, test runner and checker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["target-runtimes"]
+target-runtimes = ["dep:pactbox-repl-targets"]
+
+[[bin]]
+name = "pact"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+dirs = "7"
+mimalloc = { version = "0.1", default-features = false }
+pactbox-chainweb-sync = { workspace = true, features = ["native"] }
+pactbox-chainweb-version.workspace = true
+pactbox-accounts = { workspace = true, features = ["native"] }
+pactbox-api = { workspace = true, features = ["slh-dsa-signing"] }
+pactbox-codegen.workspace = true
+pactbox-crypto.workspace = true
+pactbox-fmt.workspace = true
+pactbox-ir.workspace = true
+pactbox-lsp.workspace = true
+pactbox-num.workspace = true
+pactbox-network = { workspace = true, features = ["sqlite"] }
+pactbox-packages.workspace = true
+pactbox-project.workspace = true
+pactbox-repl.workspace = true
+pactbox-repl-targets = { workspace = true, optional = true }
+pactbox-server.workspace = true
+pactbox-syntax.workspace = true
+pactbox-target = { workspace = true, features = ["emit-kadena"] }
+pactbox-target-midnight.workspace = true
+pactbox-typecheck.workspace = true
+pactbox-value.workspace = true
+pactbox-verify.workspace = true
+pactbox-vm.workspace = true
+pactbox-zk-ir.workspace = true
+pactbox-zk-kadena.workspace = true
+rpassword = "7"
+rustyline = "19"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[[test]]
+name = "host_signals"
+harness = false

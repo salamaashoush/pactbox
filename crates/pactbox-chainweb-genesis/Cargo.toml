@@ -1,0 +1,25 @@
+[package]
+name = "pactbox-chainweb-genesis"
+description = "The bytes Chainweb ships: genesis payloads and upgrade transactions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pactbox-chainweb-payload.workspace = true
+pactbox-chainweb-version.workspace = true
+pactbox-api.workspace = true
+pactbox-crypto.workspace = true
+pactbox-num.workspace = true
+pactbox-value.workspace = true
+
+[dev-dependencies]
+pactbox-chainweb-header.workspace = true

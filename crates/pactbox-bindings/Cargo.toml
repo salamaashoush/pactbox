@@ -1,0 +1,65 @@
+[package]
+name = "pactbox-bindings"
+description = "The JavaScript packages' API, defined once in plain Rust: the runtime surface apps use, which the wasm and napi adapters expose unchanged"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# SLH-DSA signing and key generation. Verification is always here; making
+# signatures is for the packages that sign (`@pactbox/node`, the
+# toolchain and the development wallet), so `@pactbox/wasm` stays
+# within its size budget.
+slh-dsa-signing = ["pactbox-api/slh-dsa-signing"]
+# The toolchain surface (`@pactbox/toolchain` and
+# `@pactbox/toolchain-wasm`): REPL, type checker, formatter, LSP,
+# codegen, in-process network, deploy engine, and development wallet.
+# Off by default so the runtime pair never depends on any toolchain crate.
+toolchain = [
+  "slh-dsa-signing",
+  "dep:pactbox-codegen",
+  "dep:pactbox-fmt",
+  "dep:pactbox-ir",
+  "dep:pactbox-lsp",
+  "dep:pactbox-network",
+  "dep:pactbox-project",
+  "dep:pactbox-repl",
+  "dep:pactbox-syntax",
+  "dep:pactbox-typecheck",
+  "dep:serde_json",
+]
+
+[dependencies]
+pactbox-accounts.workspace = true
+pactbox-chainweb-sync.workspace = true
+pactbox-chainweb-version.workspace = true
+pactbox-api.workspace = true
+pactbox-codegen = { workspace = true, optional = true }
+pactbox-crypto.workspace = true
+pactbox-db.workspace = true
+pactbox-fmt = { workspace = true, optional = true }
+pactbox-ir = { workspace = true, optional = true }
+pactbox-lsp = { workspace = true, optional = true }
+pactbox-network = { workspace = true, optional = true }
+pactbox-num.workspace = true
+pactbox-project = { workspace = true, default-features = false, optional = true }
+pactbox-repl = { workspace = true, optional = true }
+pactbox-syntax = { workspace = true, optional = true }
+pactbox-typecheck = { workspace = true, optional = true }
+pactbox-value.workspace = true
+serde_json = { version = "1", optional = true }
+zeroize = "1"
+
+[dev-dependencies]
+pactbox-api = { workspace = true, features = ["slh-dsa-signing"] }
+pactbox-crypto = { workspace = true, features = ["webauthn-p384-p521"] }
+pactbox-num.workspace = true

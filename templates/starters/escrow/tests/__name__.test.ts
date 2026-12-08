@@ -1,4 +1,4 @@
-import { decimal, keyset, timeFromNow } from "@pact-toolbox/wasm";
+import { decimal, keyset, timeFromNow } from "@pactbox/wasm";
 import { describe, expect, test } from "{{test_runner_pkg}}";
 
 import { coin, {{camel_name}} } from "../src/pact/index.js";

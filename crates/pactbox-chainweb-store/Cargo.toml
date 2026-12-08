@@ -1,0 +1,39 @@
+[package]
+name = "pactbox-chainweb-store"
+description = "Chainweb node storage: headers, payloads, cut and branches, per-chain Pact state, and replay into them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pactbox-chainweb-header.workspace = true
+pactbox-chainweb-pact.workspace = true
+pactbox-chainweb-payload.workspace = true
+pactbox-chainweb-spv.workspace = true
+pactbox-chainweb-sync = { workspace = true, features = ["native"] }
+pactbox-chainweb-version.workspace = true
+pactbox-api.workspace = true
+pactbox-crypto.workspace = true
+pactbox-db.workspace = true
+pactbox-ir.workspace = true
+pactbox-value.workspace = true
+pactbox-vm.workspace = true
+# Aligned with reth-provider v2.11.0 (only one librocksdb-sys may link in the graph).
+rocksdb = { version = "0.24", default-features = false, features = ["bindgen-runtime", "lz4", "zstd"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+tempfile = "3"
+
+[dev-dependencies]
+pactbox-chainweb-fixtures.workspace = true
+pactbox-chainweb-genesis.workspace = true
+pactbox-network.workspace = true
+pactbox-num.workspace = true
+ruzstd = "0.9"

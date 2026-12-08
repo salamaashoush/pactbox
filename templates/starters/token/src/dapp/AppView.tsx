@@ -1,5 +1,5 @@
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
-import { useAccount, useLocalRead, usePact, useSendTransaction } from "@pact-toolbox/react";
+import { useAccount, useLocalRead, usePact, useSendTransaction } from "@pactbox/react";
 import {
   type Guard,
   type PactDecimal,
@@ -8,7 +8,7 @@ import {
   formatDecimal,
   keyset,
   shortenAccount,
-} from "@pact-toolbox/wasm";
+} from "@pactbox/wasm";
 
 import { coin, {{camel_name}} } from "../pact/index.js";
 import type { AccountSummary } from "../pact/{{name}}.js";

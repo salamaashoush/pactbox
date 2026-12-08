@@ -1,0 +1,37 @@
+[package]
+name = "pactbox-api"
+description = "Pact commands and the request API: wire types, hashing and signature checks, request YAML, command results"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["vm"]
+# Results from the VM's transaction results and errors; without it the
+# crate builds commands and reads results without linking the VM, as the
+# JavaScript client does.
+vm = ["dep:pactbox-ir", "dep:pactbox-vm"]
+# Signing and generating SLH-DSA keys (`SigningKey::SlhDsa`). Reading and
+# verifying SLH-DSA signatures needs no feature; the browser runtime leaves
+# this off so that no SLH-DSA signing code is linked into it.
+slh-dsa-signing = []
+
+[dependencies]
+pactbox-crypto.workspace = true
+pactbox-db.workspace = true
+pactbox-ir = { workspace = true, optional = true }
+pactbox-num.workspace = true
+pactbox-syntax.workspace = true
+pactbox-value.workspace = true
+pactbox-vm = { workspace = true, optional = true }
+unicode-normalization = "0.1"
+yaml-rust2 = "0.13"
+zeroize = "1"

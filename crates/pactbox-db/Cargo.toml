@@ -1,0 +1,22 @@
+[package]
+name = "pactbox-db"
+description = "Pact's storage interface and its in-memory backend"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pactbox-crypto.workspace = true
+pactbox-ir.workspace = true
+pactbox-value.workspace = true
+
+[dev-dependencies]
+pactbox-num.workspace = true

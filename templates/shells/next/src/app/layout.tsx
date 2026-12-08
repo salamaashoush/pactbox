@@ -1,6 +1,6 @@
-/// <reference types="@pact-toolbox/unplugin/client" />
+/// <reference types="@pactbox/unplugin/client" />
 import type { ReactNode } from "react";
-import { PactDevWallet } from "@pact-toolbox/unplugin/next/dev-wallet";
+import { PactDevWallet } from "@pactbox/unplugin/next/dev-wallet";
 
 export const metadata = {
   title: "{{name}}",

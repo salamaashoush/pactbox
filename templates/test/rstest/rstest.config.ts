@@ -1,6 +1,6 @@
 import { defineConfig } from "@rstest/core";
-import { withPactToolbox } from "@pact-toolbox/rstest/preset";
+import { withPactbox } from "@pactbox/rstest/preset";
 
 export default defineConfig({
-  extends: withPactToolbox(),
+  extends: withPactbox(),
 });

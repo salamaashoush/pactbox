@@ -1,0 +1,36 @@
+[package]
+name = "pactbox-packages"
+description = "Pact packages: resolving dependencies from path, git and on-chain sources, `pact.lock`, and source checksums"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pactbox-chainweb-sync = { workspace = true, features = ["native"] }
+pactbox-chainweb-version.workspace = true
+pactbox-api.workspace = true
+pactbox-crypto.workspace = true
+pactbox-ir.workspace = true
+pactbox-network.workspace = true
+pactbox-project.workspace = true
+pactbox-repl.workspace = true
+pactbox-syntax.workspace = true
+pactbox-value.workspace = true
+dirs = "7"
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+gix = { version = "0.91", default-features = false, features = ["blocking-http-transport-reqwest", "revision", "sha1"] }
+# Chooses rustls without a bundled provider for gix's HTTP transport, so
+# the workspace's aws-lc-rs provider serves it instead of a second one.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+
+[dev-dependencies]
+pactbox-server.workspace = true

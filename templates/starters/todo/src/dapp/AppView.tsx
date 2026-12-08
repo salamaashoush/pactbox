@@ -1,5 +1,5 @@
 import { type FormEvent, useCallback, useMemo, useState } from "react";
-import { useAccount } from "@pact-toolbox/react";
+import { useAccount } from "@pactbox/react";
 
 import { DappShell, StatCard, Tabs, ui } from "./ui.js";
 import { MAX_TITLE_LENGTH, type Todo, titleProblem, useTodos } from "./useTodos.js";

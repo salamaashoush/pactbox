@@ -1,0 +1,58 @@
+[package]
+name = "pactbox-project"
+description = "Pact projects: the `pact.toml` manifest, project scaffolding, and deploy planning"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["node"]
+# Deploys through a node's REST API (`pactbox-chainweb-sync`'s `NodeApi`), with
+# keys from the process; without it, the engine alone, for drivers of
+# their own such as the browser's.
+node = [
+  "dep:apple-native-keyring-store",
+  "dep:dirs",
+  "dep:keyring-core",
+  "dep:pactbox-chainweb-sync",
+  "dep:linux-keyutils-keyring-store",
+  "dep:windows-native-keyring-store",
+]
+
+[dependencies]
+pactbox-chainweb-sync = { workspace = true, optional = true, features = ["native"] }
+pactbox-chainweb-version.workspace = true
+pactbox-api = { workspace = true, features = ["slh-dsa-signing"] }
+pactbox-crypto.workspace = true
+pactbox-ir.workspace = true
+pactbox-network.workspace = true
+pactbox-num.workspace = true
+pactbox-repl.workspace = true
+pactbox-syntax.workspace = true
+pactbox-target.workspace = true
+pactbox-typecheck.workspace = true
+pactbox-value.workspace = true
+dirs = { version = "7", optional = true }
+keyring-core = { version = "1", optional = true }
+serde_json = "1"
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["keychain"], optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = { version = "1", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+linux-keyutils-keyring-store = { version = "1", optional = true }
+
+[dev-dependencies]
+pactbox-server.workspace = true

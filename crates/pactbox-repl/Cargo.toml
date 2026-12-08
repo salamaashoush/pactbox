@@ -1,0 +1,29 @@
+[package]
+name = "pactbox-repl"
+description = "Pact's REPL: script loading, REPL-only natives, test results and a parallel test runner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pactbox-api = { workspace = true, features = ["vm"] }
+pactbox-crypto.workspace = true
+pactbox-db.workspace = true
+pactbox-ir.workspace = true
+pactbox-network.workspace = true
+pactbox-num.workspace = true
+pactbox-syntax.workspace = true
+pactbox-target.workspace = true
+pactbox-typecheck.workspace = true
+pactbox-value.workspace = true
+pactbox-verify.workspace = true
+pactbox-vm.workspace = true
+serde_json = "1"

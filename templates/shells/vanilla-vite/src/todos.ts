@@ -1,4 +1,4 @@
-import { type Client, type Command, type Network, type Result, type Transaction, keyset } from "@pact-toolbox/wasm";
+import { type Client, type Command, type Network, type Result, type Transaction, keyset } from "@pactbox/wasm";
 
 import { coin, {{camel_name}} } from "./pact/index.js";
 import type { Todo } from "./pact/{{name}}.js";

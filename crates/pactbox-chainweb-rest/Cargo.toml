@@ -1,0 +1,36 @@
+[package]
+name = "pactbox-chainweb-rest"
+description = "Chainweb's service and P2P APIs over a backend: a node or the in-process network of chains"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+http-body = "1"
+jiff = "1"
+pactbox-chainweb-header.workspace = true
+pactbox-chainweb-mempool.workspace = true
+pactbox-chainweb-pact.workspace = true
+pactbox-chainweb-payload.workspace = true
+pactbox-chainweb-spv.workspace = true
+pactbox-chainweb-sync = { workspace = true, features = ["native"] }
+pactbox-chainweb-version.workspace = true
+pactbox-api.workspace = true
+pactbox-crypto.workspace = true
+pactbox-value.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
+
+[dev-dependencies]
+pactbox-chainweb-fixtures.workspace = true
+pactbox-chainweb-genesis.workspace = true

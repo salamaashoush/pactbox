@@ -1,6 +1,6 @@
 import { type FormEvent, useEffect, useMemo, useState } from "react";
-import { useAccount, useLocalRead, useSendTransaction } from "@pact-toolbox/react";
-import { decimal, formatDecimal, keyset, parseTime, shortenAccount, timeFromNow } from "@pact-toolbox/wasm";
+import { useAccount, useLocalRead, useSendTransaction } from "@pactbox/react";
+import { decimal, formatDecimal, keyset, parseTime, shortenAccount, timeFromNow } from "@pactbox/wasm";
 
 import { coin, {{camel_name}}, type EscrowRecord } from "../pact/index.js";
 import { DappShell, StatCard, Tabs, type TxStatus, formatTxError, formatTxOutcome, ui } from "./ui.js";

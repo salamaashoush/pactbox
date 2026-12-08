@@ -1,10 +1,10 @@
-/// <reference types="@pact-toolbox/unplugin/client" />
-import { WalletRegistry } from "@pact-toolbox/wallet";
-import { chainweaverWallet } from "@pact-toolbox/wallet-chainweaver";
-import { eckoWallet } from "@pact-toolbox/wallet-ecko";
-import { mountConnectButton } from "@pact-toolbox/wallet-ui";
-import { createClient } from "@pact-toolbox/wasm";
-import { chains, network, onDeployed } from "virtual:pact-toolbox/network";
+/// <reference types="@pactbox/unplugin/client" />
+import { WalletRegistry } from "@pactbox/wallet";
+import { chainweaverWallet } from "@pactbox/wallet-chainweaver";
+import { eckoWallet } from "@pactbox/wallet-ecko";
+import { mountConnectButton } from "@pactbox/wallet-ui";
+import { createClient } from "@pactbox/wasm";
+import { chains, network, onDeployed } from "virtual:pactbox/network";
 
 import {
   type Owner,

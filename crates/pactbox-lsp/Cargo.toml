@@ -1,0 +1,31 @@
+[package]
+name = "pactbox-lsp"
+description = "Language server for the Pact smart contract language"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+crossbeam-channel = "0.5"
+pactbox-fmt.workspace = true
+pactbox-ir.workspace = true
+pactbox-repl.workspace = true
+pactbox-syntax.workspace = true
+pactbox-target.workspace = true
+pactbox-typecheck.workspace = true
+pactbox-value.workspace = true
+pactbox-verify.workspace = true
+lsp-server = "0.10"
+lsp-types = "0.97"
+serde_json = "1"
+
+[dev-dependencies]
+pactbox-conformance.workspace = true

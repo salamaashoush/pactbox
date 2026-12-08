@@ -1,0 +1,38 @@
+[package]
+name = "pactbox-chainweb-sync"
+description = "Chainweb block sources and peers: paging blocks from a node for replay and catch-up, the peer database, TLS to peers and their P2P API"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["native"]
+native = ["dep:rustls", "dep:ureq", "dep:webpki-roots"]
+
+[dependencies]
+pactbox-chainweb-header.workspace = true
+pactbox-chainweb-payload.workspace = true
+pactbox-chainweb-version.workspace = true
+pactbox-api.workspace = true
+pactbox-crypto.workspace = true
+pactbox-value.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"], optional = true }
+ureq = { version = "3", default-features = false, features = ["rustls"], optional = true }
+webpki-roots = { version = "1", optional = true }
+
+[dev-dependencies]
+pactbox-chainweb-genesis.workspace = true
+pactbox-chainweb-pact.workspace = true
+pactbox-network.workspace = true
+
+[[example]]
+name = "record_blocks"
+required-features = ["native"]

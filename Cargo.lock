@@ -7144,983 +7144,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kda-chainweb-evm"
-version = "0.1.0"
-dependencies = [
- "alloy-consensus",
- "alloy-eips",
- "alloy-genesis",
- "alloy-primitives",
- "alloy-rlp",
- "alloy-rpc-types-engine",
- "alloy-rpc-types-eth",
- "alloy-serde",
- "alloy-signer",
- "alloy-signer-local",
- "alloy-trie",
- "evm2",
- "kda-chainweb-fixtures",
- "kda-chainweb-genesis",
- "kda-chainweb-header",
- "kda-chainweb-pact",
- "kda-chainweb-payload",
- "kda-chainweb-provider",
- "kda-chainweb-version",
- "kda-pact-crypto",
- "kda-pact-value",
- "serde",
- "serde_json",
- "tracing",
- "ureq",
-]
-
-[[package]]
-name = "kda-chainweb-fixtures"
-version = "0.1.0"
-dependencies = [
- "kda-chainweb-genesis",
- "kda-chainweb-header",
- "kda-chainweb-pact",
- "kda-chainweb-payload",
- "kda-chainweb-sync",
- "kda-chainweb-version",
- "kda-pact-api",
- "kda-pact-crypto",
- "kda-pact-value",
-]
-
-[[package]]
-name = "kda-chainweb-genesis"
-version = "0.1.0"
-dependencies = [
- "kda-chainweb-header",
- "kda-chainweb-payload",
- "kda-chainweb-version",
- "kda-pact-api",
- "kda-pact-crypto",
- "kda-pact-num",
- "kda-pact-value",
-]
-
-[[package]]
-name = "kda-chainweb-header"
-version = "0.1.0"
-dependencies = [
- "kda-chainweb-payload",
- "kda-chainweb-version",
- "kda-pact-crypto",
- "kda-pact-value",
-]
-
-[[package]]
-name = "kda-chainweb-indexer"
-version = "0.1.0"
-dependencies = [
- "async-graphql",
- "async-graphql-axum",
- "axum",
- "clap",
- "futures-util",
- "kda-chainweb-fixtures",
- "kda-chainweb-genesis",
- "kda-chainweb-header",
- "kda-chainweb-mempool",
- "kda-chainweb-pact",
- "kda-chainweb-payload",
- "kda-chainweb-rest",
- "kda-chainweb-sync",
- "kda-chainweb-version",
- "kda-pact-api",
- "kda-pact-crypto",
- "kda-pact-network",
- "kda-pact-num",
- "kda-pact-syntax",
- "kda-pact-value",
- "rusqlite",
- "tokio",
- "tokio-tungstenite 0.30.0",
-]
-
-[[package]]
-name = "kda-chainweb-mempool"
-version = "0.1.0"
-dependencies = [
- "kda-chainweb-pact",
- "kda-chainweb-version",
- "kda-pact-api",
- "kda-pact-crypto",
- "kda-pact-num",
- "kda-pact-value",
-]
-
-[[package]]
-name = "kda-chainweb-miner"
-version = "0.1.0"
-dependencies = [
- "axum",
- "clap",
- "criterion",
- "jiff 1.1.0",
- "kda-chainweb-header",
- "kda-chainweb-sync",
- "kda-chainweb-version",
- "kda-pact-api",
- "kda-pact-crypto",
- "kda-pact-value",
- "pollster",
- "tokio",
- "ureq",
- "wgpu",
-]
-
-[[package]]
-name = "kda-chainweb-node"
-version = "0.1.0"
-dependencies = [
- "alloy-consensus",
- "alloy-eips",
- "alloy-primitives",
- "alloy-signer",
- "alloy-signer-local",
- "axum",
- "clap",
- "http-body",
- "kda-chainweb-evm",
- "kda-chainweb-fixtures",
- "kda-chainweb-genesis",
- "kda-chainweb-header",
- "kda-chainweb-indexer",
- "kda-chainweb-mempool",
- "kda-chainweb-miner",
- "kda-chainweb-pact",
- "kda-chainweb-payload",
- "kda-chainweb-provider",
- "kda-chainweb-rest",
- "kda-chainweb-reth",
- "kda-chainweb-spv",
- "kda-chainweb-store",
- "kda-chainweb-sync",
- "kda-chainweb-version",
- "kda-pact-api",
- "kda-pact-crypto",
- "kda-pact-db",
- "kda-pact-network",
- "kda-pact-num",
- "kda-pact-value",
- "rustls",
- "ruzstd 0.9.1",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "ureq",
-]
-
-[[package]]
-name = "kda-chainweb-pact"
-version = "0.1.0"
-dependencies = [
- "kda-chainweb-header",
- "kda-chainweb-payload",
- "kda-chainweb-version",
- "kda-pact-api",
- "kda-pact-crypto",
- "kda-pact-db",
- "kda-pact-ir",
- "kda-pact-num",
- "kda-pact-syntax",
- "kda-pact-value",
- "kda-pact-vm",
-]
-
-[[package]]
-name = "kda-chainweb-payload"
-version = "0.1.0"
-dependencies = [
- "kda-chainweb-version",
- "kda-pact-crypto",
- "kda-pact-value",
-]
-
-[[package]]
-name = "kda-chainweb-provider"
-version = "0.1.0"
-dependencies = [
- "kda-chainweb-fixtures",
- "kda-chainweb-header",
- "kda-chainweb-pact",
- "kda-chainweb-payload",
- "kda-chainweb-version",
- "kda-pact-crypto",
- "kda-pact-value",
-]
-
-[[package]]
-name = "kda-chainweb-rest"
-version = "0.1.0"
-dependencies = [
- "axum",
- "http-body",
- "jiff 1.1.0",
- "kda-chainweb-fixtures",
- "kda-chainweb-genesis",
- "kda-chainweb-header",
- "kda-chainweb-mempool",
- "kda-chainweb-pact",
- "kda-chainweb-payload",
- "kda-chainweb-spv",
- "kda-chainweb-sync",
- "kda-chainweb-version",
- "kda-pact-api",
- "kda-pact-crypto",
- "kda-pact-value",
- "rustls",
- "tokio",
- "tokio-rustls",
-]
-
-[[package]]
-name = "kda-chainweb-reth"
-version = "0.1.0"
-dependencies = [
- "alloy-consensus",
- "alloy-eips",
- "alloy-primitives",
- "alloy-rpc-types-engine",
- "alloy-rpc-types-eth",
- "alloy-signer",
- "alloy-signer-local",
- "evm2",
- "eyre",
- "futures-util",
- "jsonrpsee",
- "kda-chainweb-evm",
- "kda-chainweb-fixtures",
- "kda-chainweb-genesis",
- "kda-chainweb-header",
- "kda-chainweb-pact",
- "kda-chainweb-payload",
- "kda-chainweb-provider",
- "kda-chainweb-version",
- "kda-pact-crypto",
- "reth-basic-payload-builder",
- "reth-db",
- "reth-ethereum",
- "reth-ethereum-payload-builder",
- "reth-payload-builder",
- "reth-rpc-engine-api",
- "reth-rpc-eth-api",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
- "ureq",
-]
-
-[[package]]
-name = "kda-chainweb-spv"
-version = "0.1.0"
-dependencies = [
- "kda-chainweb-header",
- "kda-chainweb-payload",
- "kda-chainweb-version",
- "kda-pact-api",
- "kda-pact-crypto",
- "kda-pact-db",
- "kda-pact-num",
- "kda-pact-value",
-]
-
-[[package]]
-name = "kda-chainweb-store"
-version = "0.1.0"
-dependencies = [
- "kda-chainweb-fixtures",
- "kda-chainweb-genesis",
- "kda-chainweb-header",
- "kda-chainweb-pact",
- "kda-chainweb-payload",
- "kda-chainweb-spv",
- "kda-chainweb-sync",
- "kda-chainweb-version",
- "kda-pact-api",
- "kda-pact-crypto",
- "kda-pact-db",
- "kda-pact-ir",
- "kda-pact-network",
- "kda-pact-num",
- "kda-pact-value",
- "kda-pact-vm",
- "rocksdb",
- "rusqlite",
- "ruzstd 0.9.1",
- "tempfile",
-]
-
-[[package]]
-name = "kda-chainweb-sync"
-version = "0.1.0"
-dependencies = [
- "kda-chainweb-genesis",
- "kda-chainweb-header",
- "kda-chainweb-pact",
- "kda-chainweb-payload",
- "kda-chainweb-version",
- "kda-pact-api",
- "kda-pact-crypto",
- "kda-pact-network",
- "kda-pact-value",
- "rustls",
- "ureq",
- "webpki-roots 1.0.12",
-]
-
-[[package]]
-name = "kda-chainweb-version"
-version = "0.1.0"
-
-[[package]]
-name = "kda-pact-accounts"
-version = "0.1.0"
-dependencies = [
- "kda-chainweb-sync",
- "kda-chainweb-version",
- "kda-pact-api",
- "kda-pact-crypto",
- "kda-pact-db",
- "kda-pact-network",
- "kda-pact-num",
- "kda-pact-value",
-]
-
-[[package]]
-name = "kda-pact-api"
-version = "0.1.0"
-dependencies = [
- "kda-pact-crypto",
- "kda-pact-db",
- "kda-pact-ir",
- "kda-pact-num",
- "kda-pact-syntax",
- "kda-pact-value",
- "kda-pact-vm",
- "unicode-normalization",
- "yaml-rust2",
- "zeroize",
-]
-
-[[package]]
-name = "kda-pact-bench"
-version = "0.1.0"
-dependencies = [
- "allocation-counter",
- "criterion",
- "kda-pact-api",
- "kda-pact-conformance",
- "kda-pact-crypto",
- "kda-pact-db",
- "kda-pact-db-sqlite",
- "kda-pact-ir",
- "kda-pact-num",
- "kda-pact-repl",
- "kda-pact-server",
- "kda-pact-syntax",
- "kda-pact-value",
- "kda-pact-vm",
- "mimalloc",
-]
-
-[[package]]
-name = "kda-pact-bindings"
-version = "0.1.0"
-dependencies = [
- "kda-chainweb-sync",
- "kda-chainweb-version",
- "kda-pact-accounts",
- "kda-pact-api",
- "kda-pact-codegen",
- "kda-pact-crypto",
- "kda-pact-db",
- "kda-pact-fmt",
- "kda-pact-ir",
- "kda-pact-lsp",
- "kda-pact-network",
- "kda-pact-num",
- "kda-pact-project",
- "kda-pact-repl",
- "kda-pact-syntax",
- "kda-pact-typecheck",
- "kda-pact-value",
- "serde_json",
- "zeroize",
-]
-
-[[package]]
-name = "kda-pact-cli"
-version = "0.1.0"
-dependencies = [
- "clap",
- "dirs",
- "kda-chainweb-sync",
- "kda-chainweb-version",
- "kda-pact-accounts",
- "kda-pact-api",
- "kda-pact-codegen",
- "kda-pact-crypto",
- "kda-pact-fmt",
- "kda-pact-ir",
- "kda-pact-lsp",
- "kda-pact-network",
- "kda-pact-num",
- "kda-pact-packages",
- "kda-pact-project",
- "kda-pact-repl",
- "kda-pact-repl-targets",
- "kda-pact-server",
- "kda-pact-syntax",
- "kda-pact-target",
- "kda-pact-target-midnight",
- "kda-pact-typecheck",
- "kda-pact-value",
- "kda-pact-verify",
- "kda-pact-vm",
- "kda-pact-zk-ir",
- "kda-pact-zk-kadena",
- "libc",
- "mimalloc",
- "rpassword",
- "rustyline",
- "serde",
- "serde_json",
- "ureq",
-]
-
-[[package]]
-name = "kda-pact-codegen"
-version = "0.1.0"
-dependencies = [
- "kda-pact-api",
- "kda-pact-ir",
- "kda-pact-network",
- "kda-pact-num",
- "kda-pact-project",
- "kda-pact-repl",
- "kda-pact-syntax",
- "kda-pact-typecheck",
- "kda-pact-value",
- "kda-pact-vm",
-]
-
-[[package]]
-name = "kda-pact-conformance"
-version = "0.1.0"
-dependencies = [
- "fastrand",
- "kda-pact-api",
- "kda-pact-crypto",
- "kda-pact-db",
- "kda-pact-db-sqlite",
- "kda-pact-ir",
- "kda-pact-lsp",
- "kda-pact-num",
- "kda-pact-repl",
- "kda-pact-server",
- "kda-pact-syntax",
- "kda-pact-value",
- "kda-pact-vm",
- "rusqlite",
- "ruzstd 0.9.1",
-]
-
-[[package]]
-name = "kda-pact-crypto"
-version = "0.1.0"
-dependencies = [
- "argon2",
- "ark-bn254",
- "ark-ec 0.6.0",
- "ark-ff 0.6.0",
- "ark-serialize 0.6.0",
- "blake2 0.11.0",
- "chacha20poly1305",
- "criterion",
- "curve25519-dalek 5.1.0",
- "getrandom 0.4.3",
- "k256 0.14.0",
- "num-bigint 0.5.1",
- "num-integer",
- "p256 0.14.0",
- "p384",
- "p521",
- "pulp",
- "ruzstd 0.9.1",
- "sha2 0.11.3",
- "sha3 0.12.0",
- "shake",
- "slh-dsa",
- "zeroize",
-]
-
-[[package]]
-name = "kda-pact-db"
-version = "0.1.0"
-dependencies = [
- "kda-pact-crypto",
- "kda-pact-ir",
- "kda-pact-num",
- "kda-pact-value",
-]
-
-[[package]]
-name = "kda-pact-db-sqlite"
-version = "0.1.0"
-dependencies = [
- "kda-pact-crypto",
- "kda-pact-db",
- "kda-pact-ir",
- "kda-pact-num",
- "kda-pact-value",
- "rusqlite",
-]
-
-[[package]]
-name = "kda-pact-dev-wallet-wasm"
-version = "0.1.0"
-dependencies = [
- "js-sys",
- "kda-pact-bindings",
- "kda-pact-num",
- "wasm-bindgen",
- "wasm-bindgen-test",
-]
-
-[[package]]
-name = "kda-pact-evm-wasm"
-version = "0.1.0"
-dependencies = [
- "kda-chainweb-evm",
- "kda-chainweb-genesis",
- "kda-chainweb-header",
- "kda-chainweb-pact",
- "kda-chainweb-version",
- "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-test",
-]
-
-[[package]]
-name = "kda-pact-fmt"
-version = "0.1.0"
-dependencies = [
- "kda-pact-syntax",
-]
-
-[[package]]
-name = "kda-pact-ir"
-version = "0.1.0"
-dependencies = [
- "kda-pact-crypto",
- "kda-pact-num",
- "kda-pact-syntax",
- "kda-pact-value",
-]
-
-[[package]]
-name = "kda-pact-lsp"
-version = "0.1.0"
-dependencies = [
- "crossbeam-channel",
- "kda-pact-conformance",
- "kda-pact-fmt",
- "kda-pact-ir",
- "kda-pact-repl",
- "kda-pact-syntax",
- "kda-pact-target",
- "kda-pact-typecheck",
- "kda-pact-value",
- "kda-pact-verify",
- "lsp-server",
- "lsp-types",
- "serde_json",
-]
-
-[[package]]
-name = "kda-pact-network"
-version = "0.1.0"
-dependencies = [
- "alloy-consensus",
- "alloy-eips",
- "alloy-primitives",
- "alloy-signer",
- "alloy-signer-local",
- "kda-chainweb-evm",
- "kda-chainweb-genesis",
- "kda-chainweb-header",
- "kda-chainweb-mempool",
- "kda-chainweb-pact",
- "kda-chainweb-payload",
- "kda-chainweb-rest",
- "kda-chainweb-spv",
- "kda-chainweb-version",
- "kda-pact-api",
- "kda-pact-crypto",
- "kda-pact-db",
- "kda-pact-db-sqlite",
- "kda-pact-ir",
- "kda-pact-num",
- "kda-pact-syntax",
- "kda-pact-value",
- "kda-pact-vm",
- "serde_json",
-]
-
-[[package]]
-name = "kda-pact-num"
-version = "0.1.0"
-dependencies = [
- "kda-pact-syntax",
- "num-bigint 0.5.1",
- "num-integer",
- "num-traits",
- "proptest",
-]
-
-[[package]]
-name = "kda-pact-packages"
-version = "0.1.0"
-dependencies = [
- "dirs",
- "gix",
- "kda-chainweb-sync",
- "kda-chainweb-version",
- "kda-pact-api",
- "kda-pact-crypto",
- "kda-pact-ir",
- "kda-pact-network",
- "kda-pact-project",
- "kda-pact-repl",
- "kda-pact-server",
- "kda-pact-syntax",
- "kda-pact-value",
- "reqwest 0.13.5",
- "rustls",
- "toml_edit",
-]
-
-[[package]]
-name = "kda-pact-project"
-version = "0.1.0"
-dependencies = [
- "apple-native-keyring-store",
- "dirs",
- "kda-chainweb-sync",
- "kda-chainweb-version",
- "kda-pact-api",
- "kda-pact-crypto",
- "kda-pact-ir",
- "kda-pact-network",
- "kda-pact-num",
- "kda-pact-repl",
- "kda-pact-server",
- "kda-pact-syntax",
- "kda-pact-target",
- "kda-pact-typecheck",
- "kda-pact-value",
- "keyring-core",
- "linux-keyutils-keyring-store",
- "serde_json",
- "toml_edit",
- "windows-native-keyring-store",
-]
-
-[[package]]
-name = "kda-pact-repl"
-version = "0.1.0"
-dependencies = [
- "kda-pact-api",
- "kda-pact-crypto",
- "kda-pact-db",
- "kda-pact-ir",
- "kda-pact-network",
- "kda-pact-num",
- "kda-pact-syntax",
- "kda-pact-target",
- "kda-pact-typecheck",
- "kda-pact-value",
- "kda-pact-verify",
- "kda-pact-vm",
- "serde_json",
-]
-
-[[package]]
-name = "kda-pact-repl-targets"
-version = "0.1.0"
-dependencies = [
- "kda-pact-crypto",
- "kda-pact-ir",
- "kda-pact-num",
- "kda-pact-repl",
- "kda-pact-syntax",
- "kda-pact-target",
- "kda-pact-target-midnight",
- "kda-pact-value",
- "kda-pact-verify",
- "kda-pact-vm",
- "kda-pact-zk-ir",
- "kda-pact-zk-kadena",
- "moonproof-contracts",
- "moonproof-ir",
- "moonproof-ledger",
- "moonproof-simulator",
- "moonproof-vm",
-]
-
-[[package]]
-name = "kda-pact-runtime-node"
-version = "0.1.0"
-dependencies = [
- "kda-pact-bindings",
- "kda-pact-num",
- "napi",
- "napi-build",
- "napi-derive",
- "num-bigint 0.5.1",
-]
-
-[[package]]
-name = "kda-pact-runtime-wasm"
-version = "0.1.0"
-dependencies = [
- "js-sys",
- "kda-pact-bindings",
- "kda-pact-num",
- "wasm-bindgen",
-]
-
-[[package]]
-name = "kda-pact-server"
-version = "0.1.0"
-dependencies = [
- "alloy-consensus",
- "alloy-eips",
- "alloy-primitives",
- "alloy-signer",
- "alloy-signer-local",
- "axum",
- "http-body",
- "kda-chainweb-evm",
- "kda-chainweb-indexer",
- "kda-chainweb-rest",
- "kda-pact-api",
- "kda-pact-crypto",
- "kda-pact-db",
- "kda-pact-db-sqlite",
- "kda-pact-ir",
- "kda-pact-network",
- "kda-pact-num",
- "kda-pact-value",
- "kda-pact-vm",
- "rusqlite",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "kda-pact-syntax"
-version = "0.1.0"
-dependencies = [
- "fastrand",
- "stacker",
- "unicode-general-category",
-]
-
-[[package]]
-name = "kda-pact-target"
-version = "0.1.0"
-dependencies = [
- "kda-pact-fmt",
- "kda-pact-ir",
- "kda-pact-syntax",
- "kda-pact-typecheck",
- "kda-pact-value",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "kda-pact-target-midnight"
-version = "0.1.0"
-dependencies = [
- "indexmap 2.14.2",
- "kda-pact-crypto",
- "kda-pact-fmt",
- "kda-pact-ir",
- "kda-pact-num",
- "kda-pact-syntax",
- "kda-pact-target",
- "kda-pact-typecheck",
- "kda-pact-value",
- "moonproof-ir",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "kda-pact-toolchain-node"
-version = "0.1.0"
-dependencies = [
- "kda-chainweb-version",
- "kda-pact-bindings",
- "kda-pact-cli",
- "kda-pact-codegen",
- "kda-pact-network",
- "kda-pact-num",
- "kda-pact-packages",
- "kda-pact-project",
- "kda-pact-repl",
- "kda-pact-server",
- "kda-pact-value",
- "napi",
- "napi-build",
- "napi-derive",
- "num-bigint 0.5.1",
-]
-
-[[package]]
-name = "kda-pact-toolchain-wasm"
-version = "0.1.0"
-dependencies = [
- "js-sys",
- "kda-pact-bindings",
- "kda-pact-num",
- "wasm-bindgen",
- "wasm-bindgen-test",
-]
-
-[[package]]
-name = "kda-pact-typecheck"
-version = "0.1.0"
-dependencies = [
- "kda-pact-ir",
- "kda-pact-syntax",
- "kda-pact-value",
-]
-
-[[package]]
-name = "kda-pact-value"
-version = "0.1.0"
-dependencies = [
- "fastrand",
- "kda-pact-crypto",
- "kda-pact-num",
- "kda-pact-syntax",
- "num-bigint 0.5.1",
-]
-
-[[package]]
-name = "kda-pact-verify"
-version = "0.1.0"
-dependencies = [
- "kda-pact-db",
- "kda-pact-ir",
- "kda-pact-num",
- "kda-pact-syntax",
- "kda-pact-typecheck",
- "kda-pact-value",
- "kda-pact-vm",
-]
-
-[[package]]
-name = "kda-pact-vm"
-version = "0.1.0"
-dependencies = [
- "kda-pact-crypto",
- "kda-pact-db",
- "kda-pact-db-sqlite",
- "kda-pact-ir",
- "kda-pact-num",
- "kda-pact-syntax",
- "kda-pact-value",
- "serde_json",
- "smallvec",
-]
-
-[[package]]
-name = "kda-pact-zk-ir"
-version = "0.1.0"
-dependencies = [
- "kda-pact-crypto",
- "kda-pact-ir",
- "kda-pact-num",
- "kda-pact-syntax",
- "kda-pact-target",
- "kda-pact-typecheck",
- "kda-pact-value",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "kda-pact-zk-kadena"
-version = "0.1.0"
-dependencies = [
- "ark-bn254",
- "ark-ec 0.6.0",
- "ark-ff 0.6.0",
- "ark-groth16",
- "ark-relations",
- "ark-serialize 0.6.0",
- "ark-snark",
- "ark-std 0.6.0",
- "kda-pact-crypto",
- "kda-pact-db",
- "kda-pact-ir",
- "kda-pact-num",
- "kda-pact-repl",
- "kda-pact-syntax",
- "kda-pact-target",
- "kda-pact-typecheck",
- "kda-pact-value",
- "kda-pact-verify",
- "kda-pact-vm",
- "kda-pact-zk-ir",
- "num-bigint 0.5.1",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "kda-pact-zk-wasm"
-version = "0.1.0"
-dependencies = [
- "kda-pact-crypto",
- "kda-pact-ir",
- "kda-pact-num",
- "kda-pact-repl",
- "kda-pact-syntax",
- "kda-pact-target",
- "kda-pact-target-midnight",
- "kda-pact-value",
- "kda-pact-zk-ir",
- "kda-pact-zk-kadena",
- "serde",
- "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-test",
-]
-
-[[package]]
-name = "kda-pactup"
-version = "0.1.0"
-dependencies = [
- "clap",
- "dirs",
- "serde_json",
- "sha2 0.11.3",
- "toml_edit",
- "ureq",
-]
-
-[[package]]
 name = "keccak"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10461,6 +9484,983 @@ dependencies = [
  "primefield",
  "primeorder 0.14.0",
  "sha2 0.11.3",
+]
+
+[[package]]
+name = "pactbox-accounts"
+version = "0.1.0"
+dependencies = [
+ "pactbox-api",
+ "pactbox-chainweb-sync",
+ "pactbox-chainweb-version",
+ "pactbox-crypto",
+ "pactbox-db",
+ "pactbox-network",
+ "pactbox-num",
+ "pactbox-value",
+]
+
+[[package]]
+name = "pactbox-api"
+version = "0.1.0"
+dependencies = [
+ "pactbox-crypto",
+ "pactbox-db",
+ "pactbox-ir",
+ "pactbox-num",
+ "pactbox-syntax",
+ "pactbox-value",
+ "pactbox-vm",
+ "unicode-normalization",
+ "yaml-rust2",
+ "zeroize",
+]
+
+[[package]]
+name = "pactbox-bench"
+version = "0.1.0"
+dependencies = [
+ "allocation-counter",
+ "criterion",
+ "mimalloc",
+ "pactbox-api",
+ "pactbox-conformance",
+ "pactbox-crypto",
+ "pactbox-db",
+ "pactbox-db-sqlite",
+ "pactbox-ir",
+ "pactbox-num",
+ "pactbox-repl",
+ "pactbox-server",
+ "pactbox-syntax",
+ "pactbox-value",
+ "pactbox-vm",
+]
+
+[[package]]
+name = "pactbox-bindings"
+version = "0.1.0"
+dependencies = [
+ "pactbox-accounts",
+ "pactbox-api",
+ "pactbox-chainweb-sync",
+ "pactbox-chainweb-version",
+ "pactbox-codegen",
+ "pactbox-crypto",
+ "pactbox-db",
+ "pactbox-fmt",
+ "pactbox-ir",
+ "pactbox-lsp",
+ "pactbox-network",
+ "pactbox-num",
+ "pactbox-project",
+ "pactbox-repl",
+ "pactbox-syntax",
+ "pactbox-typecheck",
+ "pactbox-value",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "pactbox-chainweb-evm"
+version = "0.1.0"
+dependencies = [
+ "alloy-consensus",
+ "alloy-eips",
+ "alloy-genesis",
+ "alloy-primitives",
+ "alloy-rlp",
+ "alloy-rpc-types-engine",
+ "alloy-rpc-types-eth",
+ "alloy-serde",
+ "alloy-signer",
+ "alloy-signer-local",
+ "alloy-trie",
+ "evm2",
+ "pactbox-chainweb-fixtures",
+ "pactbox-chainweb-genesis",
+ "pactbox-chainweb-header",
+ "pactbox-chainweb-pact",
+ "pactbox-chainweb-payload",
+ "pactbox-chainweb-provider",
+ "pactbox-chainweb-version",
+ "pactbox-crypto",
+ "pactbox-value",
+ "serde",
+ "serde_json",
+ "tracing",
+ "ureq",
+]
+
+[[package]]
+name = "pactbox-chainweb-fixtures"
+version = "0.1.0"
+dependencies = [
+ "pactbox-api",
+ "pactbox-chainweb-genesis",
+ "pactbox-chainweb-header",
+ "pactbox-chainweb-pact",
+ "pactbox-chainweb-payload",
+ "pactbox-chainweb-sync",
+ "pactbox-chainweb-version",
+ "pactbox-crypto",
+ "pactbox-value",
+]
+
+[[package]]
+name = "pactbox-chainweb-genesis"
+version = "0.1.0"
+dependencies = [
+ "pactbox-api",
+ "pactbox-chainweb-header",
+ "pactbox-chainweb-payload",
+ "pactbox-chainweb-version",
+ "pactbox-crypto",
+ "pactbox-num",
+ "pactbox-value",
+]
+
+[[package]]
+name = "pactbox-chainweb-header"
+version = "0.1.0"
+dependencies = [
+ "pactbox-chainweb-payload",
+ "pactbox-chainweb-version",
+ "pactbox-crypto",
+ "pactbox-value",
+]
+
+[[package]]
+name = "pactbox-chainweb-indexer"
+version = "0.1.0"
+dependencies = [
+ "async-graphql",
+ "async-graphql-axum",
+ "axum",
+ "clap",
+ "futures-util",
+ "pactbox-api",
+ "pactbox-chainweb-fixtures",
+ "pactbox-chainweb-genesis",
+ "pactbox-chainweb-header",
+ "pactbox-chainweb-mempool",
+ "pactbox-chainweb-pact",
+ "pactbox-chainweb-payload",
+ "pactbox-chainweb-rest",
+ "pactbox-chainweb-sync",
+ "pactbox-chainweb-version",
+ "pactbox-crypto",
+ "pactbox-network",
+ "pactbox-num",
+ "pactbox-syntax",
+ "pactbox-value",
+ "rusqlite",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+]
+
+[[package]]
+name = "pactbox-chainweb-mempool"
+version = "0.1.0"
+dependencies = [
+ "pactbox-api",
+ "pactbox-chainweb-pact",
+ "pactbox-chainweb-version",
+ "pactbox-crypto",
+ "pactbox-num",
+ "pactbox-value",
+]
+
+[[package]]
+name = "pactbox-chainweb-miner"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "clap",
+ "criterion",
+ "jiff 1.1.0",
+ "pactbox-api",
+ "pactbox-chainweb-header",
+ "pactbox-chainweb-sync",
+ "pactbox-chainweb-version",
+ "pactbox-crypto",
+ "pactbox-value",
+ "pollster",
+ "tokio",
+ "ureq",
+ "wgpu",
+]
+
+[[package]]
+name = "pactbox-chainweb-node"
+version = "0.1.0"
+dependencies = [
+ "alloy-consensus",
+ "alloy-eips",
+ "alloy-primitives",
+ "alloy-signer",
+ "alloy-signer-local",
+ "axum",
+ "clap",
+ "http-body",
+ "pactbox-api",
+ "pactbox-chainweb-evm",
+ "pactbox-chainweb-fixtures",
+ "pactbox-chainweb-genesis",
+ "pactbox-chainweb-header",
+ "pactbox-chainweb-indexer",
+ "pactbox-chainweb-mempool",
+ "pactbox-chainweb-miner",
+ "pactbox-chainweb-pact",
+ "pactbox-chainweb-payload",
+ "pactbox-chainweb-provider",
+ "pactbox-chainweb-rest",
+ "pactbox-chainweb-reth",
+ "pactbox-chainweb-spv",
+ "pactbox-chainweb-store",
+ "pactbox-chainweb-sync",
+ "pactbox-chainweb-version",
+ "pactbox-crypto",
+ "pactbox-db",
+ "pactbox-network",
+ "pactbox-num",
+ "pactbox-value",
+ "rustls",
+ "ruzstd 0.9.1",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "ureq",
+]
+
+[[package]]
+name = "pactbox-chainweb-pact"
+version = "0.1.0"
+dependencies = [
+ "pactbox-api",
+ "pactbox-chainweb-header",
+ "pactbox-chainweb-payload",
+ "pactbox-chainweb-version",
+ "pactbox-crypto",
+ "pactbox-db",
+ "pactbox-ir",
+ "pactbox-num",
+ "pactbox-syntax",
+ "pactbox-value",
+ "pactbox-vm",
+]
+
+[[package]]
+name = "pactbox-chainweb-payload"
+version = "0.1.0"
+dependencies = [
+ "pactbox-chainweb-version",
+ "pactbox-crypto",
+ "pactbox-value",
+]
+
+[[package]]
+name = "pactbox-chainweb-provider"
+version = "0.1.0"
+dependencies = [
+ "pactbox-chainweb-fixtures",
+ "pactbox-chainweb-header",
+ "pactbox-chainweb-pact",
+ "pactbox-chainweb-payload",
+ "pactbox-chainweb-version",
+ "pactbox-crypto",
+ "pactbox-value",
+]
+
+[[package]]
+name = "pactbox-chainweb-rest"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "http-body",
+ "jiff 1.1.0",
+ "pactbox-api",
+ "pactbox-chainweb-fixtures",
+ "pactbox-chainweb-genesis",
+ "pactbox-chainweb-header",
+ "pactbox-chainweb-mempool",
+ "pactbox-chainweb-pact",
+ "pactbox-chainweb-payload",
+ "pactbox-chainweb-spv",
+ "pactbox-chainweb-sync",
+ "pactbox-chainweb-version",
+ "pactbox-crypto",
+ "pactbox-value",
+ "rustls",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
+name = "pactbox-chainweb-reth"
+version = "0.1.0"
+dependencies = [
+ "alloy-consensus",
+ "alloy-eips",
+ "alloy-primitives",
+ "alloy-rpc-types-engine",
+ "alloy-rpc-types-eth",
+ "alloy-signer",
+ "alloy-signer-local",
+ "evm2",
+ "eyre",
+ "futures-util",
+ "jsonrpsee",
+ "pactbox-chainweb-evm",
+ "pactbox-chainweb-fixtures",
+ "pactbox-chainweb-genesis",
+ "pactbox-chainweb-header",
+ "pactbox-chainweb-pact",
+ "pactbox-chainweb-payload",
+ "pactbox-chainweb-provider",
+ "pactbox-chainweb-version",
+ "pactbox-crypto",
+ "reth-basic-payload-builder",
+ "reth-db",
+ "reth-ethereum",
+ "reth-ethereum-payload-builder",
+ "reth-payload-builder",
+ "reth-rpc-engine-api",
+ "reth-rpc-eth-api",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "ureq",
+]
+
+[[package]]
+name = "pactbox-chainweb-spv"
+version = "0.1.0"
+dependencies = [
+ "pactbox-api",
+ "pactbox-chainweb-header",
+ "pactbox-chainweb-payload",
+ "pactbox-chainweb-version",
+ "pactbox-crypto",
+ "pactbox-db",
+ "pactbox-num",
+ "pactbox-value",
+]
+
+[[package]]
+name = "pactbox-chainweb-store"
+version = "0.1.0"
+dependencies = [
+ "pactbox-api",
+ "pactbox-chainweb-fixtures",
+ "pactbox-chainweb-genesis",
+ "pactbox-chainweb-header",
+ "pactbox-chainweb-pact",
+ "pactbox-chainweb-payload",
+ "pactbox-chainweb-spv",
+ "pactbox-chainweb-sync",
+ "pactbox-chainweb-version",
+ "pactbox-crypto",
+ "pactbox-db",
+ "pactbox-ir",
+ "pactbox-network",
+ "pactbox-num",
+ "pactbox-value",
+ "pactbox-vm",
+ "rocksdb",
+ "rusqlite",
+ "ruzstd 0.9.1",
+ "tempfile",
+]
+
+[[package]]
+name = "pactbox-chainweb-sync"
+version = "0.1.0"
+dependencies = [
+ "pactbox-api",
+ "pactbox-chainweb-genesis",
+ "pactbox-chainweb-header",
+ "pactbox-chainweb-pact",
+ "pactbox-chainweb-payload",
+ "pactbox-chainweb-version",
+ "pactbox-crypto",
+ "pactbox-network",
+ "pactbox-value",
+ "rustls",
+ "ureq",
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "pactbox-chainweb-version"
+version = "0.1.0"
+
+[[package]]
+name = "pactbox-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "dirs",
+ "libc",
+ "mimalloc",
+ "pactbox-accounts",
+ "pactbox-api",
+ "pactbox-chainweb-sync",
+ "pactbox-chainweb-version",
+ "pactbox-codegen",
+ "pactbox-crypto",
+ "pactbox-fmt",
+ "pactbox-ir",
+ "pactbox-lsp",
+ "pactbox-network",
+ "pactbox-num",
+ "pactbox-packages",
+ "pactbox-project",
+ "pactbox-repl",
+ "pactbox-repl-targets",
+ "pactbox-server",
+ "pactbox-syntax",
+ "pactbox-target",
+ "pactbox-target-midnight",
+ "pactbox-typecheck",
+ "pactbox-value",
+ "pactbox-verify",
+ "pactbox-vm",
+ "pactbox-zk-ir",
+ "pactbox-zk-kadena",
+ "rpassword",
+ "rustyline",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
+name = "pactbox-codegen"
+version = "0.1.0"
+dependencies = [
+ "pactbox-api",
+ "pactbox-ir",
+ "pactbox-network",
+ "pactbox-num",
+ "pactbox-project",
+ "pactbox-repl",
+ "pactbox-syntax",
+ "pactbox-typecheck",
+ "pactbox-value",
+ "pactbox-vm",
+]
+
+[[package]]
+name = "pactbox-conformance"
+version = "0.1.0"
+dependencies = [
+ "fastrand",
+ "pactbox-api",
+ "pactbox-crypto",
+ "pactbox-db",
+ "pactbox-db-sqlite",
+ "pactbox-ir",
+ "pactbox-lsp",
+ "pactbox-num",
+ "pactbox-repl",
+ "pactbox-server",
+ "pactbox-syntax",
+ "pactbox-value",
+ "pactbox-vm",
+ "rusqlite",
+ "ruzstd 0.9.1",
+]
+
+[[package]]
+name = "pactbox-crypto"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "ark-bn254",
+ "ark-ec 0.6.0",
+ "ark-ff 0.6.0",
+ "ark-serialize 0.6.0",
+ "blake2 0.11.0",
+ "chacha20poly1305",
+ "criterion",
+ "curve25519-dalek 5.1.0",
+ "getrandom 0.4.3",
+ "k256 0.14.0",
+ "num-bigint 0.5.1",
+ "num-integer",
+ "p256 0.14.0",
+ "p384",
+ "p521",
+ "pulp",
+ "ruzstd 0.9.1",
+ "sha2 0.11.3",
+ "sha3 0.12.0",
+ "shake",
+ "slh-dsa",
+ "zeroize",
+]
+
+[[package]]
+name = "pactbox-db"
+version = "0.1.0"
+dependencies = [
+ "pactbox-crypto",
+ "pactbox-ir",
+ "pactbox-num",
+ "pactbox-value",
+]
+
+[[package]]
+name = "pactbox-db-sqlite"
+version = "0.1.0"
+dependencies = [
+ "pactbox-crypto",
+ "pactbox-db",
+ "pactbox-ir",
+ "pactbox-num",
+ "pactbox-value",
+ "rusqlite",
+]
+
+[[package]]
+name = "pactbox-dev-wallet-wasm"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "pactbox-bindings",
+ "pactbox-num",
+ "wasm-bindgen",
+ "wasm-bindgen-test",
+]
+
+[[package]]
+name = "pactbox-evm-wasm"
+version = "0.1.0"
+dependencies = [
+ "pactbox-chainweb-evm",
+ "pactbox-chainweb-genesis",
+ "pactbox-chainweb-header",
+ "pactbox-chainweb-pact",
+ "pactbox-chainweb-version",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-test",
+]
+
+[[package]]
+name = "pactbox-fmt"
+version = "0.1.0"
+dependencies = [
+ "pactbox-syntax",
+]
+
+[[package]]
+name = "pactbox-ir"
+version = "0.1.0"
+dependencies = [
+ "pactbox-crypto",
+ "pactbox-num",
+ "pactbox-syntax",
+ "pactbox-value",
+]
+
+[[package]]
+name = "pactbox-lsp"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "lsp-server",
+ "lsp-types",
+ "pactbox-conformance",
+ "pactbox-fmt",
+ "pactbox-ir",
+ "pactbox-repl",
+ "pactbox-syntax",
+ "pactbox-target",
+ "pactbox-typecheck",
+ "pactbox-value",
+ "pactbox-verify",
+ "serde_json",
+]
+
+[[package]]
+name = "pactbox-network"
+version = "0.1.0"
+dependencies = [
+ "alloy-consensus",
+ "alloy-eips",
+ "alloy-primitives",
+ "alloy-signer",
+ "alloy-signer-local",
+ "pactbox-api",
+ "pactbox-chainweb-evm",
+ "pactbox-chainweb-genesis",
+ "pactbox-chainweb-header",
+ "pactbox-chainweb-mempool",
+ "pactbox-chainweb-pact",
+ "pactbox-chainweb-payload",
+ "pactbox-chainweb-rest",
+ "pactbox-chainweb-spv",
+ "pactbox-chainweb-version",
+ "pactbox-crypto",
+ "pactbox-db",
+ "pactbox-db-sqlite",
+ "pactbox-ir",
+ "pactbox-num",
+ "pactbox-syntax",
+ "pactbox-value",
+ "pactbox-vm",
+ "serde_json",
+]
+
+[[package]]
+name = "pactbox-num"
+version = "0.1.0"
+dependencies = [
+ "num-bigint 0.5.1",
+ "num-integer",
+ "num-traits",
+ "pactbox-syntax",
+ "proptest",
+]
+
+[[package]]
+name = "pactbox-packages"
+version = "0.1.0"
+dependencies = [
+ "dirs",
+ "gix",
+ "pactbox-api",
+ "pactbox-chainweb-sync",
+ "pactbox-chainweb-version",
+ "pactbox-crypto",
+ "pactbox-ir",
+ "pactbox-network",
+ "pactbox-project",
+ "pactbox-repl",
+ "pactbox-server",
+ "pactbox-syntax",
+ "pactbox-value",
+ "reqwest 0.13.5",
+ "rustls",
+ "toml_edit",
+]
+
+[[package]]
+name = "pactbox-project"
+version = "0.1.0"
+dependencies = [
+ "apple-native-keyring-store",
+ "dirs",
+ "keyring-core",
+ "linux-keyutils-keyring-store",
+ "pactbox-api",
+ "pactbox-chainweb-sync",
+ "pactbox-chainweb-version",
+ "pactbox-crypto",
+ "pactbox-ir",
+ "pactbox-network",
+ "pactbox-num",
+ "pactbox-repl",
+ "pactbox-server",
+ "pactbox-syntax",
+ "pactbox-target",
+ "pactbox-typecheck",
+ "pactbox-value",
+ "serde_json",
+ "toml_edit",
+ "windows-native-keyring-store",
+]
+
+[[package]]
+name = "pactbox-repl"
+version = "0.1.0"
+dependencies = [
+ "pactbox-api",
+ "pactbox-crypto",
+ "pactbox-db",
+ "pactbox-ir",
+ "pactbox-network",
+ "pactbox-num",
+ "pactbox-syntax",
+ "pactbox-target",
+ "pactbox-typecheck",
+ "pactbox-value",
+ "pactbox-verify",
+ "pactbox-vm",
+ "serde_json",
+]
+
+[[package]]
+name = "pactbox-repl-targets"
+version = "0.1.0"
+dependencies = [
+ "moonproof-contracts",
+ "moonproof-ir",
+ "moonproof-ledger",
+ "moonproof-simulator",
+ "moonproof-vm",
+ "pactbox-crypto",
+ "pactbox-ir",
+ "pactbox-num",
+ "pactbox-repl",
+ "pactbox-syntax",
+ "pactbox-target",
+ "pactbox-target-midnight",
+ "pactbox-value",
+ "pactbox-verify",
+ "pactbox-vm",
+ "pactbox-zk-ir",
+ "pactbox-zk-kadena",
+]
+
+[[package]]
+name = "pactbox-runtime-node"
+version = "0.1.0"
+dependencies = [
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "num-bigint 0.5.1",
+ "pactbox-bindings",
+ "pactbox-num",
+]
+
+[[package]]
+name = "pactbox-runtime-wasm"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "pactbox-bindings",
+ "pactbox-num",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "pactbox-server"
+version = "0.1.0"
+dependencies = [
+ "alloy-consensus",
+ "alloy-eips",
+ "alloy-primitives",
+ "alloy-signer",
+ "alloy-signer-local",
+ "axum",
+ "http-body",
+ "pactbox-api",
+ "pactbox-chainweb-evm",
+ "pactbox-chainweb-indexer",
+ "pactbox-chainweb-rest",
+ "pactbox-crypto",
+ "pactbox-db",
+ "pactbox-db-sqlite",
+ "pactbox-ir",
+ "pactbox-network",
+ "pactbox-num",
+ "pactbox-value",
+ "pactbox-vm",
+ "rusqlite",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "pactbox-syntax"
+version = "0.1.0"
+dependencies = [
+ "fastrand",
+ "stacker",
+ "unicode-general-category",
+]
+
+[[package]]
+name = "pactbox-target"
+version = "0.1.0"
+dependencies = [
+ "pactbox-fmt",
+ "pactbox-ir",
+ "pactbox-syntax",
+ "pactbox-typecheck",
+ "pactbox-value",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pactbox-target-midnight"
+version = "0.1.0"
+dependencies = [
+ "indexmap 2.14.2",
+ "moonproof-ir",
+ "pactbox-crypto",
+ "pactbox-fmt",
+ "pactbox-ir",
+ "pactbox-num",
+ "pactbox-syntax",
+ "pactbox-target",
+ "pactbox-typecheck",
+ "pactbox-value",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pactbox-toolchain-node"
+version = "0.1.0"
+dependencies = [
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "num-bigint 0.5.1",
+ "pactbox-bindings",
+ "pactbox-chainweb-version",
+ "pactbox-cli",
+ "pactbox-codegen",
+ "pactbox-network",
+ "pactbox-num",
+ "pactbox-packages",
+ "pactbox-project",
+ "pactbox-repl",
+ "pactbox-server",
+ "pactbox-value",
+]
+
+[[package]]
+name = "pactbox-toolchain-wasm"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "pactbox-bindings",
+ "pactbox-num",
+ "wasm-bindgen",
+ "wasm-bindgen-test",
+]
+
+[[package]]
+name = "pactbox-typecheck"
+version = "0.1.0"
+dependencies = [
+ "pactbox-ir",
+ "pactbox-syntax",
+ "pactbox-value",
+]
+
+[[package]]
+name = "pactbox-up"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "dirs",
+ "serde_json",
+ "sha2 0.11.3",
+ "toml_edit",
+ "ureq",
+]
+
+[[package]]
+name = "pactbox-value"
+version = "0.1.0"
+dependencies = [
+ "fastrand",
+ "num-bigint 0.5.1",
+ "pactbox-crypto",
+ "pactbox-num",
+ "pactbox-syntax",
+]
+
+[[package]]
+name = "pactbox-verify"
+version = "0.1.0"
+dependencies = [
+ "pactbox-db",
+ "pactbox-ir",
+ "pactbox-num",
+ "pactbox-syntax",
+ "pactbox-typecheck",
+ "pactbox-value",
+ "pactbox-vm",
+]
+
+[[package]]
+name = "pactbox-vm"
+version = "0.1.0"
+dependencies = [
+ "pactbox-crypto",
+ "pactbox-db",
+ "pactbox-db-sqlite",
+ "pactbox-ir",
+ "pactbox-num",
+ "pactbox-syntax",
+ "pactbox-value",
+ "serde_json",
+ "smallvec",
+]
+
+[[package]]
+name = "pactbox-zk-ir"
+version = "0.1.0"
+dependencies = [
+ "pactbox-crypto",
+ "pactbox-ir",
+ "pactbox-num",
+ "pactbox-syntax",
+ "pactbox-target",
+ "pactbox-typecheck",
+ "pactbox-value",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pactbox-zk-kadena"
+version = "0.1.0"
+dependencies = [
+ "ark-bn254",
+ "ark-ec 0.6.0",
+ "ark-ff 0.6.0",
+ "ark-groth16",
+ "ark-relations",
+ "ark-serialize 0.6.0",
+ "ark-snark",
+ "ark-std 0.6.0",
+ "num-bigint 0.5.1",
+ "pactbox-crypto",
+ "pactbox-db",
+ "pactbox-ir",
+ "pactbox-num",
+ "pactbox-repl",
+ "pactbox-syntax",
+ "pactbox-target",
+ "pactbox-typecheck",
+ "pactbox-value",
+ "pactbox-verify",
+ "pactbox-vm",
+ "pactbox-zk-ir",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pactbox-zk-wasm"
+version = "0.1.0"
+dependencies = [
+ "pactbox-crypto",
+ "pactbox-ir",
+ "pactbox-num",
+ "pactbox-repl",
+ "pactbox-syntax",
+ "pactbox-target",
+ "pactbox-target-midnight",
+ "pactbox-value",
+ "pactbox-zk-ir",
+ "pactbox-zk-kadena",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-test",
 ]
 
 [[package]]

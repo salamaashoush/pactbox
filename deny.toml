@@ -31,7 +31,7 @@ skip = [
   { crate = "syn@2", reason = "ark, async-graphql and most derive crates are on syn 2, newer ones on syn 3" },
 
   # RustCrypto generations: ark, midnight-curves and the subxt crates are on
-  # digest 0.10 / elliptic-curve 0.13; kda-pact-crypto, moonproof,
+  # digest 0.10 / elliptic-curve 0.13; pactbox-crypto, moonproof,
   # midnight-base-crypto, bip32 and transient-crypto 3 moved to digest 0.11
   # / elliptic-curve 0.14.
   { crate = "digest@0.10", reason = "RustCrypto digest 0.10 and 0.11 generations" },
@@ -39,8 +39,8 @@ skip = [
   { crate = "crypto-common@0.1", reason = "RustCrypto digest 0.10 and 0.11 generations" },
   { crate = "const-oid@0.9", reason = "RustCrypto digest 0.10 and 0.11 generations" },
   { crate = "sha2@0.10", reason = "RustCrypto digest 0.10 and 0.11 generations" },
-  { crate = "sha3@0.10", reason = "sp-crypto-hashing (subxt) on 0.10, midnight-zkir 3 on 0.11, kda-pact-crypto and moonproof-vm on 0.12" },
-  { crate = "sha3@0.11", reason = "sp-crypto-hashing (subxt) on 0.10, midnight-zkir 3 on 0.11, kda-pact-crypto and moonproof-vm on 0.12" },
+  { crate = "sha3@0.10", reason = "sp-crypto-hashing (subxt) on 0.10, midnight-zkir 3 on 0.11, pactbox-crypto and moonproof-vm on 0.12" },
+  { crate = "sha3@0.11", reason = "sp-crypto-hashing (subxt) on 0.10, midnight-zkir 3 on 0.11, pactbox-crypto and moonproof-vm on 0.12" },
   { crate = "keccak@0.1", reason = "RustCrypto digest 0.10 and 0.11 generations" },
   { crate = "blake2@0.10", reason = "RustCrypto digest 0.10 and 0.11 generations" },
   { crate = "hmac@0.12", reason = "RustCrypto digest 0.10 and 0.11 generations" },
@@ -49,9 +49,9 @@ skip = [
   { crate = "inout@0.1", reason = "cipher 0.4 and 0.5" },
   { crate = "aes@0.8", reason = "dbus-secret-service (moonproof keyring) on 0.8, aes-gcm 0.11 on 0.9" },
   { crate = "cpufeatures@0.2", reason = "RustCrypto digest 0.10 and 0.11 generations" },
-  { crate = "k256@0.13", reason = "midnight-curves on 0.13; kda-pact-crypto, bip32 and midnight-base-crypto on 0.14" },
-  { crate = "p256@0.13", reason = "midnight-curves on 0.13, kda-pact-crypto on 0.14" },
-  { crate = "curve25519-dalek@4", reason = "midnight-curves on 4, kda-pact-crypto on 5" },
+  { crate = "k256@0.13", reason = "midnight-curves on 0.13; pactbox-crypto, bip32 and midnight-base-crypto on 0.14" },
+  { crate = "p256@0.13", reason = "midnight-curves on 0.13, pactbox-crypto on 0.14" },
+  { crate = "curve25519-dalek@4", reason = "midnight-curves on 4, pactbox-crypto on 5" },
   { crate = "fiat-crypto@0.2", reason = "curve25519-dalek 4 and 5" },
   { crate = "elliptic-curve@0.13", reason = "k256 0.13 and 0.14" },
   { crate = "primeorder@0.13", reason = "k256 0.13 and 0.14" },
@@ -61,7 +61,7 @@ skip = [
   { crate = "crypto-bigint@0.5", reason = "k256 0.13 and 0.14" },
   { crate = "ff@0.13", reason = "midnight-curves and halo2 are on ff 0.13, elliptic-curve 0.14 on 0.14" },
   { crate = "group@0.13", reason = "midnight-curves and halo2 are on group 0.13, elliptic-curve 0.14 on 0.14" },
-  { crate = "num-bigint@0.4", reason = "ark and the midnight halo2 crates on 0.4; the kda-pact crates, moonproof-vm and moonproof-wallet on 0.5" },
+  { crate = "num-bigint@0.4", reason = "ark and the midnight halo2 crates on 0.4; the pactbox crates, moonproof-vm and moonproof-wallet on 0.5" },
 
   # rand generations: ark, midnight and moonproof on 0.8; axum's
   # tungstenite 0.29 on 0.9; proptest, quinn and tungstenite 0.30 on 0.10.
@@ -71,15 +71,15 @@ skip = [
   { crate = "rand_core@0.9", reason = "rand 0.8, 0.9 and 0.10 generations" },
   { crate = "rand_chacha@0.3", reason = "rand 0.8, 0.9 and 0.10 generations" },
   { crate = "rand_xorshift@0.3", reason = "group 0.13 on 0.3, proptest on 0.5" },
-  { crate = "getrandom@0.2", reason = "ring, rand_core 0.6 and midnight on 0.2; rand_core 0.9 on 0.3; rand 0.10 and kda-pact-crypto on 0.4" },
-  { crate = "getrandom@0.3", reason = "ring, rand_core 0.6 and midnight on 0.2; rand_core 0.9 on 0.3; rand 0.10 and kda-pact-crypto on 0.4" },
+  { crate = "getrandom@0.2", reason = "ring, rand_core 0.6 and midnight on 0.2; rand_core 0.9 on 0.3; rand 0.10 and pactbox-crypto on 0.4" },
+  { crate = "getrandom@0.3", reason = "ring, rand_core 0.6 and midnight on 0.2; rand_core 0.9 on 0.3; rand 0.10 and pactbox-crypto on 0.4" },
   { crate = "r-efi@5", reason = "getrandom 0.3 and 0.4" },
 
   # HTTP, TLS and WebSocket stacks.
   { crate = "base64@0.22", reason = "axum and async-graphql on 0.22, reqwest 0.13, hyper-util and gix on 0.23" },
   { crate = "reqwest@0.12", reason = "graphql_client under moonproof-indexer-client still uses reqwest 0.12" },
-  { crate = "tokio-tungstenite@0.29", reason = "axum pins 0.29; kda-chainweb-indexer's test client and moonproof-indexer-client use 0.30" },
-  { crate = "tungstenite@0.29", reason = "axum pins 0.29; kda-chainweb-indexer's test client and moonproof-indexer-client use 0.30" },
+  { crate = "tokio-tungstenite@0.29", reason = "axum pins 0.29; pactbox-chainweb-indexer's test client and moonproof-indexer-client use 0.30" },
+  { crate = "tungstenite@0.29", reason = "axum pins 0.29; pactbox-chainweb-indexer's test client and moonproof-indexer-client use 0.30" },
   { crate = "webpki-roots@0.26", reason = "tokio-tungstenite 0.30 uses the 0.26 shim over 1.x" },
   { crate = "webpki-root-certs@0.26", reason = "rustls-platform-verifier 0.5 uses the 0.26 shim over 1.x" },
   { crate = "rustls-platform-verifier@0.5", reason = "jsonrpsee (subxt under moonproof-node-client) on 0.5, reqwest 0.13 on 0.7" },
@@ -103,7 +103,7 @@ skip = [
   { crate = "hashbrown@0.14", reason = "dashmap (gix-tempfile) and subxt-metadata on 0.14; clru, gpu-allocator and scale-info-legacy on 0.16; ark, indexmap, lru and naga on 0.17" },
   { crate = "hashbrown@0.16", reason = "dashmap (gix-tempfile) and subxt-metadata on 0.14; clru, gpu-allocator and scale-info-legacy on 0.16; ark, indexmap, lru and naga on 0.17" },
   { crate = "foldhash@0.1", reason = "ark-relations on 0.1, hashbrown 0.16 and 0.17 on 0.2" },
-  { crate = "parking_lot@0.12", reason = "wgpu (kda-chainweb-miner), midnight-storage and smoldot on 0.12, gix on 0.13" },
+  { crate = "parking_lot@0.12", reason = "wgpu (pactbox-chainweb-miner), midnight-storage and smoldot on 0.12, gix on 0.13" },
   { crate = "parking_lot_core@0.9", reason = "parking_lot 0.12 and 0.13" },
   { crate = "lock_api@0.4", reason = "parking_lot 0.12 and 0.13" },
   { crate = "redox_syscall@0.5", reason = "parking_lot 0.12 and 0.13" },
@@ -114,12 +114,12 @@ skip = [
   { crate = "derive_more@1", reason = "scale-info (subxt) uses 1, alloy uses 2" },
   { crate = "derive_more-impl@1", reason = "derive_more 1 and 2" },
 
-  # Embedded stock reth (kda-chainweb-reth, behind kda-chainweb-node's evm feature).
+  # Embedded stock reth (pactbox-chainweb-reth, behind pactbox-chainweb-node's evm feature).
   { crate = "base64@0.21", reason = "coins-core under alloy-signer-local (reth) uses 0.21" },
   { crate = "bech32@0.9", reason = "coins-core under alloy-signer-local (reth) uses 0.9, moonproof uses 0.12" },
   { crate = "bincode@1", reason = "reth-nippy-jar uses 1.3 beside bincode 2" },
   { crate = "ctr@0.9", reason = "reth-ecies uses 0.9 beside ctr 0.10" },
-  { crate = "ecdsa@0.16", reason = "k256 0.13 (alloy / reth) uses 0.16, k256 0.14 (kda-pact-crypto) uses 0.17" },
+  { crate = "ecdsa@0.16", reason = "k256 0.13 (alloy / reth) uses 0.16, k256 0.14 (pactbox-crypto) uses 0.17" },
   { crate = "hkdf@0.12", reason = "reth-ecies / alloy crypto stack on digest 0.10 uses 0.12 beside 0.13" },
   { crate = "itertools@0.10", reason = "aquamarine proc-macro under reth uses 0.10" },
   { crate = "mach2@0.5", reason = "tracing-samply under reth-tracing uses 0.5 beside 0.6" },
@@ -132,7 +132,7 @@ skip = [
   { crate = "secp256k1-sys@0.10", reason = "secp256k1 0.30" },
   { crate = "secp256k1-sys@0.11", reason = "secp256k1 0.31" },
   { crate = "serdect@0.2", reason = "elliptic-curve 0.13 (alloy / reth) uses 0.2, elliptic-curve 0.14 uses 0.4" },
-  { crate = "signature@2", reason = "ecdsa 0.16 and jsonwebtoken (alloy / reth) use 2, kda-pact-crypto uses 3" },
+  { crate = "signature@2", reason = "ecdsa 0.16 and jsonwebtoken (alloy / reth) use 2, pactbox-crypto uses 3" },
   { crate = "spki@0.7", reason = "ecdsa 0.16 and pkcs8 0.10 (alloy / reth) use 0.7 beside 0.8" },
   { crate = "sysinfo@0.38", reason = "reth-db uses 0.38 beside 0.39" },
   { crate = "toml_datetime@0.7", reason = "toml 0.9 under reth-config uses 0.7 beside 1.1" },

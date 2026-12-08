@@ -1,7 +1,7 @@
 import { defineConfig } from "@rsbuild/core";
 import { pluginReact } from "@rsbuild/plugin-react";
-import { pluginPactToolbox } from "@pact-toolbox/unplugin/rsbuild";
+import { pluginPactbox } from "@pactbox/unplugin/rsbuild";
 
 export default defineConfig({
-  plugins: [pluginPactToolbox(), pluginReact()],
+  plugins: [pluginPactbox(), pluginReact()],
 });

@@ -1,0 +1,33 @@
+[package]
+name = "pactbox-conformance"
+description = "Differential tests of the Pact crates against the reference interpreter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pactbox-syntax.workspace = true
+fastrand = "2"
+pactbox-num.workspace = true
+
+[dev-dependencies]
+pactbox-api.workspace = true
+pactbox-crypto.workspace = true
+pactbox-db.workspace = true
+pactbox-db-sqlite.workspace = true
+pactbox-ir.workspace = true
+pactbox-lsp.workspace = true
+pactbox-repl.workspace = true
+pactbox-server.workspace = true
+pactbox-value.workspace = true
+pactbox-vm.workspace = true
+rusqlite = "0.43"
+ruzstd = "0.9"
