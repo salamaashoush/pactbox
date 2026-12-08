@@ -1,6 +1,6 @@
 # Architecture
 
-PactBox (formerly `kadena-rs`) implements Pact 5 and the Chainweb node in
+PactBox implements Pact 5 and the Chainweb node in
 Rust. The bar for consensus is observable equivalence with the reference:
 transaction results, gas, events, database writes, module hashes, and
 error text that reaches block outputs. That is a contract on behaviour,

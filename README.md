@@ -6,7 +6,7 @@
 [![Pact 5 + Chainweb](https://img.shields.io/badge/Pact%205-Chainweb%20%2B%20EVM-059669)](./docs/architecture.md)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-059669)](./LICENSE)
 
-**PactBox** (formerly `kadena-rs`) is an independent, Rust-native reimplementation of **Pact 5** and **Chainweb**, with the developer tooling around them — compiler, VM, formal verifier, multi-target BN254 Groth16 & Midnight ZK toolchain, TypeScript/React/Wallet SDKs, bundler plugins, browser Playground IDE, and a full Chainweb + Revolution EVM node, miner, and indexer stack. Built to honor Kadena's original engineering and serve the KDA / [`kda-community`](https://github.com/kda-community) ecosystem with full wire, consensus, and language parity.
+**PactBox** is an independent, Rust-native reimplementation of **Pact 5** and **Chainweb**, with the developer tooling around them — compiler, VM, formal verifier, multi-target BN254 Groth16 & Midnight ZK toolchain, TypeScript/React/Wallet SDKs, bundler plugins, browser Playground IDE, and a full Chainweb + Revolution EVM node, miner, and indexer stack. Built to honor Kadena's original engineering and serve the KDA / [`kda-community`](https://github.com/kda-community) ecosystem with full wire, consensus, and language parity.
 
 *PactBox is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Kadena LLC. See [History, Community & Trademarks](#history-community--trademarks).*
 

@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "kadena-rs-docs",
+      "name": "pactbox-docs",
       "dependencies": {
         "@rspress/core": "^2.0.10",
         "mermaid": "^12.4.1",

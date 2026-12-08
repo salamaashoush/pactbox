@@ -1,7 +1,7 @@
 # PactBox
 
-Independent Rust reimplementation of Pact 5 and Chainweb (formerly
-`kadena-rs`), with the developer tooling around them. This file is the
+Independent Rust reimplementation of Pact 5 and Chainweb, with the
+developer tooling around them. This file is the
 instructions for every agent harness (`CLAUDE.md` and `GEMINI.md` import
 it). Read `docs/architecture.md` first, then "Where the work stands" below.
 
