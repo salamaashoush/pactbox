@@ -71,15 +71,15 @@ jobs:
       - name: Build CLI, node, miner, indexer, and pactup binaries
         run: |
           cargo build --locked --profile production --target ${{ matrix.target }} \
-            -p kda-pact-cli \
-            -p kda-chainweb-node \
-            -p kda-chainweb-miner \
-            -p kda-chainweb-indexer \
-            -p kda-pactup
+            -p pactbox-cli \
+            -p pactbox-chainweb-node \
+            -p pactbox-chainweb-miner \
+            -p pactbox-chainweb-indexer \
+            -p pactbox-up
       - name: Build N-API runtime addon separately
-        run: cargo build --locked --release --target ${{ matrix.target }} -p kda-pact-runtime-node
+        run: cargo build --locked --release --target ${{ matrix.target }} -p pactbox-runtime-node
       - name: Build N-API toolchain addon separately
-        run: cargo build --locked --release --target ${{ matrix.target }} -p kda-pact-toolchain-node
+        run: cargo build --locked --release --target ${{ matrix.target }} -p pactbox-toolchain-node
       - name: Package release archives (Unix)
         if: runner.os != 'Windows'
         shell: bash
@@ -101,15 +101,15 @@ jobs:
           }
 
           pack_bin "pact" "pact"
-          pack_bin "kda-chainweb-node" "chainweb-node"
-          pack_bin "kda-chainweb-miner" "kda-chainweb-miner"
-          pack_bin "kda-chainweb-indexer" "kda-chainweb-indexer"
+          pack_bin "pactbox-chainweb-node" "chainweb-node"
+          pack_bin "pactbox-chainweb-miner" "pactbox-chainweb-miner"
+          pack_bin "pactbox-chainweb-indexer" "pactbox-chainweb-indexer"
           pack_bin "pactup" "pactup"
 
-          cp "$NAPI_DIR/${{ matrix.napi_prefix }}kda_pact_runtime_node.${{ matrix.napi_ext }}" \
-            "dist/napi/kda-pact-runtime-${{ matrix.target }}.node"
-          cp "$NAPI_DIR/${{ matrix.napi_prefix }}kda_pact_toolchain_node.${{ matrix.napi_ext }}" \
-            "dist/napi/kda-pact-toolchain-${{ matrix.target }}.node"
+          cp "$NAPI_DIR/${{ matrix.napi_prefix }}pactbox_runtime_node.${{ matrix.napi_ext }}" \
+            "dist/napi/pactbox-runtime-${{ matrix.target }}.node"
+          cp "$NAPI_DIR/${{ matrix.napi_prefix }}pactbox_toolchain_node.${{ matrix.napi_ext }}" \
+            "dist/napi/pactbox-toolchain-${{ matrix.target }}.node"
       - name: Package release archives (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -128,13 +128,13 @@ jobs:
           }
 
           Pack-Bin "pact" "pact"
-          Pack-Bin "kda-chainweb-node" "chainweb-node"
-          Pack-Bin "kda-chainweb-miner" "kda-chainweb-miner"
-          Pack-Bin "kda-chainweb-indexer" "kda-chainweb-indexer"
+          Pack-Bin "pactbox-chainweb-node" "chainweb-node"
+          Pack-Bin "pactbox-chainweb-miner" "pactbox-chainweb-miner"
+          Pack-Bin "pactbox-chainweb-indexer" "pactbox-chainweb-indexer"
           Pack-Bin "pactup" "pactup"
 
-          Copy-Item "$napiDir/kda_pact_runtime_node.dll" "dist/napi/kda-pact-runtime-${{ matrix.target }}.node"
-          Copy-Item "$napiDir/kda_pact_toolchain_node.dll" "dist/napi/kda-pact-toolchain-${{ matrix.target }}.node"
+          Copy-Item "$napiDir/pactbox_runtime_node.dll" "dist/napi/pactbox-runtime-${{ matrix.target }}.node"
+          Copy-Item "$napiDir/pactbox_toolchain_node.dll" "dist/napi/pactbox-toolchain-${{ matrix.target }}.node"
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
@@ -217,7 +217,7 @@ jobs:
             packages/vitest/dist \
             packages/rstest/dist \
             packages/unplugin/dist \
-            packages/create-pact-toolbox-app/dist; do
+            packages/create-pactbox-app/dist; do
             if [ -f "$dir/package.json" ]; then
               npm publish "$dir" --access public --provenance
             fi

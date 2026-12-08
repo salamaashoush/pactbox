@@ -1,9 +1,9 @@
-# kadena-rs
+# PactBox
 
-Rust reimplementation of Pact 5 and Chainweb, with the developer tooling
-around them. This file is the instructions for every agent harness
-(`CLAUDE.md` and `GEMINI.md` import it). Read `docs/architecture.md`
-first, then "Where the work stands" below.
+Independent Rust reimplementation of Pact 5 and Chainweb (formerly
+`kadena-rs`), with the developer tooling around them. This file is the
+instructions for every agent harness (`CLAUDE.md` and `GEMINI.md` import
+it). Read `docs/architecture.md` first, then "Where the work stands" below.
 
 - Parity is about observable behaviour, never about structure. Design each
   stage the way a Rust compiler would; do not port the Haskell data
@@ -37,139 +37,139 @@ owner rather than adding a copy.
   midstate and multi-lane final block for proof of work, SHA-512/256 and
   HMAC-SHA256), base64/base64url,
   base16, signatures (Ed25519, WebAuthn, SLH-DSA with its optimised
-  SHA-2 core), keccak, poseidon, pairing: `kda-pact-crypto`. No
+  SHA-2 core), keccak, poseidon, pairing: `pactbox-crypto`. No
   other crate depends on `blake2`, `base64`, `sha*` or `ed25519` directly.
-- Integers, decimals, rounding: `kda-pact-num`.
+- Integers, decimals, rounding: `pactbox-num`.
 - Values, names, guards, types; their equality, ordering, rendering
   (REPL/`show`/`format`, and Haskell's `show` of reference types for error
   text), JSON, time, principals, keyset helpers, and the CBOR storage codec
-  (`cbor` module: encode and decode together): `kda-pact-value`.
+  (`cbor` module: encode and decode together): `pactbox-value`.
 - Lexing, parsing, syntax tree, syntax errors, GHC's `Data.Char`
   predicates (`chars`: `is_space`, `is_letter`, `is_alpha_num`), which
   differ from Rust's `char` methods, extended-syntax detection
   (`Parse::extended_form`, `Tokens::references_module`) and Pact string
-  quoting (`quote_string`): `kda-pact-syntax`.
+  quoting (`quote_string`): `pactbox-syntax`.
 - IR, lowering, name resolution, module hash, desugar errors, the one
   call graph of a module (`Module::call_graph`), and the 256-character
-  bounded error text helper every error type uses: `kda-pact-ir`.
+  bounded error text helper every error type uses: `pactbox-ir`.
 - Storage trait, in-memory backend, stored-record codecs and the tx-log
-  hash: `kda-pact-db`; SQLite: `kda-pact-db-sqlite`.
+  hash: `pactbox-db`; SQLite: `pactbox-db-sqlite`.
 - Commands, request YAML, request-API bodies, command results, quicksign
   codecs, sealed keystore records (`KeyRecord`), and `SigningKey`, a key
-  that carries its scheme (Ed25519 or SLH-DSA): `kda-pact-api`. Signing
+  that carries its scheme (Ed25519 or SLH-DSA): `pactbox-api`. Signing
   links only where keys live, behind the `slh-dsa-signing` feature; the
   browser runtime verifies and never signs.
 - Type checking, and the one model of a module's public surface
   (`ModuleInterface`: members, declared and inferred types, capabilities,
-  defpacts, constants): `kda-pact-typecheck`. Formatting: `kda-pact-fmt`.
+  defpacts, constants): `pactbox-typecheck`. Formatting: `pactbox-fmt`.
 - TypeScript code generation from `ModuleInterface` and `pact codegen`'s
-  output: `kda-pact-codegen`. Building a call's code and message data from
-  a generated descriptor: `kda-pact-api` (`descriptor`).
+  output: `pactbox-codegen`. Building a call's code and message data from
+  a generated descriptor: `pactbox-api` (`descriptor`).
 - Projects (`pact.toml`, `pact new`, `pact dev`, the deploy plan, engine,
-  journal, keystore and signers): `kda-pact-project`. Packages (namespace
+  journal, keystore and signers): `pactbox-project`. Packages (namespace
   binding use, resolver, `pact.lock`, sources, local installs):
-  `kda-pact-packages`. Account operations (balance, transfers, cross-chain
-  completion, funding) as resumable flows: `kda-pact-accounts`.
+  `pactbox-packages`. Account operations (balance, transfers, cross-chain
+  completion, funding) as resumable flows: `pactbox-accounts`.
 - The JS runtime and toolchain APIs, defined once (`Js` values,
-  functions, generated `.d.ts`): `kda-pact-bindings` (`toolchain` feature
+  functions, generated `.d.ts`): `pactbox-bindings` (`toolchain` feature
   for the toolchain surface, off by default so the runtime never depends
   on it). Runtime adapters with no logic of their own:
-  `kda-pact-runtime-node`, `kda-pact-runtime-wasm`, TypeScript glue in
-  `packages/runtime` (`@pact-toolbox/node`, `@pact-toolbox/wasm`).
+  `pactbox-runtime-node`, `pactbox-runtime-wasm`, TypeScript glue in
+  `packages/runtime` (`@pactbox/node`, `@pactbox/wasm`).
   Toolchain adapters with no logic of their own:
-  `kda-pact-toolchain-node`, `kda-pact-toolchain-wasm`, TypeScript glue in
-  `packages/toolchain` (`@pact-toolbox/toolchain`,
-  `@pact-toolbox/toolchain-wasm`).
-  Development wallet bindings (`kda-pact-bindings::wallet`), zero-compiler
-  wasm adapter `kda-pact-dev-wallet-wasm`, standalone widget package
-  `packages/dev-wallet` (`@pact-toolbox/dev-wallet`). Wallet core,
-  adapters and shadow-root UI: `packages/wallet` (`@pact-toolbox/wallet`),
+  `pactbox-toolchain-node`, `pactbox-toolchain-wasm`, TypeScript glue in
+  `packages/toolchain` (`@pactbox/toolchain`,
+  `@pactbox/toolchain-wasm`).
+  Development wallet bindings (`pactbox-bindings::wallet`), zero-compiler
+  wasm adapter `pactbox-dev-wallet-wasm`, standalone widget package
+  `packages/dev-wallet` (`@pactbox/dev-wallet`). Wallet core,
+  adapters and shadow-root UI: `packages/wallet` (`@pactbox/wallet`),
   `packages/wallet-{ecko,chainweaver,walletconnect,magic,dev}` and
-  `packages/wallet-ui` (`@pact-toolbox/wallet-ui`).
+  `packages/wallet-ui` (`@pactbox/wallet-ui`).
 - Formal verification (`@model` properties, SMT encoding, solver
-  processes, counterexample replay): `kda-pact-verify`.
+  processes, counterexample replay): `pactbox-verify`.
 - Multi-target compilation (`docs/plans/multi-target.md`): the opt-in
   extended language and recursion are branches of the one parser
   (`ParseOptions`), lowering (`LowerOptions`, `ModuleExtended`) and type
   checker; `@model` target directive heads and the models of a source
-  read before it lowers (`program_models`): `kda-pact-ir`. Target
+  read before it lowers (`program_models`): `pactbox-ir`. Target
   profiles, the `TargetBackend` trait, target metadata (`parse_module_meta`,
   `declared_meta`), the one target check (`check_target`: validation and
   taint for modules, proof-only types for interfaces and other top-level
   forms, run by `check`, the back ends, the L1 emitter and the REPL's VM
   path), the virtual `zk` standard library and the Kadena L1 emitter
-  (`emit-kadena`): `kda-pact-target`. Circuit IR, R1CS and ACIR:
-  `kda-pact-zk-ir`. Groth16 and the Pact verifier: `kda-pact-zk-kadena`.
-  Midnight `MoonIr`: `kda-pact-target-midnight`. REPL runtimes per
-  target: `kda-pact-repl-targets`. The browser ZK module:
-  `kda-pact-zk-wasm`. The isolated browser EVM simulator module:
-  `kda-pact-evm-wasm`. Static checks under a target or the extended
-  language go through `kda_pact_repl::check` (`CheckOptions`), never a
+  (`emit-kadena`): `pactbox-target`. Circuit IR, R1CS and ACIR:
+  `pactbox-zk-ir`. Groth16 and the Pact verifier: `pactbox-zk-kadena`.
+  Midnight `MoonIr`: `pactbox-target-midnight`. REPL runtimes per
+  target: `pactbox-repl-targets`. The browser ZK module:
+  `pactbox-zk-wasm`. The isolated browser EVM simulator module:
+  `pactbox-evm-wasm`. Static checks under a target or the extended
+  language go through `pactbox_repl::check` (`CheckOptions`), never a
   copy of it.
 - Evaluation, natives, gas, capabilities, defpacts, runtime errors:
-  `kda-pact-vm`. REPL-only natives are host natives in the REPL crate.
+  `pactbox-vm`. REPL-only natives are host natives in the REPL crate.
 - The builtin documentation pages the REPL shows for a bare native name,
-  and the LSP, `pact doc` and the bindings read: `kda-pact-repl` (`docs`).
+  and the LSP, `pact doc` and the bindings read: `pactbox-repl` (`docs`).
 - Chainweb (`docs/plans/chainweb.md` has the layout): network
   definitions, chain graphs, the fork table, upgrade schedule and height
-  rules: `kda-chainweb-version`. Merkle trees, their tags and block
-  payloads: `kda-chainweb-payload`. Block headers, their encodings and
+  rules: `pactbox-chainweb-version`. Merkle trees, their tags and block
+  payloads: `pactbox-chainweb-payload`. Block headers, their encodings and
   genesis headers, cut extension, and the mining API's work and solution
-  wire format (`work`): `kda-chainweb-header`. Recorded genesis payloads and
-  upgrade transactions: `kda-chainweb-genesis`. Recordings of real nodes
+  wire format (`work`): `pactbox-chainweb-header`. Recorded genesis payloads and
+  upgrade transactions: `pactbox-chainweb-genesis`. Recordings of real nodes
   for tests (`path(name)`), a dev-dependency only:
-  `kda-chainweb-fixtures`. SPV proofs:
-  `kda-chainweb-spv`. The seam between consensus and a chain's execution
+  `pactbox-chainweb-fixtures`. SPV proofs:
+  `pactbox-chainweb-spv`. The seam between consensus and a chain's execution
   (`ForkInfo`, `ConsensusState`, `NewPayload`) and the Minimal provider:
-  `kda-chainweb-provider`. The EVM payload provider, 21-field Prague
+  `pactbox-chainweb-provider`. The EVM payload provider, 21-field Prague
   header/RLP/Merkle/SPV codecs, chain specs, `ExecutionEngine` trait,
   external HTTP+JWT Engine API client (`engine-client`), and pure-Rust
-  wasm-capable EVM simulator + JSON-RPC 2.0 (`sim`): `kda-chainweb-evm`. The embedded
+  wasm-capable EVM simulator + JSON-RPC 2.0 (`sim`): `pactbox-chainweb-evm`. The embedded
   stock `reth v2.11.0` execution engine (host only, behind
-  `kda-chainweb-node`'s `evm` feature): `kda-chainweb-reth`. Running commands, coinbase and genesis transactions
+  `pactbox-chainweb-node`'s `evm` feature): `pactbox-chainweb-reth`. Running commands, coinbase and genesis transactions
   as Chainweb does, fork-guarded flags, rewards, the `Engine` trait and
   the block `Executor` (validating blocks and building them to mine), a
   chain's `PactState`, the development mining schedule
-  (`MiningSchedule`): `kda-chainweb-pact`. Block
+  (`MiningSchedule`): `pactbox-chainweb-pact`. Block
   sources, the node REST client (the `Call` state machine with its
   transports, and service routes), peers and the peer database, TLS with
-  peer-id pinning, and request pacing: `kda-chainweb-sync`.
+  peer-id pinning, and request pacing: `pactbox-chainweb-sync`.
   Transaction validation before a command runs and `InsertError`:
-  `kda-chainweb-pact` (`validate`). A chain's pending transactions, the
+  `pactbox-chainweb-pact` (`validate`). A chain's pending transactions, the
   mempool's own checks, badlist, block filling, reorganisations and the
-  peer sync protocol: `kda-chainweb-mempool`.
+  peer sync protocol: `pactbox-chainweb-mempool`.
   Header, payload and branch stores, per-chain Pact state on RocksDB
   (`blocks/` and `chain-<id>/`, with Haskell SQLite snapshot import),
   replay into them, compaction and hardlink `Checkpoint` backups:
-  `kda-chainweb-store`. Chainweb's
+  `pactbox-chainweb-store`. Chainweb's
   service and P2P APIs (P2P over TLS with throttling) over a `Backend`
   trait, and the HTTP pieces both servers share (content negotiation,
-  CORS, access log): `kda-chainweb-rest`. Haskell `HashMap` iteration
-  order, which Chainweb's wire formats expose: `kda-chainweb-version`
+  CORS, access log): `pactbox-chainweb-rest`. Haskell `HashMap` iteration
+  order, which Chainweb's wire formats expose: `pactbox-chainweb-version`
   (`hash_map`). The node: following the network's cut from peers,
   executing blocks, reorganisations, its mempool and REST service, mining
   coordination (`mining`), chainweb-node's config file format
-  (`config`), backups, metrics and logging, and the `kda-chainweb-node`
-  binary. YAML reading and writing: `kda-pact-api`. The mining client (CPU
+  (`config`), backups, metrics and logging, and the `pactbox-chainweb-node`
+  binary. YAML reading and writing: `pactbox-api`. The mining client (CPU
   and GPU workers, the WGSL kernel, Stratum, test workers) and the
-  `kda-chainweb-miner` binary: `kda-chainweb-miner`.
+  `pactbox-chainweb-miner` binary: `pactbox-chainweb-miner`.
 - The index of the canonical chain (SQLite schema and migrations, the
   writer over a `Source`: a host's `Backend` in process or a node's REST
   API), its queries, the Kadena GraphQL API (async-graphql) and
   chainweb-data's REST endpoints over it, the circulating supply, and the
-  `kda-chainweb-indexer` binary: `kda-chainweb-indexer`. Genesis
-  allocation releases ship in `kda-chainweb-genesis`; miner rewards are
-  `kda-chainweb-pact`'s.
+  `pactbox-chainweb-indexer` binary: `pactbox-chainweb-indexer`. Genesis
+  allocation releases ship in `pactbox-chainweb-genesis`; miner rewards are
+  `pactbox-chainweb-pact`'s.
 - The in-process multi-chain network the REPL and `pact server --chains`
   run (chains sealing blocks together, the development genesis, its REST
-  views): `kda-pact-network`, built on the Chainweb crates.
-- Differential tests against the reference binary: `kda-pact-conformance`.
+  views): `pactbox-network`, built on the Chainweb crates.
+- Differential tests against the reference binary: `pactbox-conformance`.
 
 ## Working here
 
 These rules come from the project's owner and hold in every harness.
 
-- One task, one git worktree: `git worktree add ../kadena-rs-<topic> -b
+- One task, one git worktree: `git worktree add ../pactbox-<topic> -b
   <branch> main`, then rebase on `main` and fast-forward it when the gates
   pass. Leave other agents' worktrees alone. A new worktree needs `bun
   install --frozen-lockfile` in `playground/` before the JS recipes run.
@@ -190,7 +190,7 @@ These rules come from the project's owner and hold in every harness.
   commit). `#[allow]` only as a single attribute with a comment saying
   why the lint is wrong here.
 - Generated files come from their generators: `.d.ts` from
-  `UPDATE_SNAPSHOTS=1 cargo test -p kda-pact-bindings --features
+  `UPDATE_SNAPSHOTS=1 cargo test -p pactbox-bindings --features
   toolchain --test dts`, recorded fixtures from their record scripts,
   lockfiles from cargo and bun.
 - Comments carry only the why the code cannot. Plans, milestones, PR

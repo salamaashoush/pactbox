@@ -61,7 +61,7 @@ Chainweb node (Pact 5 only), plan in `chainweb.md`:
   `/local` reads over shared `Arc<ChainDb>` with a shared module cache,
   direct Haskell SQLite snapshot import into RocksDB, and 2 ms hardlink
   `Checkpoint` backups.
-- Mining API and the `kda-chainweb-miner` CPU, GPU and Stratum miner
+- Mining API and the `pactbox-chainweb-miner` CPU, GPU and Stratum miner
   (`d1ea487`); one development mining schedule (`fca447d`).
 - Native indexer with Kadena GraphQL and chainweb-data REST (`e1e36ae`),
   plan in `indexer.md`.
@@ -84,7 +84,7 @@ Cleanup (2026-12-04), plans in `multi-target.md` and
 `js-audit-2026-12.md`:
 
 - Multi-target audit and cleanup round one (`a77db39` to `34011e5`):
-  Poseidon parameters from `kda-pact-crypto`, one static check, one home
+  Poseidon parameters from `pactbox-crypto`, one static check, one home
   for target directives, recursion refused on every target, Pact 5
   sessions left alone, and the plan with its owners in `AGENTS.md`.
 - The Groth16 verifier plugin hardened and moved off `development`
@@ -93,7 +93,7 @@ Cleanup (2026-12-04), plans in `multi-target.md` and
   verifier over Pact 5's BN254 natives (`chainweb.md`, "Decisions").
 - Dependency hygiene: moonproof from crates.io and fewer duplicates
   (`42f09f7`), `just deps-check` (`f22ed34`) run in CI (`11cef10`), and
-  the target crates hashing and encoding through `kda-pact-crypto`
+  the target crates hashing and encoding through `pactbox-crypto`
   (`480e788`).
 - JS layer audit (`9f86600` to `5a5a6e7`): its high findings fixed but
   one, quicksign and balances read through Rust, aliases gone, and the
@@ -101,15 +101,15 @@ Cleanup (2026-12-04), plans in `multi-target.md` and
 
 ## Last round (2026-11-27), committed
 
-- JS runtime pair `@pact-toolbox/node` and `@pact-toolbox/wasm`
-  (`kda-pact-bindings`, `kda-pact-runtime-wasm`, `kda-pact-runtime-node`,
+- JS runtime pair `@pactbox/node` and `@pactbox/wasm`
+  (`pactbox-bindings`, `pactbox-runtime-wasm`, `pactbox-runtime-node`,
   `packages/runtime`): one API, 277.6 KB gzip wasm, contract suite 15/15
   on both packages, `just runtime-check`.
-- JS toolchain pair `@pact-toolbox/toolchain` and
-  `@pact-toolbox/toolchain-wasm` (`ce6acce`, `kda-pact-bindings`'s
-  `toolchain` feature, `kda-pact-toolchain-node`,
-  `kda-pact-toolchain-wasm`, `packages/toolchain`): replaces
-  `kda-pact-wasm` with one API (REPL, checker, LSP, formatter, codegen,
+- JS toolchain pair `@pactbox/toolchain` and
+  `@pactbox/toolchain-wasm` (`ce6acce`, `pactbox-bindings`'s
+  `toolchain` feature, `pactbox-toolchain-node`,
+  `pactbox-toolchain-wasm`, `packages/toolchain`): replaces the legacy
+  single wasm crate with one API (REPL, checker, LSP, formatter, codegen,
   in-process network, deploy engine), generated `.d.ts`, contract suite
   5/5 on both packages (`just toolchain-check`), and the playground wired
   through `playground/src/pact/wasm.ts`.
@@ -120,22 +120,22 @@ Cleanup (2026-12-04), plans in `multi-target.md` and
 - Batched per-step deploy signing (`b5a4208`): `Request::Sign` carries all
   chains of a deploy step at once so multi-chain deploys ask for one
   wallet approval per step.
-- Standalone zero-compiler `@pact-toolbox/dev-wallet` (`5210856`):
-  `KeyRecord` moved to `kda-pact-api` (shared with `kda-pact-project`),
-  `DevWallet` moved out of toolchain into `kda-pact-bindings::wallet` and
-  `kda-pact-dev-wallet-wasm` (229.8 KB gzip, zero compiler), worker
-  isolation and IndexedDB storage, keeping `@pact-toolbox/wasm` under its
+- Standalone zero-compiler `@pactbox/dev-wallet` (`5210856`):
+  `KeyRecord` moved to `pactbox-api` (shared with `pactbox-project`),
+  `DevWallet` moved out of toolchain into `pactbox-bindings::wallet` and
+  `pactbox-dev-wallet-wasm` (229.8 KB gzip, zero compiler), worker
+  isolation and IndexedDB storage, keeping `@pactbox/wasm` under its
   300 KB gzip budget.
 - Wallet core, adapters and shadow-root UI (`ba36ad1`):
-  `@pact-toolbox/wallet` (KIP-37/39 interface, `WalletRegistry`,
+  `@pactbox/wallet` (KIP-37/39 interface, `WalletRegistry`,
   `keypairWallet`, Rust signature verification), separate adapter packages
   (`wallet-ecko`, `wallet-chainweaver`, `wallet-walletconnect`,
   `wallet-magic`, `wallet-dev`; `just wallets-check` passing on both
-  runtimes), `@pact-toolbox/wallet-ui` (barq + arc in a shadow root:
+  runtimes), `@pactbox/wallet-ui` (barq + arc in a shadow root:
   connect dialog, account picker, batch approval, dev wallet panel), and
-  the playground switched to import `@pact-toolbox/dev-wallet` and
-  `@pact-toolbox/wallet-ui` directly.
-- Accounts toolkit `kda-pact-accounts` and `pact account
+  the playground switched to import `@pactbox/dev-wallet` and
+  `@pactbox/wallet-ui` directly.
+- Accounts toolkit `pactbox-accounts` and `pact account
   balance|create|transfer|fund`: cross-chain transfers with automatic SPV
   continuation through `kadena-xchain-gas`, resumable; fund from the
   development operator or testnet06's faucet.
@@ -161,34 +161,34 @@ Known leftovers from that round:
   testnet06 smoke-tests with real wallets wait on live testnet06 access.
 
 - Testing, bundlers, and scaffolding (`js-testing-and-bundlers.md`):
-  - Snapshots, replayable fixture branches, clock offset, `Host`, and `/dev/*` routes (`kda-pact-db`, `kda-pact-network`, `kda-pact-server`, `pact dev`; 21.75 us 20-chain revert in release).
-  - `@pact-toolbox/test`, `@pact-toolbox/vitest`, `@pact-toolbox/rstest`, and `startHost` in `@pact-toolbox/toolchain` (`just test-packages-check`).
+  - Snapshots, replayable fixture branches, clock offset, `Host`, and `/dev/*` routes (`pactbox-db`, `pactbox-network`, `pactbox-server`, `pact dev`; 21.75 us 20-chain revert in release).
+  - `@pactbox/test`, `@pactbox/vitest`, `@pactbox/rstest`, and `startHost` in `@pactbox/toolchain` (`just test-packages-check`).
   - `[test] js` in `pact.toml` and `pact test` JS runner orchestration (`--repl`, `--js`, trailing `-- <args>`, combined summary and JSON).
-  - `pact dev` codegen-after-deploy, `.pact/dev.lock`, and `--parent-pid`; `kda-pact-cli` library entry + `@pact-toolbox/toolchain` `pact` bin; runtime `onDeployed`; `@pact-toolbox/unplugin` with Vite, Rsbuild, Rspack, webpack, and Next.js adapters, virtual modules, and production secret-key output scanning (`just unplugin-check`).
-  - Embedded `templates/` (`base`, `react-vite`, `react-rsbuild`, `next`, `vanilla-vite`, `vitest`, `rstest`), interactive/flag-driven `pact new`, and `create-pact-toolbox-app`.
+  - `pact dev` codegen-after-deploy, `.pact/dev.lock`, and `--parent-pid`; `pactbox-cli` library entry + `@pactbox/toolchain` `pact` bin; runtime `onDeployed`; `@pactbox/unplugin` with Vite, Rsbuild, Rspack, webpack, and Next.js adapters, virtual modules, and production secret-key output scanning (`just unplugin-check`).
+  - Embedded `templates/` (`base`, `react-vite`, `react-rsbuild`, `next`, `vanilla-vite`, `vitest`, `rstest`), interactive/flag-driven `pact new`, and `create-pactbox-app`.
 
 ## Current round (2026-12-01), committed
 
 - **Playground real networks & IndexedDB deploy journal** (`db99a30`, `bf79e35`):
   - Workbench skeleton shimmer during Wasm/Monaco boot.
-  - Sans-I/O remote deploy stepping (`remoteDeployBegin`/`remoteDeployAnswer`), `setSignerKeys`, `surfaceFromSource`, `buildRemoteCall`, `shownResult`, and `verifyQuicksign` across `kda-pact-bindings`, `@pact-toolbox/toolchain`, and `@pact-toolbox/toolchain-wasm`.
-  - Wired `testnet06`, `mainnet01`, and custom `/info`-discovered nodes via `@pact-toolbox/wasm`'s client/accounts layer (`playground/src/pact/remote.ts`), with append-only JSONL deploy journal persistence in IndexedDB (`playground/src/pact/journal.ts`).
-- **`kda-pactup` version manager binary** (`5544fc4`):
-  - `crates/kda-pactup` (`pactup` CLI) managing `pact`, `chainweb-node`, and `kda-chainweb-miner` across all five release targets, resolving `pact.toml` > `.pact-version` > `.pactrc` > `package.json`, verifying `SHA256SUMS`, ETag/304 GitHub Releases caching, atomic installs/aliases, and shell hooks/completions (`bash`, `zsh`, `fish`, `pwsh`).
+  - Sans-I/O remote deploy stepping (`remoteDeployBegin`/`remoteDeployAnswer`), `setSignerKeys`, `surfaceFromSource`, `buildRemoteCall`, `shownResult`, and `verifyQuicksign` across `pactbox-bindings`, `@pactbox/toolchain`, and `@pactbox/toolchain-wasm`.
+  - Wired `testnet06`, `mainnet01`, and custom `/info`-discovered nodes via `@pactbox/wasm`'s client/accounts layer (`playground/src/pact/remote.ts`), with append-only JSONL deploy journal persistence in IndexedDB (`playground/src/pact/journal.ts`).
+- **`pactbox-up` version manager binary** (`5544fc4`):
+  - `crates/pactbox-up` (`pactup` CLI) managing `pact`, `chainweb-node`, and `pactbox-chainweb-miner` across all five release targets, resolving `pact.toml` > `.pact-version` > `.pactrc` > `package.json`, verifying `SHA256SUMS`, ETag/304 GitHub Releases caching, atomic installs/aliases, and shell hooks/completions (`bash`, `zsh`, `fish`, `pwsh`).
 - **Indexer gaps & `sender00` deduplication** (`4ff2f8f`):
-  - Unified `DEV_OPERATOR` (`sender00`) table in `kda-chainweb-version`, reused by `kda-pact-network`.
+  - Unified `DEV_OPERATOR` (`sender00`) table in `pactbox-chainweb-version`, reused by `pactbox-network`.
   - Genesis/Pact 4 resilient decoding (`NO_COINBASE`, `NO_MINER`, legacy Pact 4 JSON fallback) with `--from-genesis` / `Config::from_genesis`.
   - Prometheus `/metrics` endpoint (counters and per-chain head/lag gauges) and tuned SQLite/page backfill (`BACKEND_PAGE = 250`, `pages_per_round = 8`, 64 MB cache, 256 MB mmap).
 - **Formal verifier effectful folds over unknown-length lists** (`6737907`):
-  - `kda-pact-verify` threads `(val, err)` and `(val, err, inv, table_arrays...)` through Z3 `Sort::Rec` + `seq.foldl` for `map`/`filter`/`fold` bodies containing failures, table reads/writes, `enforce-guard`, `enforce-keyset`, and `require-capability`, with direct sequence invariant checks for stateless loop goals (172/172 `analyze_spec`, `coin_v5`, 17/17 `semantics` in 0.42 s).
+  - `pactbox-verify` threads `(val, err)` and `(val, err, inv, table_arrays...)` through Z3 `Sort::Rec` + `seq.foldl` for `map`/`filter`/`fold` bodies containing failures, table reads/writes, `enforce-guard`, `enforce-keyset`, and `require-capability`, with direct sequence invariant checks for stateless loop goals (172/172 `analyze_spec`, `coin_v5`, 17/17 `semantics` in 0.42 s).
 - **Chainweb P2P/REST security hardening & production operator guide** (`6507b6a`):
   - Enforced 4 MiB service POST body limit and 2 MiB P2P branch body limit (including chunked encoding), bounded TLS handshakes (256), concurrent `PUT <network>/peer` probes (32 with 5 s queue timeout), concurrent SSE update streams (2000), tracked throttle IPs (16,384), `/poll` keys (1000), `/make-blocks` rounds (1000), outbound response bodies (16 MiB), and pagination cursors.
   - Added strict hostname/IPv6-reserved peer validation and alphanumeric `check-backup` name validation with regression tests, plus `docs/operator-guide.md`.
 - **Release workflows & privacy cleanup** (`c5d9ff2`):
-  - Removed hardcoded Ed25519 keys from `crates/kda-pact-conformance/oracle/oracle.py` (ephemeral `pact -g` or `PACT_ORACLE_KEYS`) and replaced live public IPs in `kda-chainweb-sync` test fixtures with RFC 5737 documentation addresses.
+  - Removed hardcoded Ed25519 keys from `crates/pactbox-conformance/oracle/oracle.py` (ephemeral `pact -g` or `PACT_ORACLE_KEYS`) and replaced live public IPs in `pactbox-chainweb-sync` test fixtures with RFC 5737 documentation addresses.
   - Added `.github/workflows/ci.yml` and tag-driven `.github/workflows/release.yml` building all five target archives, `SHA256SUMS`, separate N-API prebuilds, npm packages, and the VS Code `.vsix`.
 - **Gas-transparent VM & numeric optimizations** (`698b9b8`):
-  - Single-pass `BigUint / u32` division and zero-clone decimal alignment (`kda-pact-num`), pre-sorted `Object` literals and linear left-biased merge (`kda-pact-value`), call-site cached `Defun` `Code`, leaf-builtin zero-`Span::clone` dispatch, inline unary/binary native superinstructions, specialized `map`/`filter`/`fold`/`zip` loops, and in-place `sort`/`reverse` on uniquely owned lists (`kda-pact-vm`).
+  - Single-pass `BigUint / u32` division and zero-clone decimal alignment (`pactbox-num`), pre-sorted `Object` literals and linear left-biased merge (`pactbox-value`), call-site cached `Defun` `Code`, leaf-builtin zero-`Span::clone` dispatch, inline unary/binary native superinstructions, specialized `map`/`filter`/`fold`/`zip` loops, and in-place `sort`/`reverse` on uniquely owned lists (`pactbox-vm`).
   - Zero gas/semantic drift across all conformance and gas golden suites; 1.46x to 1.94x faster under Table gas (1.52x to 2.32x under Free gas) across loop workloads (`loop-list`: 1568 -> 809 us, `loop-decimal`: 3949 -> 2443 us, `loop-object`: 910 -> 561 us, `loop-string`: 618 -> 424 us, `loop-defun`: 1030 -> 705 us).
 
 ## Multi-target compilation
@@ -215,18 +215,18 @@ Done:
   private-tree ledgers, `field` and `jubjub-point` at validation, which
   the emitter runs; `pact check` takes the session's opt-in and has no
   `--strict`; recursion stays opt-in.
-- REPL runtimes and `kda-pact-zk-wasm` check sources through
-  `kda_pact_repl::check`, so both now type check; one target check
+- REPL runtimes and `pactbox-zk-wasm` check sources through
+  `pactbox_repl::check`, so both now type check; one target check
   (`check_target`) replaces the validation and taint pairs;
   extended-syntax detection, the `zk` reference scan and Pact string
-  quoting live once in `kda-pact-syntax`; one call graph
+  quoting live once in `pactbox-syntax`; one call graph
   (`Module::call_graph`) serves type checking, taint and validation.
 - `pact build` takes the same opt-in as `check`, `run` and `test`; the
   REPL's VM path runs the target check in an extended session, so a
   library `Repl` without a target runtime refuses witnesses and `field`
   as L1; the check covers interfaces and other top-level forms; the
   deploy engine reads `@model` directives through `program_models` and
-  `declared_meta`; `kda-pact-zk-wasm` is in `just wasm-check`.
+  `declared_meta`; `pactbox-zk-wasm` is in `just wasm-check`.
 
 Next (estimates in `multi-target.md`):
 
@@ -271,7 +271,7 @@ defects found running it. M0 to M9 are done and verified against the
 running reference (consensus primitives, `evm-*` versions, provider seam,
 Minimal provider, BlockHistory2 import, external EVM provider, embedded
 stock `reth v2.11.0`, Revolution mining, 98-chain `pact devnet --evm`,
-and isolated browser `kda-pact-evm-wasm`); M10 (replacing API/config
+and isolated browser `pactbox-evm-wasm`); M10 (replacing API/config
 changes) waits for an upstream release (D1), and M11 (mainnet migration
 rehearsal) is deferred by owner decision.
 

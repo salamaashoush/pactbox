@@ -1,29 +1,31 @@
-# kadena-rs
+# PactBox
 
 [![Rust 2024](https://img.shields.io/badge/Rust-2024-059669?logo=rust)](./Cargo.toml)
 [![MSRV 1.97.0](https://img.shields.io/badge/MSRV-1.97.0-059669?logo=rust)](./rust-toolchain.toml)
 [![Workspace](https://img.shields.io/badge/crates-54-059669)](./Cargo.toml)
 [![Pact 5 + Chainweb](https://img.shields.io/badge/Pact%205-Chainweb%20%2B%20EVM-059669)](./docs/architecture.md)
-[![License](https://img.shields.io/badge/license-BSD--3--Clause-059669)](./Cargo.toml)
+[![License](https://img.shields.io/badge/license-BSD--3--Clause-059669)](./LICENSE)
 
-Complete Rust-native reimplementation of **Pact 5** and **Chainweb** — compiler, VM, formal verifier, multi-target BN254 Groth16 & Midnight ZK toolchain, TypeScript/React/Wallet SDKs, bundler plugins, browser Playground IDE, and a full Chainweb + Revolution EVM node, miner, and indexer stack.
+**PactBox** (formerly `kadena-rs`) is an independent, Rust-native reimplementation of **Pact 5** and **Chainweb**, with the developer tooling around them — compiler, VM, formal verifier, multi-target BN254 Groth16 & Midnight ZK toolchain, TypeScript/React/Wallet SDKs, bundler plugins, browser Playground IDE, and a full Chainweb + Revolution EVM node, miner, and indexer stack. Built to honor Kadena's original engineering and serve the KDA / [`kda-community`](https://github.com/kda-community) ecosystem with full wire, consensus, and language parity.
+
+*PactBox is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Kadena LLC. See [History, Community & Trademarks](#history-community--trademarks).*
 
 ## Highlights
 
 - **Consensus-Equivalent Pact 5 Engine (7.7×–23.7× faster):** Byte-oriented lexer, error-tolerant recursive-descent parser, arena HIR, compiled evaluator, MPFR-exact decimal math in integer arithmetic, post-quantum SLH-DSA (`q:` accounts) & WebAuthn signatures, differential conformance fuzzing against `pact 5.4.1`, and byte-identical `mainnet01` / `testnet04` / `testnet06` / `development` execution.
 - **Single-Binary Developer CLI (`pact`) & Toolchain Manager (`pactup`):** Project scaffolding (`pact new`), declarative manifest (`pact.toml`), local/remote package manager (`pact add` / `pact update` / `pact vendor`), in-process multi-chain `.repl` & JS test runner (`pact test`), live hot-redeploy dev loop (`pact dev`), resumable journaled deployments (`pact deploy`), typed TypeScript codegen (`pact codegen`), formatter (`pact fmt`), language server (`pact lsp`), and local multi-chain devnets (`pact devnet`).
 - **Formal Verification & Multi-Target ZK Compilation:** Built-in `@model` symbolic evaluator & SMT verification (`pact verify`) with counterexample replay, plus multi-target compilation (`pact build` / `pact zk`) to BN254 Groth16 circuits (with generated Pact L1 verifier modules) and Midnight `MoonIr`.
-- **TypeScript, React, Wallet & Test Ecosystem (18 npm packages):** 297 KB gzipped browser runtime (`@pact-toolbox/wasm`, `297,356` bytes with SIMD128, under the 307,200 B budget), native Node/Bun addon (`@pact-toolbox/node`), programmatic toolchain (`@pact-toolbox/toolchain` & `@pact-toolbox/toolchain-wasm`), headless wallet registry + 5 adapters + Shadow DOM UI (`@pact-toolbox/wallet*`), declarative React hooks (`@pact-toolbox/react`), Vitest & Rstest plugins (`@pact-toolbox/vitest`, `@pact-toolbox/rstest`), and Vite / Rsbuild / Rspack / webpack / Next.js integration (`@pact-toolbox/unplugin`) with automated production secret scanning.
-- **Full Chainweb + Revolution EVM Infrastructure:** Native `kda-chainweb-node` (RocksDB storage, P2P TLS cut sync, mempool, SPV proofs, service & P2P REST APIs, and Revolution EVM chains backed by embedded stock `reth v2.11.0` or external Engine API), CPU/GPU/Stratum `kda-chainweb-miner`, and SQLite GraphQL + `chainweb-data` REST `kda-chainweb-indexer`.
+- **TypeScript, React, Wallet & Test Ecosystem (18 npm packages):** 297 KB gzipped browser runtime (`@pactbox/wasm`, `297,356` bytes with SIMD128, under the 307,200 B budget), native Node/Bun addon (`@pactbox/node`), programmatic toolchain (`@pactbox/toolchain` & `@pactbox/toolchain-wasm`), headless wallet registry + 5 adapters + Shadow DOM UI (`@pactbox/wallet*`), declarative React hooks (`@pactbox/react`), Vitest & Rstest plugins (`@pactbox/vitest`, `@pactbox/rstest`), and Vite / Rsbuild / Rspack / webpack / Next.js integration (`@pactbox/unplugin`) with automated production secret scanning.
+- **Full Chainweb + Revolution EVM Infrastructure:** Native `pactbox-chainweb-node` (RocksDB storage, P2P TLS cut sync, mempool, SPV proofs, service & P2P REST APIs, and Revolution EVM chains backed by embedded stock `reth v2.11.0` or external Engine API), CPU/GPU/Stratum `pactbox-chainweb-miner`, and SQLite GraphQL + `chainweb-data` REST `pactbox-chainweb-indexer`.
 - **Zero-Install Browser Playground & Explorer:** WebAssembly-powered browser IDE (`playground/`) with live Pact LSP, multi-chain simulation, ZK proving, isolated EVM simulator, and local block explorer (`explorer/`).
 
 ## 60-Second Quickstart
 
 ```bash
 # 1. Build the `pact` CLI from source (Rust 1.97.0+, edition 2024)
-cargo install --path crates/kda-pact-cli
+cargo install --path crates/pactbox-cli
 
-# 2. Scaffold a full-stack dApp + contracts project (or use `npx create-pact-toolbox-app my-app`)
+# 2. Scaffold a full-stack dApp + contracts project (or use `npx create-pactbox-app my-app`)
 pact new my-app --app --template todo --framework react --bundler vite --test vitest
 cd my-app
 
@@ -54,19 +56,19 @@ Every starter scaffolds Pact 5 contracts, `.repl` unit tests, typed TypeScript b
 | `multisig` | **Multisig Treasury** | M-of-N DAO treasury with owner proposals, approvals, revocations, and KDA execution | `treasury` |
 | `amm` | **Constant-Product AMM** | Constant-product `x*y=k` DEX pool pairing KDA and a demo token with 0.3% fees and LP shares | `dex_pool` |
 
-Scaffold any starter via the Rust CLI or `create-pact-toolbox-app`:
+Scaffold any starter via the Rust CLI or `create-pactbox-app`:
 
 ```bash
 pact new my-dex --app --template amm --framework react --bundler rsbuild --test rstest
 # or via npm / bun:
-npx create-pact-toolbox-app my-dex --template amm --framework react --bundler vite --test vitest
+npx create-pactbox-app my-dex --template amm --framework react --bundler vite --test vitest
 ```
 
 ## Performance Benchmarks
 
-Profile-guided optimized (`just pgo`) `kadena-rs` vs. the Haskell reference binary (`pact 5.4.1`) on Apple M5 Max (`kda-pact-bench`, against clean first-round reference figures per [`docs/performance.md`](./docs/performance.md)):
+Profile-guided optimized (`just pgo`) PactBox vs. the Haskell reference binary (`pact 5.4.1`) on Apple M5 Max (`pactbox-bench`, against clean first-round reference figures per [`docs/performance.md`](./docs/performance.md)):
 
-| Workload | `kadena-rs` (PGO) | Pact 5.4.1 (Haskell) | Speedup |
+| Workload | PactBox (PGO) | Pact 5.4.1 (Haskell) | Speedup |
 |---|---:|---:|---:|
 | `coin-transfer` | **58.2 µs** | 447.4 µs | **7.7×** |
 | `coin-balance` | **23.6 µs** | 384.8 µs | **16.3×** |
@@ -82,22 +84,22 @@ See [`docs/performance.md`](./docs/performance.md) for methodology, gas-table ru
 
 | Directory | npm Package(s) | Purpose |
 |---|---|---|
-| [`packages/runtime`](./packages/runtime/README.md) | `@pact-toolbox/wasm`, `@pact-toolbox/node` | Pact command builder, signing, account flows & Chainweb client (297 KB / `297,356` B gzipped WASM with SIMD128, under the 307,200 B budget, for browsers/workers/Deno; native NAPI addon for Node/Bun with SLH-DSA signing) |
-| [`packages/toolchain`](./packages/toolchain/README.md) | `@pact-toolbox/toolchain`, `@pact-toolbox/toolchain-wasm` | Programmatic Pact compiler, type checker, REPL, LSP, formatter, codegen, in-process network, test host & bundled `pact` CLI |
-| [`packages/react`](./packages/react/README.md) | `@pact-toolbox/react` | Declarative `<PactProvider>`, hooks (`useAccount`, `useBalance`, `useLocalRead`, `useSendTransaction`, `useCrossChainTransfer`), and `<ConnectButton>` / `<ConnectModal>` |
-| [`packages/wallet`](./packages/wallet/README.md) | `@pact-toolbox/wallet` | Wallet-agnostic Kadena signing interface, `WalletRegistry`, EIP-6963-style provider discovery, `keypairWallet`, and Rust signature verification |
-| [`packages/wallet-ecko`](./packages/wallet-ecko/README.md) | `@pact-toolbox/wallet-ecko` | eckoWALLET browser extension adapter (`window.kadena`, KIP-15 quicksign) |
-| [`packages/wallet-chainweaver`](./packages/wallet-chainweaver/README.md) | `@pact-toolbox/wallet-chainweaver` | Chainweaver desktop local signing server adapter (`127.0.0.1:9467/v1/quicksign`) |
-| [`packages/wallet-walletconnect`](./packages/wallet-walletconnect/README.md) | `@pact-toolbox/wallet-walletconnect` | WalletConnect v2 Kadena adapter (`kadena_quicksign_v1`, KIP-38 `kadena_getAccounts_v2`) |
-| [`packages/wallet-magic`](./packages/wallet-magic/README.md) | `@pact-toolbox/wallet-magic` | Magic + SpireKey Kadena wallet adapter (`magic-sdk` & `@magic-ext/kadena`) |
-| [`packages/wallet-dev`](./packages/wallet-dev/README.md) | `@pact-toolbox/wallet-dev` | `@pact-toolbox/wallet` adapter and `window.kadena` provider wrapper around `@pact-toolbox/dev-wallet` |
-| [`packages/dev-wallet`](./packages/dev-wallet/README.md) | `@pact-toolbox/dev-wallet` | Standalone zero-compiler development wallet: Rust keystore records in IndexedDB, Web Worker Argon2id unlock, and Rust-enforced network gate |
-| [`packages/wallet-ui`](./packages/wallet-ui/README.md) | `@pact-toolbox/wallet-ui` | Shadow DOM isolated connect dialog, wallet button, account menu, 6 theme presets, custom elements, and `./dev` development wallet panel |
-| [`packages/unplugin`](./packages/unplugin/README.md) | `@pact-toolbox/unplugin` | Bundler plugins for Vite, Rsbuild, Rspack, webpack & Next.js: `pact dev` lifecycle, `virtual:pact-toolbox/network`, dev-wallet injection, and production secret scanning |
-| [`packages/test`](./packages/test/README.md) | `@pact-toolbox/test` | Runner-agnostic contract & dApp test core: per-worker forks, snapshots, time travel, fixtures, and Pact result matchers |
-| [`packages/vitest`](./packages/vitest/README.md) | `@pact-toolbox/vitest` | Vitest plugin, isolated worker fixtures, watch-mode contract redeploy, and `toSucceed` / `toFail` / `toEmit` matchers |
-| [`packages/rstest`](./packages/rstest/README.md) | `@pact-toolbox/rstest` | Rstest config preset (`withPactToolbox`), isolated worker fixtures, virtual module aliasing, and Pact matchers |
-| [`packages/create-pact-toolbox-app`](./packages/create-pact-toolbox-app/README.md) | `create-pact-toolbox-app` | Interactive project scaffolder (`npx create-pact-toolbox-app <name>`) delegating directly to `pact new` |
+| [`packages/runtime`](./packages/runtime/README.md) | `@pactbox/wasm`, `@pactbox/node` | Pact command builder, signing, account flows & Chainweb client (297 KB / `297,356` B gzipped WASM with SIMD128, under the 307,200 B budget, for browsers/workers/Deno; native NAPI addon for Node/Bun with SLH-DSA signing) |
+| [`packages/toolchain`](./packages/toolchain/README.md) | `@pactbox/toolchain`, `@pactbox/toolchain-wasm` | Programmatic Pact compiler, type checker, REPL, LSP, formatter, codegen, in-process network, test host & bundled `pact` CLI |
+| [`packages/react`](./packages/react/README.md) | `@pactbox/react` | Declarative `<PactProvider>`, hooks (`useAccount`, `useBalance`, `useLocalRead`, `useSendTransaction`, `useCrossChainTransfer`), and `<ConnectButton>` / `<ConnectModal>` |
+| [`packages/wallet`](./packages/wallet/README.md) | `@pactbox/wallet` | Wallet-agnostic Kadena signing interface, `WalletRegistry`, EIP-6963-style provider discovery, `keypairWallet`, and Rust signature verification |
+| [`packages/wallet-ecko`](./packages/wallet-ecko/README.md) | `@pactbox/wallet-ecko` | eckoWALLET browser extension adapter (`window.kadena`, KIP-15 quicksign) |
+| [`packages/wallet-chainweaver`](./packages/wallet-chainweaver/README.md) | `@pactbox/wallet-chainweaver` | Chainweaver desktop local signing server adapter (`127.0.0.1:9467/v1/quicksign`) |
+| [`packages/wallet-walletconnect`](./packages/wallet-walletconnect/README.md) | `@pactbox/wallet-walletconnect` | WalletConnect v2 Kadena adapter (`kadena_quicksign_v1`, KIP-38 `kadena_getAccounts_v2`) |
+| [`packages/wallet-magic`](./packages/wallet-magic/README.md) | `@pactbox/wallet-magic` | Magic + SpireKey Kadena wallet adapter (`magic-sdk` & `@magic-ext/kadena`) |
+| [`packages/wallet-dev`](./packages/wallet-dev/README.md) | `@pactbox/wallet-dev` | `@pactbox/wallet` adapter and `window.kadena` provider wrapper around `@pactbox/dev-wallet` |
+| [`packages/dev-wallet`](./packages/dev-wallet/README.md) | `@pactbox/dev-wallet` | Standalone zero-compiler development wallet: Rust keystore records in IndexedDB, Web Worker Argon2id unlock, and Rust-enforced network gate |
+| [`packages/wallet-ui`](./packages/wallet-ui/README.md) | `@pactbox/wallet-ui` | Shadow DOM isolated connect dialog, wallet button, account menu, 6 theme presets, custom elements, and `./dev` development wallet panel |
+| [`packages/unplugin`](./packages/unplugin/README.md) | `@pactbox/unplugin` | Bundler plugins for Vite, Rsbuild, Rspack, webpack & Next.js: `pact dev` lifecycle, `virtual:pactbox/network`, dev-wallet injection, and production secret scanning |
+| [`packages/test`](./packages/test/README.md) | `@pactbox/test` | Runner-agnostic contract & dApp test core: per-worker forks, snapshots, time travel, fixtures, and Pact result matchers |
+| [`packages/vitest`](./packages/vitest/README.md) | `@pactbox/vitest` | Vitest plugin, isolated worker fixtures, watch-mode contract redeploy, and `toSucceed` / `toFail` / `toEmit` matchers |
+| [`packages/rstest`](./packages/rstest/README.md) | `@pactbox/rstest` | Rstest config preset (`withPactbox`), isolated worker fixtures, virtual module aliasing, and Pact matchers |
+| [`packages/create-pactbox-app`](./packages/create-pactbox-app/README.md) | `create-pactbox-app` | Interactive project scaffolder (`npx create-pactbox-app <name>`) delegating directly to `pact new` |
 
 ## Rust Workspace Architecture
 
@@ -107,21 +109,21 @@ The Cargo workspace contains **54 crates** (Rust edition 2024, MSRV `1.97.0`, `#
 
 | Binary | Crate | Description |
 |---|---|---|
-| `pact` | `kda-pact-cli` | Pact 5 CLI: REPL, `new`, `test`, `dev`, `deploy`, `verify`, `check`, `fmt`, `codegen`, `lsp`, `build`, `zk`, `devnet`, `account`, `key`, `add`, `remove`, `update`, `vendor` |
-| `pactup` | `kda-pactup` | Toolchain installer and version manager for `pact` and Chainweb binaries |
-| `kda-chainweb-node` | `kda-chainweb-node` | Full Chainweb consensus + execution node (Pact 5 chains and optional Revolution EVM chains with embedded `reth`) |
-| `kda-chainweb-miner` | `kda-chainweb-miner` | Proof-of-work mining client with CPU, GPU (WGSL), Stratum, and test workers |
-| `kda-chainweb-indexer` | `kda-chainweb-indexer` | Canonical chain SQLite indexer serving the Kadena GraphQL API and `chainweb-data` REST endpoints |
+| `pact` | `pactbox-cli` | Pact 5 CLI: REPL, `new`, `test`, `dev`, `deploy`, `verify`, `check`, `fmt`, `codegen`, `lsp`, `build`, `zk`, `devnet`, `account`, `key`, `add`, `remove`, `update`, `vendor` |
+| `pactup` | `pactbox-up` | Toolchain installer and version manager for `pact` and Chainweb binaries |
+| `pactbox-chainweb-node` | `pactbox-chainweb-node` | Full Chainweb consensus + execution node (Pact 5 chains and optional Revolution EVM chains with embedded `reth`) |
+| `pactbox-chainweb-miner` | `pactbox-chainweb-miner` | Proof-of-work mining client with CPU, GPU (WGSL), Stratum, and test workers |
+| `pactbox-chainweb-indexer` | `pactbox-chainweb-indexer` | Canonical chain SQLite indexer serving the Kadena GraphQL API and `chainweb-data` REST endpoints |
 
 ### Workspace Crates (54)
 
 | Layer | Crates |
 |---|---|
-| **Pact 5 Language, VM & Verification (13)** | `kda-pact-syntax`, `kda-pact-num`, `kda-pact-crypto`, `kda-pact-value`, `kda-pact-ir`, `kda-pact-db`, `kda-pact-db-sqlite`, `kda-pact-vm`, `kda-pact-typecheck`, `kda-pact-verify`, `kda-pact-fmt`, `kda-pact-lsp`, `kda-pact-repl` |
-| **Multi-Target ZK & Midnight (5)** | `kda-pact-target`, `kda-pact-zk-ir`, `kda-pact-zk-kadena`, `kda-pact-target-midnight`, `kda-pact-repl-targets` |
-| **Developer Platform, CLI & QA (11)** | `kda-pact-cli`, `kda-pactup`, `kda-pact-api`, `kda-pact-server`, `kda-pact-network`, `kda-pact-project`, `kda-pact-packages`, `kda-pact-accounts`, `kda-pact-codegen`, `kda-pact-bench`, `kda-pact-conformance` |
-| **JS, NAPI & WebAssembly Bindings (8)** | `kda-pact-bindings`, `kda-pact-runtime-node`, `kda-pact-runtime-wasm`, `kda-pact-toolchain-node`, `kda-pact-toolchain-wasm`, `kda-pact-dev-wallet-wasm`, `kda-pact-zk-wasm`, `kda-pact-evm-wasm` |
-| **Chainweb, Revolution EVM, Miner & Indexer (17)** | `kda-chainweb-version`, `kda-chainweb-payload`, `kda-chainweb-header`, `kda-chainweb-genesis`, `kda-chainweb-fixtures`, `kda-chainweb-spv`, `kda-chainweb-provider`, `kda-chainweb-evm`, `kda-chainweb-reth`, `kda-chainweb-pact`, `kda-chainweb-sync`, `kda-chainweb-mempool`, `kda-chainweb-store`, `kda-chainweb-rest`, `kda-chainweb-node`, `kda-chainweb-miner`, `kda-chainweb-indexer` |
+| **Pact 5 Language, VM & Verification (13)** | `pactbox-syntax`, `pactbox-num`, `pactbox-crypto`, `pactbox-value`, `pactbox-ir`, `pactbox-db`, `pactbox-db-sqlite`, `pactbox-vm`, `pactbox-typecheck`, `pactbox-verify`, `pactbox-fmt`, `pactbox-lsp`, `pactbox-repl` |
+| **Multi-Target ZK & Midnight (5)** | `pactbox-target`, `pactbox-zk-ir`, `pactbox-zk-kadena`, `pactbox-target-midnight`, `pactbox-repl-targets` |
+| **Developer Platform, CLI & QA (11)** | `pactbox-cli`, `pactbox-up`, `pactbox-api`, `pactbox-server`, `pactbox-network`, `pactbox-project`, `pactbox-packages`, `pactbox-accounts`, `pactbox-codegen`, `pactbox-bench`, `pactbox-conformance` |
+| **JS, NAPI & WebAssembly Bindings (8)** | `pactbox-bindings`, `pactbox-runtime-node`, `pactbox-runtime-wasm`, `pactbox-toolchain-node`, `pactbox-toolchain-wasm`, `pactbox-dev-wallet-wasm`, `pactbox-zk-wasm`, `pactbox-evm-wasm` |
+| **Chainweb, Revolution EVM, Miner & Indexer (17)** | `pactbox-chainweb-version`, `pactbox-chainweb-payload`, `pactbox-chainweb-header`, `pactbox-chainweb-genesis`, `pactbox-chainweb-fixtures`, `pactbox-chainweb-spv`, `pactbox-chainweb-provider`, `pactbox-chainweb-evm`, `pactbox-chainweb-reth`, `pactbox-chainweb-pact`, `pactbox-chainweb-sync`, `pactbox-chainweb-mempool`, `pactbox-chainweb-store`, `pactbox-chainweb-rest`, `pactbox-chainweb-node`, `pactbox-chainweb-miner`, `pactbox-chainweb-indexer` |
 
 Read [`docs/architecture.md`](./docs/architecture.md) for the full compiler pipeline, consensus invariants, and Chainweb payload provider design.
 
@@ -129,7 +131,7 @@ Read [`docs/architecture.md`](./docs/architecture.md) for the full compiler pipe
 
 ### Documentation Site (`site/`)
 
-The Rspress developer documentation site lives in [`site/`](./site/) and auto-generates the full Pact 5 Builtins Reference directly from `kda-pact-repl`, alongside **End-to-End Tutorials** (`site/docs/tutorials/`), a **Production Operator Runbook** (`site/docs/chainweb/operators.md`), and full CLI, SDK, and Chainweb guides:
+The Rspress developer documentation site lives in [`site/`](./site/) and auto-generates the full Pact 5 Builtins Reference directly from `pactbox-repl`, alongside **End-to-End Tutorials** (`site/docs/tutorials/`), a **Production Operator Runbook** (`site/docs/chainweb/operators.md`), and full CLI, SDK, and Chainweb guides:
 
 ```bash
 just docs-dev        # Start local documentation dev server
@@ -146,18 +148,24 @@ All repository workflows are defined in [`justfile`](./justfile):
 |---|---|
 | `just ready` | Primary CI gate: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` |
 | `just conformance` | Differential lexer, parser, corpus, and numeric fuzzing against reference `pact 5.4.1` |
-| `just runtime-check` | Builds `@pact-toolbox/wasm` & `@pact-toolbox/node`, enforces the 307,200-byte gzip WASM budget, verifies zero toolchain dependencies, and runs contract tests |
-| `just toolchain-check` | Builds `@pact-toolbox/toolchain` & `@pact-toolbox/toolchain-wasm` and runs the shared contract suite against both |
-| `just wallets-check` | Builds and tests `@pact-toolbox/dev-wallet` (verifying zero compiler crates), `@pact-toolbox/wallet*`, `@pact-toolbox/wallet-ui`, and `@pact-toolbox/react` |
-| `just test-packages-check` | Builds and tests `@pact-toolbox/test`, `@pact-toolbox/vitest`, and `@pact-toolbox/rstest` |
-| `just unplugin-check` | Builds and tests `@pact-toolbox/unplugin` (Vite, Rsbuild, Rspack, webpack, Next.js) and `create-pact-toolbox-app` |
+| `just runtime-check` | Builds `@pactbox/wasm` & `@pactbox/node`, enforces the 307,200-byte gzip WASM budget, verifies zero toolchain dependencies, and runs contract tests |
+| `just toolchain-check` | Builds `@pactbox/toolchain` & `@pactbox/toolchain-wasm` and runs the shared contract suite against both |
+| `just wallets-check` | Builds and tests `@pactbox/dev-wallet` (verifying zero compiler crates), `@pactbox/wallet*`, `@pactbox/wallet-ui`, and `@pactbox/react` |
+| `just test-packages-check` | Builds and tests `@pactbox/test`, `@pactbox/vitest`, and `@pactbox/rstest` |
+| `just unplugin-check` | Builds and tests `@pactbox/unplugin` (Vite, Rsbuild, Rspack, webpack, Next.js) and `create-pactbox-app` |
 | `just secrets-check` | Verifies no development secret key bytes or hex leak into built outputs |
 | `just templates-check` | Scaffolds every app template with `pact new`, builds each for production with its bundler, and scans outputs for dev secrets |
 | `just wasm-check` | Compiles, lints, and runs `wasm-pack test --node` for all `wasm32` toolchain, dev-wallet, ZK, and EVM crates |
 | `just deps-check` | Enforces dependency resolution and `cargo-deny` bans (`deny.toml`) |
 | `just pgo` | Builds a profile-guided optimized `pact` binary and benchmark runner |
 
+## History, Community & Trademarks
+
+- **Kadena heritage & `kda-community` ties:** Pact and Chainweb were originally designed and engineered by Kadena LLC. Following the archival of `kadena-io`, ongoing open-source maintenance moved to the community under [`kda-community`](https://github.com/kda-community). PactBox keeps full wire, consensus, and language compatibility with those networks (`mainnet01`, `testnet04`, `testnet06`) and tests differentially against the reference Pact 5 and Chainweb implementations.
+- **Independence & non-affiliation:** PactBox is an independent open-source project released under the BSD-3-Clause license. It is **not affiliated with, endorsed by, or sponsored by Kadena LLC**.
+- **Trademarks & upstream attribution:** "Kadena", "Chainweb", and "Pact" are trademarks of their respective owners and are used here strictly to describe language, protocol, and network compatibility. Upstream Pact 5 builtin documentation embedded in `crates/pactbox-repl/docs/` retains its original `Copyright (c) 2023, Kadena LLC` BSD-3-Clause license.
+
 ## Contributing & License
 
-- **Architecture & Conventions:** Read [`AGENTS.md`](./AGENTS.md) and [`docs/architecture.md`](./docs/architecture.md) before opening a change.
-- **License:** Licensed under the **BSD-3-Clause** License across all Rust crates and npm packages (see [`Cargo.toml`](./Cargo.toml)).
+- **Architecture & Conventions:** Read [`AGENTS.md`](./AGENTS.md), [`CONTRIBUTING.md`](./CONTRIBUTING.md), and [`docs/architecture.md`](./docs/architecture.md) before opening a change.
+- **License:** Licensed under the **BSD-3-Clause** License across all Rust crates and npm packages (see [`LICENSE`](./LICENSE)).

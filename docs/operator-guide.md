@@ -1,6 +1,6 @@
 # Chainweb Node Operator Guide
 
-This guide covers building, bootstrapping, operating, monitoring, backing up, and hardening `kda-chainweb-node`, `kda-chainweb-miner`, and `kda-chainweb-indexer`.
+This guide covers building, bootstrapping, operating, monitoring, backing up, and hardening `pactbox-chainweb-node`, `pactbox-chainweb-miner`, and `pactbox-chainweb-indexer`.
 
 ## 1. Building or Installing
 
@@ -8,13 +8,13 @@ Install prebuilt release binaries with `pactup`:
 
 ```sh
 pactup install --tool chainweb-node latest
-pactup install --tool kda-chainweb-miner latest
+pactup install --tool pactbox-chainweb-miner latest
 ```
 
 Or build from source using the `production` profile (fat LTO, single codegen unit):
 
 ```sh
-cargo build --profile production -p kda-chainweb-node -p kda-chainweb-miner -p kda-chainweb-indexer
+cargo build --profile production -p pactbox-chainweb-node -p pactbox-chainweb-miner -p pactbox-chainweb-indexer
 ```
 
 Binaries are written to `target/production/`.
@@ -38,12 +38,12 @@ Recommended sizing for 20-chain networks (`mainnet01`, `testnet06`):
 
 ## 3. Bootstrapping & Starting a Node
 
-`kda-chainweb-node` executes Pact 5 blocks only (post-`pact5` fork). On networks with Pact 4 history (`mainnet01`, `testnet04`, `testnet06`), bootstrap from a post-fork Haskell SQLite snapshot or an existing RocksDB directory:
+`pactbox-chainweb-node` executes Pact 5 blocks only (post-`pact5` fork). On networks with Pact 4 history (`mainnet01`, `testnet04`, `testnet06`), bootstrap from a post-fork Haskell SQLite snapshot or an existing RocksDB directory:
 
 ### Bootstrap from a Haskell SQLite snapshot
 
 ```sh
-kda-chainweb-node run \
+pactbox-chainweb-node run \
   --chainweb-version mainnet01 \
   --database-directory /var/lib/chainweb-node/mainnet01 \
   --snapshot /path/to/haskell-pact-dbs \
@@ -56,13 +56,13 @@ The node imports each chain's SQLite state directly into RocksDB (`chain-<id>/`)
 ### Resume an existing RocksDB directory
 
 ```sh
-kda-chainweb-node run --config-file /etc/chainweb/node.yaml
+pactbox-chainweb-node run --config-file /etc/chainweb/node.yaml
 ```
 
 ### Header/Payload Follower (no Pact execution)
 
 ```sh
-kda-chainweb-node follow \
+pactbox-chainweb-node follow \
   --chainweb-version mainnet01 \
   --database-directory /var/lib/chainweb-node/mainnet01-follow
 ```
@@ -72,19 +72,19 @@ kda-chainweb-node follow \
 Run side-by-side against a reference Haskell `chainweb-node` to verify block outputs, sampled `/poll` and `/local` responses, and refusal parity. Exits non-zero on the first diverging round:
 
 ```sh
-kda-chainweb-node shadow \
+pactbox-chainweb-node shadow \
   --config-file /etc/chainweb/node.yaml \
   --reference http://127.0.0.1:1849
 ```
 
 ## 4. Configuration
 
-`kda-chainweb-node` reads Chainweb 3.2.1 YAML/JSON config files layered in order (`--config-file a.yaml --config-file b.yaml`), followed by CLI flags. Unknown or unsupported non-default keys are rejected at startup so no silent misconfiguration can occur.
+`pactbox-chainweb-node` reads Chainweb 3.2.1 YAML/JSON config files layered in order (`--config-file a.yaml --config-file b.yaml`), followed by CLI flags. Unknown or unsupported non-default keys are rejected at startup so no silent misconfiguration can occur.
 
 Inspect the effective resolved configuration without starting the node:
 
 ```sh
-kda-chainweb-node run --config-file /etc/chainweb/node.yaml --print-config
+pactbox-chainweb-node run --config-file /etc/chainweb/node.yaml --print-config
 ```
 
 Minimal production YAML example (`/etc/chainweb/node.yaml`):
@@ -145,17 +145,17 @@ chainweb:
           predicate: "keys-all"
 ```
 
-Run `kda-chainweb-miner` against the node's service API (CPU, GPU, or Stratum):
+Run `pactbox-chainweb-miner` against the node's service API (CPU, GPU, or Stratum):
 
 ```sh
-kda-chainweb-miner \
+pactbox-chainweb-miner \
   --node 127.0.0.1:1848 \
   --public-key <your-ed25519-public-key> \
   --worker cpu \
   --thread-count 8
 ```
 
-Use `kda-chainweb-miner --generate-key` to create a fresh Ed25519 miner keypair.
+Use `pactbox-chainweb-miner --generate-key` to create a fresh Ed25519 miner keypair.
 
 ## 6. Backups & Compaction
 
@@ -182,7 +182,7 @@ curl http://127.0.0.1:1848/chainweb/0.0/testnet06/check-backup/1764580000123456
 Stop the node cleanly before compacting historical Pact state or pruning old payloads:
 
 ```sh
-kda-chainweb-node compact \
+pactbox-chainweb-node compact \
   --config-file /etc/chainweb/node.yaml \
   --compact-rocksdb \
   --compact-transaction-index
@@ -193,10 +193,10 @@ Pass `--depth N` to control how many blocks below the lowest head remain uncompa
 
 ## 7. Native Indexer
 
-Either enable the in-node indexer (`chainweb.indexer.enabled: true`) or run `kda-chainweb-indexer` standalone against any node's service API:
+Either enable the in-node indexer (`chainweb.indexer.enabled: true`) or run `pactbox-chainweb-indexer` standalone against any node's service API:
 
 ```sh
-kda-chainweb-indexer \
+pactbox-chainweb-indexer \
   --chainweb-version testnet06 \
   --node http://127.0.0.1:1848 \
   --indexer-database /var/lib/chainweb-indexer/testnet06.sqlite \

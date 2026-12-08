@@ -420,7 +420,7 @@ test passes when:
    module with repl-builtin wrappers removed (`:87-97`), so repl natives
    must not perturb module hashes.
 
-`kda-pact-conformance`'s `repl_tests` runs the same files on both
+`pactbox-conformance`'s `repl_tests` runs the same files on both
 databases with these criteria; criterion 3 becomes a module's hash
 surviving a round trip through the REPL's stored encoding.
 `LegacySerialiseTests.hs` reuses the driver after writing Pact 4 module

@@ -1,6 +1,6 @@
 # Reference behaviour: formal verification (`@model`, `verify`)
 
-A spec for property checking in kadena-rs: the property language, how Pact
+A spec for property checking in PactBox: the property language, how Pact
 code becomes SMT, the solver queries, what `verify` reports, and a proposed
 Rust design. Verification never runs on chain, so, like type checking, it is
 not held to the reference byte for byte. The property language and the
@@ -49,12 +49,12 @@ The annotation grammar is deliberately loose so that every Pact 4 `@model`
 still parses; `(property (do (crazy stuff)))` parses
 (`pact-tests/pact-tests/meta.repl:5`).
 
-**kadena-rs** parses `@model` the same way: `kda-pact-syntax` builds
+**PactBox** parses `@model` the same way: `pactbox-syntax` builds
 `ModelAnnotation` nodes containing `PropSeq`, `PropList` and `PropAtom`
 children on modules, interfaces, defuns, defcaps, defpacts, schemas and
 steps (`parser.rs`, `model_ann`, `prop_inner`). Lowering keeps them beside
-the module (`kda_pact_ir::Models`), outside its hash and stored form, and
-`kda-pact-verify` checks them (section 14).
+the module (`pactbox_ir::Models`), outside its hash and stored form, and
+`pactbox-verify` checks them (section 14).
 
 **pact-fv** (`github.com/kadena-io/pact-fv`, cloned to
 `kadena-refs/pact-fv`) is a Pact 5 prototype by John Wiegley: 2,903 lines,
@@ -72,7 +72,7 @@ Pact 4 accepts `@model [ ... ]` (square brackets required) on `module`,
 `interface`, `defschema`, `defun`, `defcap`, `defpact`, interface
 signatures, and immediately after `step` / `step-with-rollback` (before the
 step's expression). Not on `deftable` or `defconst`
-(`pact/src/Pact/Compile.hs:371-558`). Pact 5 and kadena-rs parse the same
+(`pact/src/Pact/Compile.hs:371-558`). Pact 5 and PactBox parse the same
 places. Verification reads:
 
 | location | elements allowed | used for |
@@ -777,14 +777,14 @@ across machines, with a wall-clock backstop.
    when any rendered line is an `OutputFailure`.
 
 A failed verification does not fail the REPL script and is not a test
-result; it only prints. kadena-rs should do the same in the REPL and
+result; it only prints. PactBox should do the same in the REPL and
 additionally offer `pact verify <file>` with a non-zero exit code.
 
 The remote endpoint `POST /verify` takes
 `{"modules": [ModuleDef...], "verify": "<name>"}`, replays each module's
 `code` in a fresh REPL (reordering on `Module X not found`), and returns
 `{"output": [{"text","type","info"}...]}`. Nothing uses it any more;
-kadena-rs does not need it.
+PactBox does not need it.
 
 ## 8. Output
 
@@ -800,7 +800,7 @@ Successful checks print nothing. (`Property proven valid` exists in the
 code but is dead.)
 
 Order: property results, step results, invariant results, warnings; each
-group in hash-map order. kadena-rs should order by source position.
+group in hash-map order. PactBox should order by source position.
 
 The location of a check result is the property or invariant body (the
 argument of `property`/`invariant`); a translation failure is located at
@@ -898,8 +898,8 @@ pact cancelled
 
 Values: integers plain, strings double-quoted, decimals with at least one
 fractional digit, booleans `True`/`False`, times and guards as raw
-integers, lists `[a, b]`. No test pins the exact whitespace. kadena-rs
-should render values the way the REPL renders Pact values (`kda-pact-value`
+integers, lists `[a, b]`. No test pins the exact whitespace. PactBox
+should render values the way the REPL renders Pact values (`pactbox-value`
 REPL rendering), times as ISO-8601 and guards by provenance, rather than
 copying Haskell `show`.
 
@@ -929,16 +929,16 @@ the sound replacement.
 `property-<fn>-<kind>-validation.smt`,
 `property-<fn>-<kind>-satisfaction.smt`. Later properties of the same
 function overwrite earlier files, and the main check is not written.
-kadena-rs should write one replayable `.smt2` per check
+PactBox should write one replayable `.smt2` per check
 (`<fn>-<index>.smt2`), including the main query.
 
-## 9. Differences kadena-rs should make deliberately
+## 9. Differences PactBox should make deliberately
 
 Verification is off chain; the goal is the property language and its
 meaning, not Pact 4's encoding. Recommended departures, each to be listed
 in this document when implemented:
 
-- Pact 5 semantics for the code (the kadena-rs VM is the reference for what
+- Pact 5 semantics for the code (the PactBox VM is the reference for what
   a native does): capabilities already in scope skip their body, managed
   capability accounting, `enforce-one`, `try` rollback, error conditions.
 - Havoc instead of constant shims (4.3); `read-msg` supported (4.4).
@@ -1067,7 +1067,7 @@ Priorities this implies:
 ## 12. Testing against the reference
 
 The Pact 4.13.1 release binary is at `kadena-refs/bin/pact-4.13.1/pact`;
-its `verify` needs z3 on the `PATH`. `kda-pact-verify`'s tests record its
+its `verify` needs z3 on the `PATH`. `pactbox-verify`'s tests record its
 verdicts (section 14.5).
 
 The best reusable corpus is `pact/tests/AnalyzeSpec.hs` (4,733 lines):
@@ -1103,7 +1103,7 @@ no amount of reading will:
 
 - **Replay every counterexample.** A falsifying model gives arguments,
   initial rows, metadata and guard outcomes. Run the function in
-  `kda-pact-vm` against an in-memory database seeded from the model and
+  `pactbox-vm` against an in-memory database seeded from the model and
   check that the property really fails (or the invariant really breaks).
   A counterexample that does not replay is an encoding bug, reported as
   such.
@@ -1119,11 +1119,11 @@ per module), since there is no reference verdict for them.
 
 ### 13.1 Crate and entry points
 
-A new crate `kda-pact-verify`, depending on `kda-pact-syntax` (model
-syntax), `kda-pact-ir` (code), `kda-pact-typecheck` (signatures),
-`kda-pact-value` and `kda-pact-num`. It does no I/O except through a
-`Solver` trait. Entry points: the REPL native `verify` (in `kda-pact-repl`),
-`pact verify` in `kda-pact-cli`, and later diagnostics in the language
+A new crate `pactbox-verify`, depending on `pactbox-syntax` (model
+syntax), `pactbox-ir` (code), `pactbox-typecheck` (signatures),
+`pactbox-value` and `pactbox-num`. It does no I/O except through a
+`Solver` trait. Entry points: the REPL native `verify` (in `pactbox-repl`),
+`pact verify` in `pactbox-cli`, and later diagnostics in the language
 server.
 
 ### 13.2 Getting models to the IR
@@ -1142,7 +1142,7 @@ stored source to recover them.
    columns from the schema), type them bidirectionally, inline
    defproperties, and check the invariant subset. Output: typed `Prop`
    arena per check, with spans for every error.
-2. **Symbolic evaluation of the IR.** A walker over `kda-pact-ir` `Body`
+2. **Symbolic evaluation of the IR.** A walker over `pactbox-ir` `Body`
    that mirrors the VM's semantics on symbolic values. Calls to module
    functions inline the callee's `Body` (resolved through
    `NameKind::TopLevel`); capability bodies run at `with-capability`.
@@ -1164,7 +1164,7 @@ stored source to recover them.
 ### 13.4 Encoding choices
 
 - Integers: `Int`. Decimals: `Int` scaled by 10^255 exactly as Pact 4, which
-  matches `kda-pact-num`'s semantics (255 places, half-even). Reals would be
+  matches `pactbox-num`'s semantics (255 places, half-even). Reals would be
   simpler for the solver but wrong for rounding. Encode rounding division
   once as a `define-fun`.
 - Strings: SMT strings. Times: `Int` microseconds.
@@ -1202,7 +1202,7 @@ language server only re-verifies what changed.
 
 ### 13.6 Reusing the type checker
 
-`kda-pact-typecheck` exposes only per-definition signature strings and
+`pactbox-typecheck` exposes only per-definition signature strings and
 diagnostics. Verification needs, for each checked function, its argument
 and result types as `Ty` values, and type checking to have succeeded.
 Expose the zonked `Ty` of each definition (and make `Ty` public or provide
@@ -1224,18 +1224,18 @@ needed because symbolic values carry their own sorts (13.3).
    `forall`/`exists`.
 5. Defpacts, then the remaining natives and the AnalyzeSpec corpus.
 
-## 14. The kadena-rs implementation
+## 14. The PactBox implementation
 
-`kda-pact-verify` implements the design of section 13. This section records
+`pactbox-verify` implements the design of section 13. This section records
 what it does where it differs from Pact 4, and what it does not support.
 
 ### 14.1 Pipeline
 
 1. **Models.** Lowering keeps each `@model` as an owned tree
-   (`kda_pact_ir::Models`: the module's, each definition's by name, each
+   (`pactbox_ir::Models`: the module's, each definition's by name, each
    defpact step's), never hashed or stored. A module read back from storage
    has none; verification reads them again from the module's stored source
-   (`kda_pact_ir::source_models`: the module's own `code` for one deployed
+   (`pactbox_ir::source_models`: the module's own `code` for one deployed
    by Pact 4, `ModuleSource::source` otherwise), leaving the module and its
    hash as stored.
 2. **Property language** (`prop`): the trees are read into surface
@@ -1266,8 +1266,8 @@ what it does where it differs from Pact 4, and what it does not support.
    no lambdas, so a function whose encoding uses one (`map`, `filter`,
    `fold` over a list of unknown length, `keys`, `select`, `fold-db`) has
    every check `Unknown` under cvc5, with that reason; `tests/semantics.rs`
-   pins it. The suites run under either solver (`KDA_VERIFY_SOLVER=cvc5`).
-6. **Replay** (`replay`): every counterexample is run in `kda-pact-vm` on an
+   pins it. The suites run under either solver (`PACTBOX_VERIFY_SOLVER=cvc5`).
+6. **Replay** (`replay`): every counterexample is run in `pactbox-vm` on an
    in-memory database seeded from the model, with the model's message data,
    chain data, keysets, signatures, installed and granted capabilities and,
    for a defpact, each later step after the rows the model says other

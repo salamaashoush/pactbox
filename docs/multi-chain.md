@@ -3,7 +3,7 @@
 A REPL session normally runs on one database, as the reference REPL does,
 and a single-chain session behaves exactly as the reference's. A
 multi-chain session runs on a network of chains instead
-(`kda-pact-network`): each chain has its own database, block height, block
+(`pactbox-network`): each chain has its own database, block height, block
 time and block history, chains seal blocks together as a Chainweb cut
 does, and a defpact crosses chains with Chainweb's SPV proofs. It answers
 [pact#1179](https://github.com/kadena-io/pact/issues/1179): tables written
@@ -22,7 +22,7 @@ pact test --chains 3 tests/
 Chainweb braids its chains with. `--network-id` names the network the
 session's commands carry (`development` by default). `--genesis` starts
 every chain with Chainweb's `development` genesis, payload for payload
-(`kda-pact-network/genesis/development` names the chainweb-node revision
+(`pactbox-network/genesis/development` names the chainweb-node revision
 it is copied from):
 
 - `fungible-v1`, `fungible-xchain-v1`, `fungible-v2`, `coin` (v6) and
@@ -180,7 +180,7 @@ cannot redeem continuation proof on wrong targget chain`, a proof whose
 target is not the yield's with `Yield provenance does not match`, a second
 redemption with `Requested defpact already completed`, and a continuation
 without a proof on a chain the defpact never yielded to with `No previous
-defpact execution found`. `tests/chains` in `kda-pact-repl` exercises each.
+defpact execution found`. `tests/chains` in `pactbox-repl` exercises each.
 
 The natives other than `env-chains` exist only in multi-chain sessions,
 and none of them takes part in the REPL's native-shadowing check, so a
@@ -225,8 +225,8 @@ The routes are Chainweb's, under `/chainweb/0.0/<network-id>`:
 - `GET /info` and `GET /health-check` at the root, and the on-demand
   mining client's `POST /make-blocks` (`{"<chain>": n, ...}`).
 
-The routes are `kda-chainweb-rest`'s, which the node (`kda-chainweb-node`)
-serves too; the network is one backend of them (`kda-pact-network`'s
+The routes are `pactbox-chainweb-rest`'s, which the node (`pactbox-chainweb-node`)
+serves too; the network is one backend of them (`pactbox-network`'s
 `rest` feature).
 
 Bodies, status codes and error texts are Chainweb's, and so is what
@@ -237,7 +237,7 @@ gas limit (150,000 a block) and price (at least 10^-8, at most twelve
 places), creation time and TTL against the clock and against the block's
 parent, chain and network id, hash and signatures, a request key already
 seen or badlisted, a gas purchase that fails, and a continuation of a
-defpact that has completed (`kda-chainweb-mempool` and the Pact service's
+defpact that has completed (`pactbox-chainweb-mempool` and the Pact service's
 pre-insert check). A command repeated in one batch has one result, at its
 last position, and runs once. An accepted command buys its gas
 limit's worth from the sender through `coin.buy-gas` (inside a gas
@@ -257,7 +257,7 @@ first round at start, so its heads are current) and mined:
 
 - `on-demand` (the default): as devnet's mining trigger mines, from the
   transactions `/send` takes in rather than through a proxy
-  (`kda_chainweb_pact::MiningSchedule`). Two rounds at start; commands
+  (`pactbox_chainweb_pact::MiningSchedule`). Two rounds at start; commands
   arriving within 50 ms of the first are taken together, then sealed by
   two rounds 50 ms apart (the first takes them in) and a round a second
   until they have five confirmations; after ten seconds without

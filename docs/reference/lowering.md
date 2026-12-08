@@ -1,7 +1,7 @@
 # Reference behaviour: lowering (desugar, name resolution, module hash)
 
 Observable behaviour of Pact 5.4.1's desugarer, as a spec for
-`kda-pact-ir` lowering. Paths are relative to
+`pactbox-ir` lowering. Paths are relative to
 `kadena-refs/pact-5/pact/Pact/Core/`; `D` = `IR/Desugar.hs`,
 `E` = `Errors.hs`, `C` = `Serialise/CBOR_V1.hs`. Library versions from the
 5.4.1 binary: containers-0.7, text-2.1.3; cborg/serialise per

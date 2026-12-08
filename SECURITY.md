@@ -2,12 +2,12 @@
 
 ## Scope
 
-Security reports are welcomed across every layer of `kadena-rs`, including:
+Security reports are welcomed across every layer of **PactBox**, including:
 
 - **Consensus & Chainweb**: block/header validation, cut extension, SPV proofs, mempool acceptance, and RocksDB/EVM state transitions.
 - **Pact 5 VM & Compiler**: capability enforcement, guard evaluation, gas accounting, arithmetic/decimal soundness, and formal verification soundness.
 - **Cryptography & Signing**: Ed25519, WebAuthn, post-quantum SLH-DSA (`FIPS 205`), Blake2b/Blake2s, Poseidon/BN254 pairings, and Argon2id + XChaCha20-Poly1305 key sealing.
-- **Wallets & Bundlers**: `@pact-toolbox/dev-wallet` worker isolation and `mainnet01` signing gate, `@pact-toolbox/wallet-ui` Shadow DOM isolation, and `@pact-toolbox/unplugin` production secret scanning.
+- **Wallets & Bundlers**: `@pactbox/dev-wallet` worker isolation and `mainnet01` signing gate, `@pactbox/wallet-ui` Shadow DOM isolation, and `@pactbox/unplugin` production secret scanning.
 
 ## Reporting a Vulnerability
 
@@ -28,3 +28,7 @@ Instead, please report privately via **GitHub Private Vulnerability Reporting**:
 ## Supported Versions
 
 Security fixes are applied to the `main` branch and the latest tagged release.
+
+## Independence & Trademarks
+
+PactBox is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Kadena LLC. "Kadena", "Chainweb", and "Pact" are trademarks of their respective owners and are used strictly to describe language, protocol, and network compatibility.

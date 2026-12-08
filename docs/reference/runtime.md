@@ -1,7 +1,7 @@
 # Reference behaviour: runtime (evaluation, capabilities, defpacts, database, gas)
 
 Observable runtime semantics of Pact 5.4.1 as executed by Chainweb, as a spec
-for `kda-pact-vm`. Desugaring, name resolution and module hashing are in
+for `pactbox-vm`. Desugaring, name resolution and module hashing are in
 `lowering.md`; per-native gas and behaviour are catalogued separately. This
 file covers what happens once a desugared term is evaluated.
 
