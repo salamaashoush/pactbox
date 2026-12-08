@@ -92,7 +92,7 @@ jobs:
       - name: Configure GitHub Pages
         if: github.event_name != 'pull_request'
         id: pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
       - name: Build documentation site and co-deployed Browser Playground
         env:
