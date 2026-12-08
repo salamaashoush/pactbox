@@ -9645,6 +9645,7 @@ dependencies = [
  "async-graphql-axum",
  "axum",
  "clap",
+ "console 0.16.8",
  "futures-util",
  "pactbox-api",
  "pactbox-chainweb-fixtures",
@@ -9684,6 +9685,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "clap",
+ "console 0.16.8",
  "criterion",
  "jiff 1.1.0",
  "pactbox-api",
@@ -9709,6 +9711,7 @@ dependencies = [
  "alloy-signer-local",
  "axum",
  "clap",
+ "console 0.16.8",
  "http-body",
  "pactbox-api",
  "pactbox-chainweb-evm",
@@ -10360,6 +10363,7 @@ name = "pactbox-up"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "console 0.16.8",
  "dirs",
  "serde_json",
  "sha2 0.11.3",

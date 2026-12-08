@@ -8,19 +8,31 @@ use pactbox_up::github::ReleasesClient;
 use pactbox_up::registry::{Profile, Tool, default_repo, host_target, parse_tool_list};
 use pactbox_up::shell::{Shell, completions_script, env_script, remove_all_shell_profiles};
 use pactbox_up::store::Store;
+use pactbox_up::ui::{self, ColorMode, PromptError, Table};
 use pactbox_up::version::{Version, discover_version};
 use pactbox_up::wizard::{InitOptions, ShellConfig, run_init, select_release};
+use pactbox_up::{out, outln};
 
 #[derive(Parser)]
 #[command(
   name = "pactup",
   version,
-  about = "Installer and version manager for PactBox (pact, chainweb-node, pactbox-chainweb-miner, pactbox-chainweb-indexer)"
+  about = "Installer and version manager for PactBox (pact, chainweb-node, pactbox-chainweb-miner, pactbox-chainweb-indexer)",
+  styles = ui::clap_styles(),
+  max_term_width = 100
 )]
 struct Cli {
   /// Managed tool (`pact`, `chainweb-node`, `pactbox-chainweb-miner`, `pactbox-chainweb-indexer`, or `all`).
-  #[arg(long, global = true, default_value = "pact")]
+  #[arg(long, global = true, default_value = "pact", help_heading = "Global")]
   tool: String,
+
+  /// When to use terminal colours: auto, always, or never.
+  #[arg(long, value_enum, global = true, default_value_t = ColorMode::Auto, help_heading = "Global")]
+  color: ColorMode,
+
+  /// Suppress incidental notes and hints.
+  #[arg(short, long, global = true, help_heading = "Global")]
+  quiet: bool,
 
   #[command(subcommand)]
   command: Option<Cmd>,
@@ -83,7 +95,11 @@ enum Cmd {
     visible_alias = "status",
     about = "Show host environment, PATH status, and installed/active PactBox binaries"
   )]
-  Show,
+  Show {
+    /// Emit machine-readable JSON.
+    #[arg(long)]
+    json: bool,
+  },
   /// Activate an installed version (or read `.pact-version` / `pact.toml`).
   Use {
     /// Version or alias to activate.
@@ -108,9 +124,16 @@ enum Cmd {
   Ls {
     #[arg(long, help = "Show installed versions for all PactBox tools")]
     all: bool,
+    /// Emit machine-readable JSON.
+    #[arg(long)]
+    json: bool,
   },
   /// List available releases from GitHub.
-  LsRemote,
+  LsRemote {
+    /// Emit machine-readable JSON.
+    #[arg(long)]
+    json: bool,
+  },
   /// Print the active version.
   Current,
   /// Print the path to the active binary.
@@ -165,10 +188,11 @@ enum SelfAction {
 
 fn main() -> ExitCode {
   let cli = Cli::parse();
+  ui::init(cli.color, cli.quiet);
   match run(cli) {
     Ok(code) => code,
     Err(msg) => {
-      eprintln!("pactup: {msg}");
+      ui::print_error(&msg);
       ExitCode::FAILURE
     },
   }
@@ -231,7 +255,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
       cmd_install(&store, &tools, version.as_deref())
     },
     Cmd::Update { all, no_self_update } => cmd_update(&store, &cli.tool, all, !no_self_update),
-    Cmd::Show => cmd_show(&store),
+    Cmd::Show { json } => cmd_show(&store, json),
     Cmd::Use {
       version,
       all,
@@ -241,30 +265,19 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
       cmd_use(&store, &tools, version.as_deref(), silent_if_unchanged)
     },
     Cmd::Default { version, all } => cmd_default(&store, &cli.tool, &version, all),
-    Cmd::Alias { version, name } => {
-      let tool = parse_single_tool(&cli.tool)?;
-      let resolved = store.resolve_installed(tool, &version)?;
-      store.set_alias(tool, &resolved, &name)?;
-      println!("Aliased {tool} `{name}` -> {resolved}");
-      Ok(ExitCode::SUCCESS)
-    },
-    Cmd::Unalias { name } => {
-      let tool = parse_single_tool(&cli.tool)?;
-      store.remove_alias(tool, &name)?;
-      println!("Removed alias `{name}` for {tool}");
-      Ok(ExitCode::SUCCESS)
-    },
-    Cmd::Ls { all } => {
+    Cmd::Alias { version, name } => cmd_alias(&store, &cli.tool, &version, &name),
+    Cmd::Unalias { name } => cmd_unalias(&store, &cli.tool, &name),
+    Cmd::Ls { all, json } => {
       let tools = resolve_tools(&cli.tool, all)?;
-      cmd_ls(&store, &tools)
+      cmd_ls(&store, &tools, json)
     },
-    Cmd::LsRemote => cmd_ls_remote(&store),
+    Cmd::LsRemote { json } => cmd_ls_remote(&store, &cli.tool, json),
     Cmd::Current => {
       let tool = parse_single_tool(&cli.tool)?;
       if let Some(v) = store.current(tool) {
-        println!("{v}");
+        outln!("{v}");
       } else {
-        println!("none");
+        outln!("none");
       }
       Ok(ExitCode::SUCCESS)
     },
@@ -273,7 +286,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
       let Some(path) = store.which(tool)? else {
         return Err(format!("no active version of {tool}"));
       };
-      println!("{}", path.display());
+      outln!("{}", path.display());
       Ok(ExitCode::SUCCESS)
     },
     Cmd::Exec { using, args } => {
@@ -285,7 +298,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Some(name) => Shell::parse(&name).ok_or_else(|| format!("unsupported shell `{name}`"))?,
         None => Shell::detect(),
       };
-      print!("{}", env_script(sh, &store.root, &store.bin_dir(), use_on_cd));
+      out!("{}", env_script(sh, &store.root, &store.bin_dir(), use_on_cd));
       Ok(ExitCode::SUCCESS)
     },
     Cmd::Uninstall { version, all } => cmd_uninstall(&store, &cli.tool, &version, all),
@@ -295,7 +308,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
     },
     Cmd::Completions { shell } => {
       let sh = Shell::parse(&shell).ok_or_else(|| format!("unsupported shell `{shell}`"))?;
-      print!("{}", completions_script(sh));
+      out!("{}", completions_script(sh));
       Ok(ExitCode::SUCCESS)
     },
   }
@@ -334,12 +347,49 @@ fn cmd_init(
   Ok(ExitCode::SUCCESS)
 }
 
+fn cmd_alias(store: &Store, tool_flag: &str, version: &str, name: &str) -> Result<ExitCode, String> {
+  let tool = parse_single_tool(tool_flag)?;
+  let resolved = store.resolve_installed(tool, version)?;
+  store.set_alias(tool, &resolved, name)?;
+  outln!(
+    "{}",
+    ui::success(&format!(
+      "Aliased {} {} → {}",
+      ui::bold(tool.name()),
+      ui::cyan(name),
+      ui::cyan(&resolved.to_string())
+    ))
+  );
+  Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_unalias(store: &Store, tool_flag: &str, name: &str) -> Result<ExitCode, String> {
+  let tool = parse_single_tool(tool_flag)?;
+  store.remove_alias(tool, name)?;
+  outln!(
+    "{}",
+    ui::success(&format!(
+      "Removed alias {} for {}",
+      ui::cyan(name),
+      ui::bold(tool.name())
+    ))
+  );
+  Ok(ExitCode::SUCCESS)
+}
+
 fn cmd_default(store: &Store, tool_flag: &str, version: &str, all: bool) -> Result<ExitCode, String> {
   for tool in resolve_tools(tool_flag, all)? {
     let resolved = store.resolve_installed(tool, version)?;
     store.set_alias(tool, &resolved, "default")?;
     store.activate(tool, &resolved)?;
-    println!("Default {tool} set to {resolved}");
+    outln!(
+      "{}",
+      ui::success(&format!(
+        "Default {} set to {}",
+        ui::bold(tool.name()),
+        ui::cyan(&resolved.to_string())
+      ))
+    );
   }
   Ok(ExitCode::SUCCESS)
 }
@@ -351,7 +401,14 @@ fn cmd_uninstall(store: &Store, tool_flag: &str, version: &str, all: bool) -> Re
       continue;
     }
     store.uninstall(tool, &v)?;
-    println!("Uninstalled {tool} {v}");
+    outln!(
+      "{}",
+      ui::success(&format!(
+        "Uninstalled {} {}",
+        ui::bold(tool.name()),
+        ui::cyan(&v.to_string())
+      ))
+    );
   }
   Ok(ExitCode::SUCCESS)
 }
@@ -373,10 +430,13 @@ fn run_default_entry(store: &Store) -> Result<ExitCode, String> {
     return Ok(ExitCode::SUCCESS);
   }
   if store.has_any_installed() {
-    return cmd_show(store);
+    return cmd_show(store, false);
   }
-  println!("No PactBox binaries installed yet.");
-  println!("Run `pactup init` for the interactive setup wizard, or `pactup install --all latest`.");
+  outln!("{}", ui::info("No PactBox binaries installed yet."));
+  ui::print_next_steps(&[
+    ("Interactive setup", "pactup init"),
+    ("Install all", "pactup install --all latest"),
+  ]);
   Ok(ExitCode::SUCCESS)
 }
 
@@ -399,7 +459,15 @@ fn cmd_install(store: &Store, tools: &[Tool], version: Option<&str>) -> Result<E
       store.set_alias(tool, &release.version, "default")?;
       store.activate(tool, &release.version)?;
     }
-    println!("Installed {tool} {} at {}", release.version, path.display());
+    outln!(
+      "{}",
+      ui::success(&format!(
+        "Installed {} {} at {}",
+        ui::bold(tool.name()),
+        ui::cyan(&release.version.to_string()),
+        ui::path(&path.display().to_string())
+      ))
+    );
   }
   Ok(ExitCode::SUCCESS)
 }
@@ -430,46 +498,157 @@ fn cmd_update(store: &Store, tool_flag: &str, all: bool, update_self: bool) -> R
   for (tool, path) in installed {
     store.set_alias(tool, &release.version, "default")?;
     store.activate(tool, &release.version)?;
-    println!("Updated {tool} -> {} ({})", release.version, path.display());
+    outln!(
+      "{}",
+      ui::success(&format!(
+        "Updated {} {} at {}",
+        ui::bold(tool.name()),
+        ui::cyan(&release.version.to_string()),
+        ui::path(&path.display().to_string())
+      ))
+    );
   }
 
   if update_self {
     let dest = store.self_update(&client, release, target)?;
-    println!("Updated pactup -> {} ({})", release.version, dest.display());
+    outln!(
+      "{}",
+      ui::success(&format!(
+        "Updated {} {} at {}",
+        ui::bold("pactup"),
+        ui::cyan(&release.version.to_string()),
+        ui::path(&dest.display().to_string())
+      ))
+    );
   }
   Ok(ExitCode::SUCCESS)
 }
 
-fn cmd_show(store: &Store) -> Result<ExitCode, String> {
+type ToolSnapshot = (
+  Tool,
+  Option<Version>,
+  Vec<Version>,
+  std::collections::BTreeMap<String, String>,
+);
+
+fn print_show_json(
+  store: &Store,
+  target: &str,
+  on_path: bool,
+  pin: Option<&pactbox_up::version::DiscoveredVersion>,
+  tool_rows: &[ToolSnapshot],
+) -> Result<(), String> {
+  let tools_json: Vec<serde_json::Value> = tool_rows
+    .iter()
+    .map(|(tool, current, installed, aliases)| {
+      serde_json::json!({
+        "name": tool.name(),
+        "active": current.as_ref().map(ToString::to_string),
+        "installed": installed.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "aliases": aliases,
+      })
+    })
+    .collect();
+  let pin_json = pin.map(|p| {
+    serde_json::json!({
+      "version": p.version,
+      "source": p.source.display().to_string(),
+    })
+  });
+  let payload = serde_json::json!({
+    "host_target": target,
+    "pactup_version": env!("CARGO_PKG_VERSION"),
+    "store_dir": store.root.display().to_string(),
+    "bin_dir": store.bin_dir().display().to_string(),
+    "bin_on_path": on_path,
+    "project_pin": pin_json,
+    "tools": tools_json,
+  });
+  let text = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+  outln!("{text}");
+  Ok(())
+}
+
+fn cmd_show(store: &Store, json: bool) -> Result<ExitCode, String> {
   let target = host_target().unwrap_or("unknown");
-  let on_path = if store.is_bin_on_path() {
-    "yes"
-  } else {
-    "no (run `pactup init` or source `~/.pactup/env`)"
-  };
-  println!("PactBox toolchain status");
-  println!("  host target: {target}");
-  println!("  pactup:      {}", env!("CARGO_PKG_VERSION"));
-  println!("  store dir:   {}", store.root.display());
-  println!("  bin on PATH: {on_path}");
+  let on_path = store.is_bin_on_path();
+  let pin = std::env::current_dir()
+    .ok()
+    .and_then(|cwd| discover_version(&cwd).ok().flatten());
 
-  if let Ok(cwd) = std::env::current_dir()
-    && let Ok(Some(pin)) = discover_version(&cwd)
-  {
-    println!("  project pin: {} (from {})", pin.version, pin.source.display());
-  }
-
-  println!("\nManaged binaries:");
+  let mut tool_rows: Vec<ToolSnapshot> = Vec::with_capacity(Tool::ALL.len());
   for tool in Tool::ALL {
     let installed = store.installed(tool)?;
     let current = store.current(tool);
-    if installed.is_empty() {
-      println!("  {:<26} not installed", tool.name());
+    let aliases = store.aliases(tool);
+    tool_rows.push((tool, current, installed, aliases));
+  }
+
+  if json {
+    print_show_json(store, target, on_path, pin.as_ref(), &tool_rows)?;
+    return Ok(ExitCode::SUCCESS);
+  }
+
+  let active_summary = store
+    .current(Tool::Pact)
+    .or_else(|| tool_rows.iter().find_map(|(_, cur, _, _)| cur.clone()))
+    .map_or_else(|| ui::dim("none"), |v| ui::green(&v.to_string()));
+  let path_status = if on_path {
+    ui::success(&ui::green("in PATH"))
+  } else {
+    ui::warning(&ui::yellow("not in PATH"))
+  };
+
+  ui::print_header("PactBox Toolchain");
+  let key_w = 8;
+  ui::print_kv("Host", target, key_w);
+  ui::print_kv("Pactup", &ui::cyan(&format!("v{}", env!("CARGO_PKG_VERSION"))), key_w);
+  ui::print_kv("Store", &ui::path(&store.root.display().to_string()), key_w);
+  ui::print_kv("Active", &active_summary, key_w);
+  ui::print_kv("PATH", &path_status, key_w);
+  if let Some(found) = pin {
+    ui::print_kv(
+      "Pin",
+      &format!(
+        "{} {}",
+        ui::cyan(&found.version),
+        ui::dim(&format!("({})", found.source.display()))
+      ),
+      key_w,
+    );
+  }
+
+  ui::print_section("Managed Binaries");
+  let mut table = Table::new(&["Tool", "Active", "Installed"]).flex(2);
+  for (tool, current, installed, _) in &tool_rows {
+    let tool_cell = if installed.is_empty() {
+      ui::dim(tool.name())
     } else {
-      let active = current.map_or_else(|| "none".to_owned(), |v| v.to_string());
-      let list = installed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
-      println!("  {:<26} active: {:<10} installed: {list}", tool.name(), active);
-    }
+      ui::bold(tool.name())
+    };
+    let active_cell = match current {
+      Some(v) => ui::green(&v.to_string()),
+      None if installed.is_empty() => ui::dim("—"),
+      None => ui::dim("none"),
+    };
+    let installed_cell = if installed.is_empty() {
+      ui::dim("not installed")
+    } else {
+      installed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+    };
+    table.row([tool_cell, active_cell, installed_cell]);
+  }
+  table.print();
+
+  let any_installed = tool_rows.iter().any(|(_, _, vs, _)| !vs.is_empty());
+  if !any_installed {
+    ui::print_next_steps(&[
+      ("Setup wizard", "pactup init"),
+      ("Install all", "pactup install --all latest"),
+    ]);
+  } else if !on_path {
+    let hint = Shell::detect().source_hint(&store.root);
+    ui::print_next_steps(&[("Load PATH", &hint), ("Configure shell", "pactup init")]);
   }
   Ok(ExitCode::SUCCESS)
 }
@@ -500,58 +679,163 @@ fn cmd_use(
       continue;
     }
     store.activate(tool, &resolved)?;
-    println!("Using {tool} {resolved}");
+    outln!(
+      "{}",
+      ui::success(&format!(
+        "Using {} {}",
+        ui::bold(tool.name()),
+        ui::cyan(&resolved.to_string())
+      ))
+    );
   }
   Ok(ExitCode::SUCCESS)
 }
 
-fn cmd_ls(store: &Store, tools: &[Tool]) -> Result<ExitCode, String> {
+fn cmd_ls(store: &Store, tools: &[Tool], json: bool) -> Result<ExitCode, String> {
+  if json {
+    let mut entries = Vec::with_capacity(tools.len());
+    for &tool in tools {
+      let installed = store.installed(tool)?;
+      let current = store.current(tool);
+      let aliases = store.aliases(tool);
+      entries.push(serde_json::json!({
+        "name": tool.name(),
+        "active": current.as_ref().map(ToString::to_string),
+        "installed": installed.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "aliases": aliases,
+      }));
+    }
+    let payload = serde_json::json!({ "tools": entries });
+    let text = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+    outln!("{text}");
+    return Ok(ExitCode::SUCCESS);
+  }
+
   let multi = tools.len() > 1;
+  let mut any_installed = false;
   for (idx, &tool) in tools.iter().enumerate() {
-    if multi {
-      if idx > 0 {
-        println!();
-      }
-      println!("{tool}:");
+    let title = format!("{tool} versions");
+    if idx == 0 {
+      ui::print_header(&title);
+    } else {
+      ui::print_section(&title);
     }
     let installed = store.installed(tool)?;
     let current = store.current(tool);
     let aliases = store.aliases(tool);
     if installed.is_empty() {
-      if multi {
-        println!("  (none)");
-      } else {
-        println!("No versions of {tool} installed.");
-      }
+      outln!("  {}", ui::info("no versions installed"));
       continue;
     }
+    any_installed = true;
+    let mut table = Table::new(&["Version", "Aliases"]).flex(1);
     for v in &installed {
-      let marker = if current.as_ref() == Some(v) { "*" } else { " " };
-      let names: Vec<&str> = aliases
-        .iter()
-        .filter_map(|(k, target)| (target == &v.to_string()).then_some(k.as_str()))
-        .collect();
-      if names.is_empty() {
-        println!("{marker} {v}");
+      let ver_str = v.to_string();
+      let ver_cell = if current.as_ref() == Some(v) {
+        format!("{} {}", ui::glyph_ok(), ui::green(&ver_str))
       } else {
-        println!("{marker} {v} ({})", names.join(", "));
-      }
+        format!("  {ver_str}")
+      };
+      let names: Vec<String> = aliases
+        .iter()
+        .filter(|(_, target)| target.as_str() == ver_str)
+        .map(|(k, _)| ui::cyan(&format!("({k})")))
+        .collect();
+      let alias_cell = if names.is_empty() {
+        ui::dim("—")
+      } else {
+        names.join(" ")
+      };
+      table.row([ver_cell, alias_cell]);
     }
+    table.print();
+  }
+
+  if !any_installed {
+    let install_cmd = if multi {
+      "pactup install --all latest"
+    } else {
+      "pactup install latest"
+    };
+    ui::print_next_steps(&[("Install latest", install_cmd), ("List releases", "pactup ls-remote")]);
   }
   Ok(ExitCode::SUCCESS)
 }
 
-fn cmd_ls_remote(store: &Store) -> Result<ExitCode, String> {
+fn cmd_ls_remote(store: &Store, tool_flag: &str, json: bool) -> Result<ExitCode, String> {
   let repo = default_repo();
   let client = ReleasesClient::new(store.cache_dir());
   let releases = client.list_releases(&repo)?;
-  for r in releases {
-    if r.prerelease {
-      println!("{} (prerelease)", r.version);
-    } else {
-      println!("{}", r.version);
-    }
+  let ref_tool = Tool::parse(tool_flag).unwrap_or(Tool::Pact);
+  let local = store.installed(ref_tool).unwrap_or_default();
+  let latest = releases.iter().find(|r| !r.prerelease).map(|r| &r.version);
+
+  if json {
+    let rows: Vec<serde_json::Value> = releases
+      .iter()
+      .map(|r| {
+        serde_json::json!({
+          "version": r.version.to_string(),
+          "tag": r.tag,
+          "prerelease": r.prerelease,
+          "latest": latest == Some(&r.version),
+          "installed": local.contains(&r.version),
+        })
+      })
+      .collect();
+    let payload = serde_json::json!({
+      "repo": repo,
+      "latest": latest.map(ToString::to_string),
+      "releases": rows,
+    });
+    let text = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+    outln!("{text}");
+    return Ok(ExitCode::SUCCESS);
   }
+
+  ui::print_header(&format!("Remote Releases ({repo})"));
+  if releases.is_empty() {
+    outln!("  {}", ui::info("no releases found"));
+    return Ok(ExitCode::SUCCESS);
+  }
+
+  let mut table = Table::new(&["Version", "Release", "Local"]);
+  for r in &releases {
+    let is_latest = latest == Some(&r.version);
+    let is_installed = local.contains(&r.version);
+    let ver_str = r.version.to_string();
+    let version_cell = if is_latest {
+      ui::green(&ver_str)
+    } else if is_installed {
+      ui::cyan(&ver_str)
+    } else if r.prerelease {
+      ui::dim(&ver_str)
+    } else {
+      ver_str
+    };
+    let release_cell = if is_latest {
+      if ui::is_rich_tty() {
+        ui::badge_ok("latest")
+      } else {
+        "latest".to_owned()
+      }
+    } else if r.prerelease {
+      ui::dim("prerelease")
+    } else {
+      ui::dim("stable")
+    };
+    let local_cell = if is_installed {
+      if ui::is_rich_tty() {
+        ui::badge_info("installed")
+      } else {
+        "installed".to_owned()
+      }
+    } else {
+      ui::dim("—")
+    };
+    table.row([version_cell, release_cell, local_cell]);
+  }
+  table.print();
   Ok(ExitCode::SUCCESS)
 }
 
@@ -591,30 +875,60 @@ fn cmd_self_update(store: &Store, requested: &str) -> Result<ExitCode, String> {
   let releases = client.list_releases(&repo)?;
   let release = select_release(&releases, requested, &repo)?;
   let dest = store.self_update(&client, release, target)?;
-  println!("Updated pactup to {} at {}", release.version, dest.display());
+  outln!(
+    "{}",
+    ui::success(&format!(
+      "Updated {} to {} at {}",
+      ui::bold("pactup"),
+      ui::cyan(&release.version.to_string()),
+      ui::path(&dest.display().to_string())
+    ))
+  );
   Ok(ExitCode::SUCCESS)
 }
 
 fn cmd_self_uninstall(store: &Store, yes: bool) -> Result<ExitCode, String> {
   if !yes {
-    print!(
-      "This will remove `{}` and clean pactup blocks from your shell profiles. Continue? [y/N]: ",
-      store.root.display()
-    );
-    io::stdout().flush().map_err(|e| e.to_string())?;
-    let mut line = String::new();
-    io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
-    if !matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
-      println!("Uninstall cancelled.");
+    let confirmed = if ui::is_rich_tty() && io::stdin().is_terminal() {
+      let question = format!(
+        "Remove {} and clean pactup blocks from shell profiles?",
+        ui::path(&store.root.display().to_string())
+      );
+      match ui::confirm(&question, false) {
+        Ok(val) => val,
+        Err(PromptError::Cancelled) => false,
+        Err(PromptError::Io(e)) => return Err(format!("terminal I/O error: {e}")),
+      }
+    } else {
+      out!(
+        "This will remove `{}` and clean pactup blocks from your shell profiles. Continue? [y/N]: ",
+        store.root.display()
+      );
+      io::stdout().flush().map_err(|e| e.to_string())?;
+      let mut line = String::new();
+      io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+      matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+    };
+    if !confirmed {
+      outln!("{}", ui::warning("Uninstall cancelled."));
       return Ok(ExitCode::SUCCESS);
     }
   }
   let cleaned = remove_all_shell_profiles()?;
   for path in cleaned {
-    println!("Removed pactup block from {}", path.display());
+    outln!(
+      "{}",
+      ui::success(&format!(
+        "Removed pactup block from {}",
+        ui::path(&path.display().to_string())
+      ))
+    );
   }
   store.remove_store()?;
-  println!("Removed {}", store.root.display());
-  println!("PactBox has been uninstalled.");
+  outln!(
+    "{}",
+    ui::success(&format!("Removed {}", ui::path(&store.root.display().to_string())))
+  );
+  outln!("{}", ui::success("PactBox has been uninstalled."));
   Ok(ExitCode::SUCCESS)
 }

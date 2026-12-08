@@ -5,5 +5,6 @@ pub mod github;
 pub mod registry;
 pub mod shell;
 pub mod store;
+pub mod ui;
 pub mod version;
 pub mod wizard;
