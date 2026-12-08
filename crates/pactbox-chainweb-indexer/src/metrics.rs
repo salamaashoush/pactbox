@@ -31,6 +31,78 @@ struct ChainGauge {
   source_height: u64,
 }
 
+/// Point-in-time height progress for one chain.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChainProgress {
+  pub indexed_height: u64,
+  pub source_height: u64,
+}
+
+impl ChainProgress {
+  /// Blocks behind the source head on this chain.
+  #[must_use]
+  pub const fn lag(self) -> u64 {
+    self.source_height.saturating_sub(self.indexed_height)
+  }
+
+  /// Whether the indexed head has reached the known source head.
+  #[must_use]
+  pub const fn is_synced(self) -> bool {
+    self.indexed_height >= self.source_height
+  }
+}
+
+/// Point-in-time snapshot of live indexer counters and per-chain heights.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Snapshot {
+  pub uptime_secs: u64,
+  pub blocks_indexed: u64,
+  pub transactions_indexed: u64,
+  pub events_indexed: u64,
+  pub reorgs: u64,
+  pub balance_refreshes: u64,
+  pub errors: u64,
+  pub chains: BTreeMap<ChainId, ChainProgress>,
+}
+
+impl Snapshot {
+  /// Total blocks behind source heads across all tracked chains.
+  #[must_use]
+  pub fn total_lag(&self) -> u64 {
+    self.chains.values().fold(0u64, |acc, c| acc.saturating_add(c.lag()))
+  }
+
+  /// Count of tracked chains whose indexed head has reached the source head.
+  #[must_use]
+  pub fn synced_chains(&self) -> usize {
+    self.chains.values().filter(|c| c.is_synced()).count()
+  }
+
+  /// Lowest indexed height across tracked chains.
+  #[must_use]
+  pub fn min_indexed_height(&self) -> Option<u64> {
+    self.chains.values().map(|c| c.indexed_height).min()
+  }
+
+  /// Highest indexed height across tracked chains.
+  #[must_use]
+  pub fn max_indexed_height(&self) -> Option<u64> {
+    self.chains.values().map(|c| c.indexed_height).max()
+  }
+
+  /// Highest known source head across tracked chains.
+  #[must_use]
+  pub fn max_source_height(&self) -> Option<u64> {
+    self.chains.values().map(|c| c.source_height).max()
+  }
+
+  /// Whether at least `expected_chains` chains are tracked and none lag.
+  #[must_use]
+  pub fn is_caught_up(&self, expected_chains: usize) -> bool {
+    !self.chains.is_empty() && self.chains.len() >= expected_chains && self.total_lag() == 0
+  }
+}
+
 impl Default for Metrics {
   fn default() -> Self {
     Self::new()
@@ -99,6 +171,35 @@ impl Metrics {
   #[must_use]
   pub fn reorgs(&self) -> u64 {
     self.reorgs.load(Ordering::Relaxed)
+  }
+
+  /// Captures a point-in-time snapshot of counters and per-chain heights.
+  #[must_use]
+  pub fn snapshot(&self) -> Snapshot {
+    let chains = self.chains.lock().map_or_default(|map| {
+      map
+        .iter()
+        .map(|(&chain, g)| {
+          (
+            chain,
+            ChainProgress {
+              indexed_height: g.indexed_height,
+              source_height: g.source_height,
+            },
+          )
+        })
+        .collect()
+    });
+    Snapshot {
+      uptime_secs: self.started.elapsed().as_secs(),
+      blocks_indexed: self.blocks_indexed.load(Ordering::Relaxed),
+      transactions_indexed: self.transactions_indexed.load(Ordering::Relaxed),
+      events_indexed: self.events_indexed.load(Ordering::Relaxed),
+      reorgs: self.reorgs.load(Ordering::Relaxed),
+      balance_refreshes: self.balance_refreshes.load(Ordering::Relaxed),
+      errors: self.errors.load(Ordering::Relaxed),
+      chains,
+    }
   }
 
   /// Renders all indexer counters and gauges in Prometheus 0.0.4 text format.
@@ -206,6 +307,31 @@ mod tests {
     assert!(text.contains("indexer_errors_total 1\n"));
     assert!(text.contains("indexer_chain_head_height{chain=\"0\"} 75\n"));
     assert!(text.contains("indexer_chain_lag_blocks{chain=\"0\"} 25\n"));
+  }
+
+  #[test]
+  fn snapshot_reports_lag_and_caught_up_state() {
+    let m = Metrics::new();
+    m.record_source_head(ChainId(0), 100);
+    m.record_source_head(ChainId(1), 100);
+    m.record_commit(ChainId(0), 100, 12, 30, 100);
+    m.record_commit(ChainId(1), 80, 5, 10, 80);
+
+    let snap = m.snapshot();
+    assert_eq!(snap.blocks_indexed, 180);
+    assert_eq!(snap.transactions_indexed, 17);
+    assert_eq!(snap.events_indexed, 40);
+    assert_eq!(snap.synced_chains(), 1);
+    assert_eq!(snap.total_lag(), 20);
+    assert_eq!(snap.min_indexed_height(), Some(80));
+    assert_eq!(snap.max_indexed_height(), Some(100));
+    assert!(!snap.is_caught_up(2));
+
+    m.record_commit(ChainId(1), 20, 2, 4, 100);
+    let snap = m.snapshot();
+    assert_eq!(snap.synced_chains(), 2);
+    assert_eq!(snap.total_lag(), 0);
+    assert!(snap.is_caught_up(2));
   }
 
   #[test]

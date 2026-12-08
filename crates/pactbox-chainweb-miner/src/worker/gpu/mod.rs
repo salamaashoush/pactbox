@@ -19,6 +19,7 @@ use wgpu::BufferUsages as U;
 
 use super::{Job, Stop, Worker, WorkerError};
 use crate::log::Logger;
+use crate::ui;
 
 /// How long a dispatch should take.
 const DISPATCH_TARGET: Duration = Duration::from_millis(40);
@@ -29,6 +30,8 @@ const PER_INVOCATION: [u32; 3] = [8, 32, 128];
 const TRIAL: Duration = Duration::from_millis(150);
 /// How long the creation time stands before the clock is read again.
 const ROUND: Duration = Duration::from_secs(1);
+/// How often live hashrate stats are reported during a long solve.
+const REPORT_INTERVAL: Duration = Duration::from_secs(15);
 /// The parameters' size: ten 16-byte rows.
 const PARAMS: u64 = 160;
 
@@ -69,6 +72,27 @@ pub fn adapters() -> Vec<wgpu::Adapter> {
     .collect()
 }
 
+/// Structured summary of a detected GPU adapter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdapterInfo {
+  pub index: usize,
+  pub name: String,
+  pub backend: String,
+  pub device_type: String,
+}
+
+/// Structured info for `adapter` at `index`.
+#[must_use]
+pub fn adapter_info(index: usize, adapter: &wgpu::Adapter) -> AdapterInfo {
+  let info = adapter.get_info();
+  AdapterInfo {
+    index,
+    name: info.name,
+    backend: format!("{:?}", info.backend),
+    device_type: format!("{:?}", info.device_type),
+  }
+}
+
 /// An adapter's name and backend, for the log.
 #[must_use]
 pub fn describe(adapter: &wgpu::Adapter) -> String {
@@ -89,6 +113,8 @@ struct Device {
   per_invocation: u32,
   /// Workgroups per dispatch, as tuned so far.
   groups: u32,
+  /// Best tuned hashes/s observed at startup.
+  tuned_rate: u128,
 }
 
 #[derive(Debug)]
@@ -161,6 +187,7 @@ impl Gpu {
       workgroup: first,
       per_invocation: PER_INVOCATION[0],
       groups: 64,
+      tuned_rate: 0,
     };
     let log = log.tagged(name.clone());
     d.tune_kernel(&module, &sizes, &log)?;
@@ -175,6 +202,28 @@ impl Gpu {
   #[must_use]
   pub fn name(&self) -> &str {
     &self.name
+  }
+
+  /// Hashes per second measured while tuning the compute kernel at startup.
+  #[must_use]
+  pub fn tuned_rate(&self) -> u128 {
+    self.device.lock().unwrap_or_else(PoisonError::into_inner).tuned_rate
+  }
+
+  /// Tuned compute workgroup size.
+  #[must_use]
+  pub fn workgroup(&self) -> u32 {
+    self.device.lock().unwrap_or_else(PoisonError::into_inner).workgroup
+  }
+
+  /// Tuned nonces per GPU invocation.
+  #[must_use]
+  pub fn per_invocation(&self) -> u32 {
+    self
+      .device
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .per_invocation
   }
 
   /// Searches `work` from `base` for `count` dispatches at most; the
@@ -225,6 +274,8 @@ impl Worker for Gpu {
     let mut work = job.work.clone();
     let mut base = self.start;
     let began = Instant::now();
+    let mut last_report = began;
+    let mut last_tried = 0u64;
     let mut tried = 0u64;
     while !stop.raised() {
       work.set_creation_time(now_micros());
@@ -235,12 +286,52 @@ impl Worker for Gpu {
       base = base.wrapping_add(n);
       if let Some(nonce) = found {
         work.set_nonce(nonce);
-        let ms = began.elapsed().as_millis().max(1);
-        self.log.info(format!(
-          "Solved header with {tried} attempts ({} hashes/s).",
-          u128::from(tried) * 1000 / ms
-        ));
+        let elapsed = began.elapsed();
+        let ms = elapsed.as_millis().max(1);
+        let rate = u128::from(tried) * 1000 / ms;
+        let dur = ui::format_duration(elapsed);
+        let hr = ui::format_hashrate(rate);
+        if ui::is_rich_tty() {
+          self.log.solved(format!(
+            "Solved header for {} in {} {} {} hashes ({})",
+            ui::cyan(&format!("chain {}", job.chain)),
+            ui::number(&dur),
+            ui::dim("·"),
+            ui::format_int(tried),
+            ui::green(&hr),
+          ));
+        } else {
+          self.log.solved(format!(
+            "Solved header for chain {} in {dur} ({tried} hashes, {hr})",
+            job.chain
+          ));
+        }
         return Ok(Some(work));
+      }
+      if !stop.raised() && last_report.elapsed() >= REPORT_INTERVAL {
+        let delta = tried.saturating_sub(last_tried);
+        let span = last_report.elapsed();
+        let rate = u128::from(delta) * 1000 / span.as_millis().max(1);
+        let dur = ui::format_duration(began.elapsed());
+        let hr = ui::format_hashrate(rate);
+        if ui::is_rich_tty() {
+          self.log.info(format!(
+            "{} {} {} {} {} hashes ({})",
+            ui::cyan(&format!("chain {}", job.chain)),
+            ui::dim("·"),
+            ui::number(&hr),
+            ui::dim("·"),
+            ui::format_int(tried),
+            ui::dim(&dur),
+          ));
+        } else {
+          self.log.info(format!(
+            "hashrate chain={} rate={hr} hashes={tried} elapsed={dur}",
+            job.chain
+          ));
+        }
+        last_report = Instant::now();
+        last_tried = tried;
       }
     }
     Ok(None)
@@ -347,11 +438,17 @@ impl Device {
     }
     let (rate, size, per) = best;
     let (search, digest) = pipelines(&self.gpu, module, size);
-    (self.search, self.digest, self.workgroup, self.per_invocation) = (search, digest, size, per);
+    (
+      self.search,
+      self.digest,
+      self.workgroup,
+      self.per_invocation,
+      self.tuned_rate,
+    ) = (search, digest, size, per, rate);
     self.groups = 64;
-    log.info(format!(
-      "workgroup {size}, {per} nonces an invocation: {} MH/s",
-      rate / 1_000_000
+    log.debug(format!(
+      "tuned kernel: workgroup {size}, {per} nonces/invocation ({})",
+      ui::format_hashrate(rate)
     ));
     Ok(())
   }

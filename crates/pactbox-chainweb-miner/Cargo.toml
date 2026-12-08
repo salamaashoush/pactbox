@@ -20,6 +20,7 @@ path = "src/main.rs"
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 clap = { version = "4.6", features = ["derive"] }
+console = "0.16"
 jiff = "1"
 pactbox-chainweb-header.workspace = true
 pactbox-chainweb-sync = { workspace = true, features = ["native"] }

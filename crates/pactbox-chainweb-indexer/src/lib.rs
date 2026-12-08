@@ -20,12 +20,13 @@ pub mod rest;
 mod schema;
 mod source;
 pub mod supply;
+pub mod ui;
 
 pub use decode::DecodeError;
 pub use filter::{FilterError, ParamsFilter};
 pub use index::{ChainRow, IndexError};
 pub use ingest::{Config, Indexed, Indexer, Writer};
-pub use metrics::Metrics;
+pub use metrics::{ChainProgress, Metrics, Snapshot};
 pub use read::{DEFAULT_PAGE, Key, MAX_PAGE, Page, Reader, Window};
 pub use schema::SCHEMA;
 pub use source::{

@@ -22,6 +22,7 @@ async-graphql = { version = "7.2.1", default-features = false }
 async-graphql-axum = "7.2.1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 clap = { version = "4.6", features = ["derive"] }
+console = "0.16"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 pactbox-chainweb-genesis.workspace = true
 pactbox-chainweb-header.workspace = true

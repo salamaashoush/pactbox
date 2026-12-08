@@ -381,7 +381,7 @@ impl<S: Source> Writer<S> {
             Ok(n) => self.metrics.record_refresh(u64::try_from(n).unwrap_or(u64::MAX)),
             Err(e) => {
               self.metrics.record_error();
-              eprintln!("indexer: refreshing balances: {e}");
+              crate::ui::print_writer_error(&format!("refreshing balances: {e}"));
             },
           }
           self.source.changed(idle);
@@ -390,7 +390,7 @@ impl<S: Source> Writer<S> {
           self.metrics.record_error();
           let text = e.to_string();
           if text != last_error {
-            eprintln!("indexer: {text}");
+            crate::ui::print_writer_error(&text);
             last_error = text;
           }
           self.source.changed(idle);

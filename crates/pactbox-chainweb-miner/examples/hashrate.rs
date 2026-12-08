@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use pactbox_chainweb_header::Work;
 use pactbox_chainweb_miner::log::{Level, Logger};
+use pactbox_chainweb_miner::ui::{self, ColorMode, Table};
 use pactbox_chainweb_miner::worker::gpu::{Gpu, adapters, describe};
 use pactbox_chainweb_miner::worker::{Search, Stop};
 use pactbox_crypto::{Blake2sMidstate, blake2s_256};
@@ -21,12 +22,8 @@ fn work() -> Work {
   Work::new((0..286u32).map(|i| u8::try_from(i * 31 % 256).unwrap_or(0)).collect()).unwrap_or_else(|| unreachable!())
 }
 
-fn report(name: &str, hashes: u64, took: Duration) {
-  let rate = u128::from(hashes) * 1_000_000 / took.as_micros().max(1);
-  println!(
-    "{name:<44} {:>10} MH/s",
-    format!("{}.{:02}", rate / 1_000_000, rate % 1_000_000 / 10_000)
-  );
+fn rate_of(hashes: u64, took: Duration) -> u128 {
+  u128::from(hashes) * 1_000_000 / took.as_micros().max(1)
 }
 
 /// Runs `step`, which hashes and returns how many, for [`SPAN`].
@@ -40,8 +37,10 @@ fn timed(mut step: impl FnMut() -> u64) -> (u64, Duration) {
 }
 
 fn main() {
+  ui::init(ColorMode::Auto, false);
   let w = work();
   let bytes = w.as_bytes().to_vec();
+  let mut rows: Vec<(String, u128)> = Vec::new();
 
   let (n, t) = timed(|| {
     let mut b = bytes.clone();
@@ -51,7 +50,7 @@ fn main() {
     }
     4096
   });
-  report("CPU, 1 thread, whole work per nonce", n, t);
+  rows.push(("CPU, 1 thread, whole work per nonce".to_owned(), rate_of(n, t)));
 
   let mid = Blake2sMidstate::new(&bytes[..256]).unwrap_or_else(|| unreachable!());
   let (n, t) = timed(|| {
@@ -62,7 +61,7 @@ fn main() {
     }
     4096
   });
-  report("CPU, 1 thread, midstate, scalar", n, t);
+  rows.push(("CPU, 1 thread, midstate, scalar".to_owned(), rate_of(n, t)));
 
   let round = Search::new(&w, &NEVER).with(&w);
   let mut start = 0u64;
@@ -71,7 +70,7 @@ fn main() {
     start += 1 << 14;
     1 << 14
   });
-  report("CPU, 1 thread, midstate, SIMD lanes", n, t);
+  rows.push(("CPU, 1 thread, midstate, SIMD lanes".to_owned(), rate_of(n, t)));
 
   let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
   let began = Instant::now();
@@ -93,17 +92,16 @@ fn main() {
       .collect();
     handles.into_iter().map(|h| h.join().unwrap_or(0)).sum()
   });
-  report(
-    &format!("CPU, {cores} threads, midstate, SIMD lanes"),
-    total,
-    began.elapsed(),
-  );
+  rows.push((
+    format!("CPU, {cores} threads, midstate, SIMD lanes"),
+    rate_of(total, began.elapsed()),
+  ));
 
   for (i, adapter) in adapters().iter().enumerate() {
-    let gpu = match Gpu::new(&Logger::new(Level::Info), adapter, 0) {
+    let gpu = match Gpu::new(&Logger::new(Level::Error), adapter, 0) {
       Ok(g) => g,
       Err(e) => {
-        println!("GPU {i}: {e}");
+        ui::print_error(&format!("GPU {i}: {e}"));
         continue;
       },
     };
@@ -111,8 +109,24 @@ fn main() {
     let _ = gpu.search(&w, &NEVER, 0, Instant::now() + Duration::from_secs(1), &Stop::new());
     let began = Instant::now();
     match gpu.search(&w, &NEVER, 1 << 40, began + SPAN, &Stop::new()) {
-      Ok((_, tried)) => report(&format!("GPU {i}: {}", describe(adapter)), tried, began.elapsed()),
-      Err(e) => println!("GPU {i}: {e}"),
+      Ok((_, tried)) => rows.push((
+        format!("GPU {i}: {}", describe(adapter)),
+        rate_of(tried, began.elapsed()),
+      )),
+      Err(e) => ui::print_error(&format!("GPU {i}: {e}")),
+    }
+  }
+
+  if ui::is_rich_tty() {
+    ui::print_header("Hashrate Benchmark");
+    let mut table = Table::new(&["Method", "Hashrate"]).flex(0).right_align(1);
+    for (name, rate) in &rows {
+      table.row([name.clone(), ui::green(&ui::format_hashrate(*rate))]);
+    }
+    table.print();
+  } else {
+    for (name, rate) in &rows {
+      pactbox_chainweb_miner::outln!("{name}: {}", ui::format_hashrate(*rate));
     }
   }
 }

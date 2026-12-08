@@ -143,8 +143,8 @@ impl FromStr for Color {
   fn from_str(s: &str) -> Result<Self, String> {
     match s.to_lowercase().as_str() {
       "auto" => Ok(Self::Auto),
-      "true" | "on" => Ok(Self::On),
-      "false" | "off" => Ok(Self::Off),
+      "always" | "true" | "on" => Ok(Self::On),
+      "never" | "false" | "off" => Ok(Self::Off),
       _ => Err(format!("unknown color option: {s}")),
     }
   }
@@ -292,7 +292,7 @@ impl Logging {
       },
     };
     let ansi = match self.color {
-      Color::Auto => terminal,
+      Color::Auto => crate::ui::should_ansi_for_terminal(terminal),
       Color::On => true,
       Color::Off => false,
     };
@@ -302,7 +302,12 @@ impl Logging {
         .with(tracing_subscriber::fmt::layer().with_writer(writer).with_ansi(ansi))
         .try_init(),
       Format::Json => registry
-        .with(tracing_subscriber::fmt::layer().json().with_writer(writer))
+        .with(
+          tracing_subscriber::fmt::layer()
+            .json()
+            .with_ansi(false)
+            .with_writer(writer),
+        )
         .try_init(),
     };
     installed.map_err(|e| e.to_string())

@@ -1,13 +1,13 @@
-//! The log, as chainweb-mining-client writes it to standard output: the
-//! time, the level and the stack of tags in brackets, oldest first,
-//! colored when standard output is a terminal.
+//! Mining log writer: structured semantic output (`✓`/`✗`/`!`/`·`) on
+//! interactive human terminals, and crisp, zero-ANSI, line-oriented logs on
+//! pipes, CI, `NO_COLOR`, and coding-agent sessions.
 
 use std::fmt;
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 use std::str::FromStr;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
-static COLOR: LazyLock<bool> = LazyLock::new(|| std::io::stdout().is_terminal());
+use crate::ui;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
@@ -75,25 +75,12 @@ impl Logger {
   }
 
   pub fn log(&self, level: Level, message: impl fmt::Display) {
-    if !self.enabled(level) {
-      return;
-    }
-    let time = jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.6fZ");
-    let (name, code) = match level {
-      Level::Debug => ("Debug", 94),
-      Level::Info => ("Info ", 93),
-      Level::Warn => ("Warn ", 95),
-      Level::Error => ("Error", 91),
-    };
-    let tags: Vec<String> = self.tags.iter().map(|t| paint(32, t)).collect();
-    let line = format!(
-      "{} {} [{}] {message}\n",
-      paint(36, &time.to_string()),
-      paint(code, name),
-      tags.join("|")
-    );
-    // A log line that cannot be written is dropped; mining goes on.
-    let _ = std::io::stdout().lock().write_all(line.as_bytes());
+    self.emit(level, false, &message.to_string());
+  }
+
+  /// Logs a solved block / solution event (`✓` on rich TTY, `Info` line off-TTY).
+  pub fn solved(&self, message: impl fmt::Display) {
+    self.emit(Level::Info, true, &message.to_string());
   }
 
   pub fn error(&self, message: impl fmt::Display) {
@@ -111,12 +98,98 @@ impl Logger {
   pub fn debug(&self, message: impl fmt::Display) {
     self.log(Level::Debug, message);
   }
+
+  fn emit(&self, level: Level, solved: bool, message: &str) {
+    if !self.enabled(level) {
+      return;
+    }
+    let now = jiff::Timestamp::now();
+    let line = self.format_line(now, level, solved, message, ui::is_rich_tty());
+    // A log line that cannot be written is dropped; mining goes on.
+    let _ = std::io::stdout().lock().write_all(line.as_bytes());
+  }
+
+  pub(crate) fn format_line(
+    &self,
+    now: jiff::Timestamp,
+    level: Level,
+    solved: bool,
+    message: &str,
+    rich: bool,
+  ) -> String {
+    if rich {
+      let time = ui::dim(&now.strftime("%H:%M:%S").to_string());
+      let glyph = if solved {
+        ui::glyph_ok()
+      } else {
+        match level {
+          Level::Error => ui::glyph_fail(),
+          Level::Warn => ui::glyph_warn(),
+          Level::Info | Level::Debug => ui::glyph_info(),
+        }
+      };
+      let tag_part = if self.tags.is_empty() {
+        String::new()
+      } else {
+        format!("{}{}{} ", ui::dim("["), ui::cyan(&self.tags.join(" · ")), ui::dim("]"))
+      };
+      let body = match level {
+        Level::Error => ui::red(message),
+        Level::Warn => ui::yellow(message),
+        Level::Debug => ui::dim(message),
+        Level::Info => message.to_owned(),
+      };
+      format!("{time} {glyph} {tag_part}{body}\n")
+    } else {
+      let time = now.strftime("%Y-%m-%dT%H:%M:%S%.6fZ");
+      let name = match level {
+        Level::Debug => "Debug",
+        Level::Info => "Info ",
+        Level::Warn => "Warn ",
+        Level::Error => "Error",
+      };
+      if self.tags.is_empty() {
+        format!("{time} {name} {message}\n")
+      } else {
+        format!("{time} {name} [{}] {message}\n", self.tags.join("|"))
+      }
+    }
+  }
 }
 
-fn paint(code: u8, text: &str) -> String {
-  if *COLOR {
-    format!("\x1b[{code}m{text}\x1b[0m")
-  } else {
-    text.to_owned()
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn plain_lines_have_no_ansi_and_preserve_structure() {
+    let ts = jiff::Timestamp::from_second(1_700_000_000).expect("timestamp");
+    let root = Logger::new(Level::Debug);
+    let plain = root.format_line(ts, Level::Info, false, "hello", false);
+    assert!(!plain.contains('\x1b'));
+    assert!(plain.contains("Info  hello\n"), "{plain}");
+
+    let tagged = root.tagged("Thread 0").tagged("cpu");
+    let line = tagged.format_line(ts, Level::Warn, false, "slow", false);
+    assert!(!line.contains('\x1b'));
+    assert!(line.contains("Warn  [Thread 0|cpu] slow\n"), "{line}");
+  }
+
+  #[test]
+  fn rich_lines_use_semantic_glyphs() {
+    let ts = jiff::Timestamp::from_second(1_700_000_000).expect("timestamp");
+    let log = Logger::new(Level::Debug).tagged("cpu");
+    let ok = log.format_line(ts, Level::Info, true, "Solved block on chain 0", true);
+    assert!(ok.contains('✓'), "{ok}");
+    assert!(ok.contains("Solved block on chain 0"), "{ok}");
+
+    let err = log.format_line(ts, Level::Error, false, "connection refused", true);
+    assert!(err.contains('✗'), "{err}");
+
+    let warn = log.format_line(ts, Level::Warn, false, "retrying", true);
+    assert!(warn.contains('!'), "{warn}");
+
+    let info = log.format_line(ts, Level::Info, false, "mining", true);
+    assert!(info.contains('·'), "{info}");
   }
 }

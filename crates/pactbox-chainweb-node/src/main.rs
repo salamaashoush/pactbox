@@ -15,16 +15,20 @@
 //! `pactbox-chainweb-node compact [flags]`: compacts a stopped node's store as
 //! chainweb-node's `compact` tool compacts its databases.
 
+mod present;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 use pactbox_chainweb_header::{BlockHash, BlockHeader, Cut};
 use pactbox_chainweb_mempool::Limits;
-use pactbox_chainweb_node::config::{Config, Loaded, Overrides};
+use pactbox_chainweb_node::config::{Color, Config, Format, Handle, Loaded, Overrides};
+use pactbox_chainweb_node::ui::{self, ColorMode};
 use pactbox_chainweb_node::{
   ChainProvider, Divergence, FollowError, Follower, InNode, IndexerService, Metrics, MiningConfig, Node, NodeConfig,
   P2p, P2pConfig, Progress, Running, Services, Shadow, Start, local_api, read_queries,
@@ -35,6 +39,10 @@ use pactbox_chainweb_store::{ForkPruning, Retention, Store, consensus_final};
 use pactbox_chainweb_sync::{CutHashes, Dial, Http, Https, NetworkId, NodeApi, PeerDb, PeerInfo, RestSource};
 use pactbox_chainweb_version::ChainwebVersion;
 
+/// True once structured JSON logging has been installed on stderr, so human
+/// plain-text errors are not mixed into a JSON stderr stream.
+static JSON_STDERR: AtomicBool = AtomicBool::new(false);
+
 /// How long to wait before asking again once no peer is ahead, as
 /// Chainweb's cut sync pulls every two seconds.
 const POLL: Duration = Duration::from_secs(2);
@@ -42,8 +50,22 @@ const POLL: Duration = Duration::from_secs(2);
 const NO_PEER_ROUNDS: u32 = 10;
 
 #[derive(Parser)]
-#[command(name = "pactbox-chainweb-node", about = "A Chainweb node")]
+#[command(
+  name = "pactbox-chainweb-node",
+  version,
+  about = "Chainweb node: follow peers, validate blocks, mine, and serve Chainweb APIs",
+  styles = ui::clap_styles(),
+  max_term_width = 100
+)]
 struct Cli {
+  /// When to use terminal colors: auto, always, or never.
+  #[arg(long, value_enum, global = true, value_name = "WHEN", help_heading = "Global")]
+  color: Option<ColorMode>,
+
+  /// Suppress startup banners and incidental status summaries.
+  #[arg(short, long, global = true, help_heading = "Global")]
+  quiet: bool,
+
   #[command(subcommand)]
   command: Command,
 }
@@ -109,37 +131,103 @@ enum Command {
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
 
+/// Inspects raw argv for an explicit `--color` choice so `clap` help/errors
+/// obey `--color` and stay ANSI-free inside coding-agent PTYs.
+fn clap_color_choice() -> Option<clap::ColorChoice> {
+  let mut args = std::env::args_os().skip(1);
+  let mut found = None;
+  while let Some(arg) = args.next() {
+    let Some(text) = arg.to_str() else { continue };
+    if text == "--" {
+      break;
+    }
+    let val = if let Some(v) = text.strip_prefix("--color=") {
+      Some(v.to_owned())
+    } else if text == "--color" {
+      args.next().and_then(|v| v.into_string().ok())
+    } else {
+      None
+    };
+    if let Some(v) = val {
+      found = match v.to_ascii_lowercase().as_str() {
+        "always" | "true" | "on" => Some(clap::ColorChoice::Always),
+        "never" | "false" | "off" => Some(clap::ColorChoice::Never),
+        "auto" => None,
+        _ => found,
+      };
+    }
+  }
+  found.or_else(|| ui::in_agent_session().then_some(clap::ColorChoice::Never))
+}
+
+fn parse_cli() -> Cli {
+  let mut cmd = Cli::command();
+  if let Some(choice) = clap_color_choice() {
+    cmd = cmd.color(choice);
+  }
+  let matches = cmd.get_matches();
+  match Cli::from_arg_matches(&matches) {
+    Ok(cli) => cli,
+    Err(err) => err.exit(),
+  }
+}
+
+fn report_error(msg: &str) {
+  if !JSON_STDERR.load(Ordering::Relaxed) {
+    ui::print_error(msg);
+  }
+}
+
 fn main() -> ExitCode {
-  let result = match Cli::parse().command {
+  let cli = parse_cli();
+  let color_override = cli.color.map(Color::from);
+  ui::init(cli.color.unwrap_or(ColorMode::Auto), cli.quiet);
+  let result = match cli.command {
     Command::Follow {
-      config,
+      mut config,
       from,
       max_height,
       http_peers,
-    } => configured(&config, |l| follow(&l.config, from, max_height, http_peers)),
-    Command::Run { config, launch } => configured(&config, |l| run(l, &launch, None)),
-    Command::Shadow { config, launch, shadow } => configured(&config, |l| run(l, &launch, Some(&shadow))),
+    } => {
+      config.color = color_override;
+      configured(&config, cli.quiet, |l| follow(&l.config, from, max_height, http_peers))
+    },
+    Command::Run { mut config, launch } => {
+      config.color = color_override;
+      configured(&config, cli.quiet, |l| run(l, &launch, None))
+    },
+    Command::Shadow {
+      mut config,
+      launch,
+      shadow,
+    } => {
+      config.color = color_override;
+      configured(&config, cli.quiet, |l| run(l, &launch, Some(&shadow)))
+    },
     Command::Compact {
-      config,
+      mut config,
       no_compact_pact,
       compact_blocks,
       compact_transaction_index,
       depth,
-    } => configured(&config, |l| {
-      compact(
-        &l.config,
-        no_compact_pact,
-        compact_blocks,
-        compact_transaction_index,
-        depth,
-      )
-    }),
+    } => {
+      config.color = color_override;
+      configured(&config, cli.quiet, |l| {
+        compact(
+          &l.config,
+          no_compact_pact,
+          compact_blocks,
+          compact_transaction_index,
+          depth,
+        )
+      })
+    },
   };
   match result {
     Ok(()) => ExitCode::SUCCESS,
     Err(e) => {
       tracing::error!(target: "node", "{e}");
-      eprintln!("error: {e}");
+      report_error(&e.to_string());
       ExitCode::FAILURE
     },
   }
@@ -147,13 +235,18 @@ fn main() -> ExitCode {
 
 /// Loads the configuration and, unless it is to be printed, installs the
 /// logger and runs `f` with it.
-fn configured(overrides: &Overrides, f: impl FnOnce(&Loaded) -> Outcome) -> Outcome {
+fn configured(overrides: &Overrides, quiet: bool, f: impl FnOnce(&Loaded) -> Outcome) -> Outcome {
   let loaded = Loaded::load(overrides)?;
   if overrides.print_config {
     print!("{}", loaded.print());
     return Ok(());
   }
+  ui::init(ColorMode::from(loaded.config.logging.color), quiet);
   loaded.config.logging.install()?;
+  JSON_STDERR.store(
+    loaded.config.logging.format == Format::Json && loaded.config.logging.handle == Handle::Stderr,
+    Ordering::Relaxed,
+  );
   for key in &loaded.unknown {
     tracing::warn!(target: "node", "configuration key {key} is not one of chainweb-node's: ignored");
   }
@@ -233,6 +326,7 @@ fn follow(config: &Config, from: Option<u64>, max_height: Option<u64>, http_peer
   let version = version_of(config)?;
   let data = data_of(config)?;
   let peers = peers_of(config, &version);
+  let peer_count = peers.entries().len();
   let store = Store::open(&data, version.clone())?;
   let start = if store.stored_cut()?.is_some() || !store.cut()?.is_empty() {
     Start::Stored
@@ -242,8 +336,10 @@ fn follow(config: &Config, from: Option<u64>, max_height: Option<u64>, http_peer
     Start::Tip
   };
   let mut follower = Follower::start(&store, Dialler::new(&version, http_peers), peers, start)?;
-  tracing::info!(target: "cut", "starting at {} ({start:?})", describe(follower.cut()));
-  follow_cuts(&mut follower, max_height, None, None, |_| Ok(Vec::new()))
+  let start_desc = format!("{} ({start:?})", describe(follower.cut()));
+  present::print_follow_banner(&version, config, &data, &start_desc, max_height, peer_count, http_peers);
+  tracing::info!(target: "cut", "starting at {start_desc}");
+  follow_cuts(config, &mut follower, max_height, None, None, |_| Ok(Vec::new()))
 }
 
 /// How `run` starts beyond the configuration.
@@ -390,13 +486,14 @@ fn open_p2p(config: P2pConfig, version: &ChainwebVersion, peers: PeerDb) -> Resu
 
 /// Prunes stale forks before anything else opens the store, as
 /// chainweb-node does at start.
-fn prune_at_start(data: &Path, version: &ChainwebVersion, mode: ForkPruning) -> Outcome {
+fn prune_at_start(config: &Config, data: &Path, version: &ChainwebVersion, mode: ForkPruning) -> Outcome {
   if mode == ForkPruning::None {
     return Ok(());
   }
   tracing::info!(target: "node", "start pruning databases ({mode})");
   let dropped = Store::open(data, version.clone())?.prune_forks(mode, now())?;
   tracing::info!(target: "node", "finished pruning databases: {dropped} block headers deleted");
+  present::print_prune_summary(config, mode, dropped);
   Ok(())
 }
 
@@ -457,20 +554,29 @@ fn start_point(
   Ok((from, resumed))
 }
 
+fn p2p_banner_info(p2p: &P2p) -> Result<(std::net::SocketAddr, String, Option<String>), Box<dyn std::error::Error>> {
+  Ok((
+    p2p.address()?,
+    p2p.peer_id().to_string(),
+    p2p.me().map(ToString::to_string),
+  ))
+}
+
 fn run(loaded: &Loaded, start: &Launch, shadow: Option<&ShadowArgs>) -> Outcome {
   let config = &loaded.config;
   let version = version_of(config)?;
   config.payload_providers.validate(&version)?;
   let data = data_of(config)?;
-  prune_at_start(&data, &version, config.prune)?;
+  prune_at_start(config, &data, &version, config.prune)?;
   let peers = peers_of(config, &version);
   let metrics = Metrics::new();
   let mut services = services(loaded, &version, &data)?;
   let address = std::net::SocketAddr::new(config.service.interface, config.service.port);
   if services.mining.is_some() && peers.entries().is_empty() {
-    return mine_alone(config, &data, version, peers, services, &metrics);
+    return mine_alone(config, &data, &version, peers, services, &metrics);
   }
   let mut p2p = open_p2p(p2p_config(config, &data, start.http_peers), &version, peers)?;
+  let (p2p_addr, peer_id, announced) = p2p_banner_info(&p2p)?;
   metrics.watch_peers(p2p.peers());
   let offered = p2p.offered();
   let version_name = version.name.clone();
@@ -505,6 +611,22 @@ fn run(loaded: &Loaded, start: &Launch, shadow: Option<&ShadowArgs>) -> Outcome 
   services.p2p = Some(server);
   let running = Running::start_services(init, listener, AccessLog::Stdout, services)?;
   network.start(&Https::new(&version_name))?;
+  present::print_node_banner(&present::NodeBanner {
+    version: &version,
+    config,
+    data: &data,
+    service_addr: running.address(),
+    p2p_addr,
+    peer_id: &peer_id,
+    announced: announced.as_deref(),
+    standalone: false,
+    shadow: shadow.map(|s| present::ShadowSummary {
+      reference: &s.reference,
+      every: s.every,
+      polls: s.polls,
+      locals: s.locals.len(),
+    }),
+  });
   tracing::info!(target: "node", "serving the service API at http://{}", running.address());
   running.advance(follower.cut().clone())?;
   let mut watch = match shadow {
@@ -512,6 +634,7 @@ fn run(loaded: &Loaded, start: &Launch, shadow: Option<&ShadowArgs>) -> Outcome 
     None => None,
   };
   follow_cuts(
+    config,
     &mut follower,
     start.max_height,
     offered.as_ref(),
@@ -529,21 +652,27 @@ fn run(loaded: &Loaded, start: &Launch, shadow: Option<&ShadowArgs>) -> Outcome 
     },
   )?;
   if let (Some(w), Some(max)) = (&mut watch, start.max_height) {
-    while !w.shadow.reached(max) {
-      let progressed: Vec<Progress> = running.progressed().collect();
-      for p in &progressed {
-        report(p);
-      }
-      w.round(&progressed)?;
-      std::thread::sleep(POLL);
-    }
-    tracing::info!(target: "shadow", "compared up to height {max}: {}", w.totals());
-    return Ok(());
+    return finish_shadow(config, &running, w, max);
   }
   tracing::info!(target: "node", "following stopped; serving until stopped");
   loop {
     report(&running.progress()?);
   }
+}
+
+fn finish_shadow(config: &Config, running: &Running, watch: &mut Watch, max: u64) -> Outcome {
+  while !watch.shadow.reached(max) {
+    let progressed: Vec<Progress> = running.progressed().collect();
+    for p in &progressed {
+      report(p);
+    }
+    watch.round(&progressed)?;
+    std::thread::sleep(POLL);
+  }
+  let totals = watch.totals();
+  tracing::info!(target: "shadow", "compared up to height {max}: {totals}");
+  present::print_shadow_done(config, max, &totals);
+  Ok(())
 }
 
 /// The shadow's rounds while the node runs.
@@ -599,7 +728,7 @@ impl Watch {
     }
     for d in &found {
       tracing::error!(target: "shadow", "divergence: {d}");
-      eprintln!("divergence: {d}");
+      report_error(&format!("divergence: {d}"));
     }
     Err(format!("{} divergences from the reference after {}", found.len(), self.totals()).into())
   }
@@ -668,16 +797,18 @@ fn importing_init(
 fn mine_alone(
   config: &Config,
   data: &Path,
-  version: ChainwebVersion,
+  version: &ChainwebVersion,
   peers: PeerDb,
   mut services: Services,
   metrics: &Arc<Metrics>,
 ) -> Outcome {
-  let p2p = open_p2p(p2p_config(config, data, true), &version, peers)?;
+  let p2p = open_p2p(p2p_config(config, data, true), version, peers)?;
+  let (p2p_addr, peer_id, announced) = p2p_banner_info(&p2p)?;
   metrics.watch_peers(p2p.peers());
   let https = Https::new(&version.name);
   let init = {
     let data = data.to_owned();
+    let version = version.clone();
     let node_config = node_config(config, &version, &data, metrics)?;
     move || -> Result<Node, String> {
       let store = Store::open(&data, version).map_err(|e| e.to_string())?;
@@ -694,6 +825,17 @@ fn mine_alone(
   services.p2p = Some(server);
   let running = Running::start_services(init, listener, AccessLog::Stdout, services)?;
   network.start(&https)?;
+  present::print_node_banner(&present::NodeBanner {
+    version,
+    config,
+    data,
+    service_addr: running.address(),
+    p2p_addr,
+    peer_id: &peer_id,
+    announced: announced.as_deref(),
+    standalone: true,
+    shadow: None,
+  });
   tracing::info!(target: "node", "mining alone; serving the service API at http://{}", running.address());
   loop {
     report(&running.progress()?);
@@ -716,9 +858,11 @@ fn compact(
   if let Some(d) = depth {
     retention.depth = d;
   }
+  present::print_compact_banner(&version, config, &data, retention);
   let store = Store::open(&data, version)?;
   let node = Node::open(store, Box::new(now))?;
-  match node.compact(retention)? {
+  let result = node.compact(retention)?;
+  match &result {
     None => {
       tracing::info!(target: "node", "not enough history to compact {} blocks deep", retention.depth);
     },
@@ -732,6 +876,7 @@ fn compact(
       c.transactions
     ),
   }
+  present::print_compact_result(config, retention, result.as_ref());
   Ok(())
 }
 
@@ -776,6 +921,7 @@ fn take_back<D: Dial>(follower: &mut Follower<'_, D>, refused: Vec<BlockHash>) -
 /// Cuts peers put (`offered`) are taken between rounds, and wake the
 /// follower while it waits for peers to move.
 fn follow_cuts<D: Dial + Sync>(
+  config: &Config,
   follower: &mut Follower<'_, D>,
   max_height: Option<u64>,
   offered: Option<&Receiver<CutHashes>>,
@@ -864,17 +1010,35 @@ fn follow_cuts<D: Dial + Sync>(
       Err(e) => return Err(e.into()),
     }
   }
-  let requests = follower.requests();
+  let elapsed = began.elapsed();
+  log_follow_done(config, elapsed, headers, payloads, follower.requests());
+  Ok(())
+}
+
+fn log_follow_done(
+  config: &Config,
+  elapsed: Duration,
+  headers: u64,
+  payloads: u64,
+  requests: pactbox_chainweb_sync::Requests,
+) {
+  let rate = per_second(headers, elapsed);
   tracing::info!(
     target: "cut",
-    "done in {:.1?}: {headers} headers and {payloads} payloads stored, {} requests sent ({} refused), {} headers/s, {} requests/s",
-    began.elapsed(),
+    "done in {elapsed:.1?}: {headers} headers and {payloads} payloads stored, {} requests sent ({} refused), {rate} headers/s, {} requests/s",
     requests.sent,
     requests.refused,
-    per_second(headers, began.elapsed()),
-    per_second(requests.sent, began.elapsed()),
+    per_second(requests.sent, elapsed),
   );
-  Ok(())
+  present::print_follow_done(
+    config,
+    elapsed,
+    headers,
+    payloads,
+    requests.sent,
+    requests.refused,
+    &rate,
+  );
 }
 
 fn describe(cut: &Cut) -> String {

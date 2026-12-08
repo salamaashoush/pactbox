@@ -389,7 +389,7 @@ impl Session {
     self.retarget(&job, &log);
     log.info(format!("got valid share; nonce2: {nonce2:x}; nonce: {nonce:x}"));
     if work.meets(&job.target) {
-      log.info(format!("solved block: nonce2: {nonce2:x}; nonce: {nonce:x}"));
+      log.solved(format!("solved block: nonce2: {nonce2:x}; nonce: {nonce:x}"));
       let mut result = job.result.lock().unwrap_or_else(PoisonError::into_inner);
       if result.is_none() {
         *result = Some(nonce);

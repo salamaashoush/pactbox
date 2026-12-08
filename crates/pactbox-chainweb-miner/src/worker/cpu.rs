@@ -24,11 +24,14 @@ use pactbox_crypto::{BLAKE2S_LANES, Blake2sMidstate, block_words};
 
 use super::{Job, Stop, Worker, WorkerError};
 use crate::log::Logger;
+use crate::ui;
 
 /// Nonces a thread takes at once.
 const BATCH: u64 = 1 << 16;
 /// How long the creation time stands before the clock is read again.
 const ROUND: Duration = Duration::from_secs(1);
+/// How often live hashrate stats are reported during a long solve.
+const REPORT_INTERVAL: Duration = Duration::from_secs(15);
 
 pub struct Cpu {
   log: Logger,
@@ -53,6 +56,8 @@ impl Worker for Cpu {
     let found = Mutex::new(None);
     let done = AtomicBool::new(false);
     let began = Instant::now();
+    let mut last_report = began;
+    let mut last_tried = 0u64;
     let mut work = job.work.clone();
     while !stop.raised() {
       work.set_creation_time(now_micros());
@@ -74,15 +79,60 @@ impl Worker for Cpu {
       if let Some(nonce) = *found.lock().unwrap_or_else(PoisonError::into_inner) {
         work.set_nonce(nonce);
         let tried = cursor.load(Ordering::Relaxed);
-        let secs = began.elapsed().as_millis().max(1);
-        self.log.info(format!(
-          "Solved header with {tried} attempts ({} hashes/s).",
-          u128::from(tried) * 1000 / secs
-        ));
+        let elapsed = began.elapsed();
+        let ms = elapsed.as_millis().max(1);
+        let rate = u128::from(tried) * 1000 / ms;
+        log_cpu_solved(&self.log, job.chain, tried, rate, elapsed);
         return Ok(Some(work));
+      }
+      if !stop.raised() && last_report.elapsed() >= REPORT_INTERVAL {
+        let tried = cursor.load(Ordering::Relaxed);
+        let delta = tried.saturating_sub(last_tried);
+        let span = last_report.elapsed();
+        let rate = u128::from(delta) * 1000 / span.as_millis().max(1);
+        log_cpu_hashrate(&self.log, job.chain, tried, rate, began.elapsed());
+        last_report = Instant::now();
+        last_tried = tried;
       }
     }
     Ok(None)
+  }
+}
+
+fn log_cpu_solved(log: &Logger, chain: pactbox_chainweb_version::ChainId, tried: u64, rate: u128, elapsed: Duration) {
+  let dur = ui::format_duration(elapsed);
+  let hr = ui::format_hashrate(rate);
+  if ui::is_rich_tty() {
+    log.solved(format!(
+      "Solved header for {} in {} {} {} hashes ({})",
+      ui::cyan(&format!("chain {chain}")),
+      ui::number(&dur),
+      ui::dim("·"),
+      ui::format_int(tried),
+      ui::green(&hr),
+    ));
+  } else {
+    log.solved(format!(
+      "Solved header for chain {chain} in {dur} ({tried} hashes, {hr})"
+    ));
+  }
+}
+
+fn log_cpu_hashrate(log: &Logger, chain: pactbox_chainweb_version::ChainId, tried: u64, rate: u128, elapsed: Duration) {
+  let dur = ui::format_duration(elapsed);
+  let hr = ui::format_hashrate(rate);
+  if ui::is_rich_tty() {
+    log.info(format!(
+      "{} {} {} {} {} hashes ({})",
+      ui::cyan(&format!("chain {chain}")),
+      ui::dim("·"),
+      ui::number(&hr),
+      ui::dim("·"),
+      ui::format_int(tried),
+      ui::dim(&dur),
+    ));
+  } else {
+    log.info(format!("hashrate chain={chain} rate={hr} hashes={tried} elapsed={dur}"));
   }
 }
 

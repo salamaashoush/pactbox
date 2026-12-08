@@ -22,61 +22,63 @@ use super::{Config, Rule, interface};
 pub struct Overrides {
   /// A configuration file, YAML or JSON; may be repeated, later files
   /// laid over earlier ones.
-  #[arg(long = "config-file")]
+  #[arg(long = "config-file", help_heading = "Configuration")]
   pub config_files: Vec<PathBuf>,
   /// Print the configuration and exit.
-  #[arg(long)]
+  #[arg(long, help_heading = "Configuration")]
   pub print_config: bool,
 
   /// The network: mainnet01, testnet04, testnet06, development,
   /// recap-development, or the Chainweb Revolution branch's
   /// evm-development or evm-testnet.
-  #[arg(short = 'v', long = "chainweb-version")]
+  #[arg(short = 'v', long = "chainweb-version", help_heading = "Configuration")]
   pub chainweb_version: Option<String>,
   /// Where the node keeps its store.
-  #[arg(long = "database-directory")]
+  #[arg(long = "database-directory", help_heading = "Configuration")]
   pub database_directory: Option<PathBuf>,
 
   /// The host name or address peers reach the node at, which it announces;
   /// without one the node asks its peers which host they see.
-  #[arg(long = "p2p-hostname")]
+  #[arg(long = "p2p-hostname", help_heading = "P2P Networking")]
   pub p2p_hostname: Option<String>,
-  #[arg(long)]
+  #[arg(long, help_heading = "P2P Networking")]
   pub p2p_port: Option<u16>,
   /// The interface the P2P API listens on: `*`, `*6` or an address.
-  #[arg(long)]
+  #[arg(long, help_heading = "P2P Networking")]
   pub p2p_interface: Option<String>,
-  #[arg(long)]
+  #[arg(long, help_heading = "P2P Networking")]
   pub p2p_max_session_count: Option<usize>,
   /// The most peers the peer database grows to.
-  #[arg(long = "p2p-max-peer-count")]
+  #[arg(long = "p2p-max-peer-count", help_heading = "P2P Networking")]
   pub p2p_max_peer_count: Option<usize>,
   /// How long a P2P session lasts, in seconds.
-  #[arg(long)]
+  #[arg(long, help_heading = "P2P Networking")]
   pub p2p_session_timeout: Option<u64>,
   /// A known peer, `[<peer id>@]<host>:<port>`; may be repeated.
-  #[arg(long = "known-peer-info")]
+  #[arg(long = "known-peer-info", help_heading = "P2P Networking")]
   pub known_peers: Vec<String>,
   #[arg(
     long,
     num_args = 0,
     default_missing_value = "true",
-    overrides_with = "disable_ignore_bootstrap_nodes"
+    overrides_with = "disable_ignore_bootstrap_nodes",
+    help_heading = "P2P Networking"
   )]
   pub enable_ignore_bootstrap_nodes: Option<bool>,
   #[arg(
     long,
     num_args = 0,
     default_missing_value = "false",
-    overrides_with = "enable_ignore_bootstrap_nodes"
+    overrides_with = "enable_ignore_bootstrap_nodes",
+    help_heading = "P2P Networking"
   )]
   pub disable_ignore_bootstrap_nodes: Option<bool>,
 
   /// The service API's port.
-  #[arg(long = "service-port")]
+  #[arg(long = "service-port", help_heading = "Service API")]
   pub service_port: Option<u16>,
   /// The interface the service API listens on: `*`, `*6` or an address.
-  #[arg(long = "service-interface")]
+  #[arg(long = "service-interface", help_heading = "Service API")]
   pub service_interface: Option<String>,
 
   /// Serve the mining API, priming blocks for the configured miners.
@@ -84,34 +86,36 @@ pub struct Overrides {
     long,
     num_args = 0,
     default_missing_value = "true",
-    overrides_with = "disable_mining_coordination"
+    overrides_with = "disable_mining_coordination",
+    help_heading = "Mining"
   )]
   pub enable_mining_coordination: Option<bool>,
   #[arg(
     long,
     num_args = 0,
     default_missing_value = "false",
-    overrides_with = "enable_mining_coordination"
+    overrides_with = "enable_mining_coordination",
+    help_heading = "Mining"
   )]
   pub disable_mining_coordination: Option<bool>,
   /// A miner's public key, hex: the miner is `k:` and the key; may be
   /// repeated, each a miner.
-  #[arg(long = "mining-public-key")]
+  #[arg(long = "mining-public-key", help_heading = "Mining")]
   pub mining_public_keys: Vec<String>,
   /// Work handed out and not solved within five minutes, beyond which
   /// work requests are refused.
-  #[arg(long)]
+  #[arg(long, help_heading = "Mining")]
   pub mining_request_limit: Option<usize>,
-  #[arg(long)]
+  #[arg(long, help_heading = "Mining")]
   pub mining_update_stream_limit: Option<usize>,
   /// Seconds an update stream stays open.
-  #[arg(long)]
+  #[arg(long, help_heading = "Mining")]
   pub mining_update_stream_timeout: Option<u64>,
   /// Microseconds between refills of primed blocks.
-  #[arg(long)]
+  #[arg(long, help_heading = "Mining")]
   pub mining_payload_refresh_delay: Option<u64>,
   /// Hold back the vote for the next fork number.
-  #[arg(long)]
+  #[arg(long, help_heading = "Mining")]
   pub mining_target_fork_override: bool,
   /// Mine in the node, for testing networks: blocks for the node's own
   /// miner, as the in-node schedule wants them. Needs mining coordination.
@@ -119,37 +123,39 @@ pub struct Overrides {
     long,
     num_args = 0,
     default_missing_value = "true",
-    overrides_with = "disable_node_mining"
+    overrides_with = "disable_node_mining",
+    help_heading = "Mining"
   )]
   pub enable_node_mining: Option<bool>,
   #[arg(
     long,
     num_args = 0,
     default_missing_value = "false",
-    overrides_with = "enable_node_mining"
+    overrides_with = "enable_node_mining",
+    help_heading = "Mining"
   )]
   pub disable_node_mining: Option<bool>,
   /// The in-node miner's public key, hex: the miner is `k:` and the key.
-  #[arg(long)]
+  #[arg(long, help_heading = "Mining")]
   pub node_mining_public_key: Option<String>,
   /// Microseconds the in-node miner waits for more transactions after
   /// the first.
-  #[arg(long)]
+  #[arg(long, help_heading = "Mining")]
   pub node_mining_batch_period: Option<u64>,
   /// Blocks the in-node miner adds after the one that takes a
   /// transaction in.
-  #[arg(long)]
+  #[arg(long, help_heading = "Mining")]
   pub node_mining_confirmations: Option<u64>,
   /// Microseconds between the in-node miner's rounds of confirmations.
-  #[arg(long)]
+  #[arg(long, help_heading = "Mining")]
   pub node_mining_confirmation_period: Option<u64>,
   /// Microseconds without blocks or transactions before the in-node
   /// miner adds a block on every chain anyway; 0 for never.
-  #[arg(long)]
+  #[arg(long, help_heading = "Mining")]
   pub node_mining_idle_period: Option<u64>,
   /// The least microseconds between two of the in-node miner's blocks of
   /// one round.
-  #[arg(long)]
+  #[arg(long, help_heading = "Mining")]
   pub node_mining_cooldown: Option<u64>,
 
   /// Serve the header and block update streams.
@@ -157,68 +163,74 @@ pub struct Overrides {
     long,
     num_args = 0,
     default_missing_value = "true",
-    overrides_with = "no_header_stream"
+    overrides_with = "no_header_stream",
+    help_heading = "Service API"
   )]
   pub header_stream: Option<bool>,
   #[arg(
     long,
     num_args = 0,
     default_missing_value = "false",
-    overrides_with = "header_stream"
+    overrides_with = "header_stream",
+    help_heading = "Service API"
   )]
   pub no_header_stream: Option<bool>,
   #[arg(
     long,
     num_args = 0,
     default_missing_value = "true",
-    overrides_with = "disable_tx_reintro"
+    overrides_with = "disable_tx_reintro",
+    help_heading = "Mempool & Consensus"
   )]
   pub enable_tx_reintro: Option<bool>,
   #[arg(
     long,
     num_args = 0,
     default_missing_value = "false",
-    overrides_with = "enable_tx_reintro"
+    overrides_with = "enable_tx_reintro",
+    help_heading = "Mempool & Consensus"
   )]
   pub disable_tx_reintro: Option<bool>,
   #[arg(
     long,
     num_args = 0,
     default_missing_value = "true",
-    overrides_with = "disable_mempool_p2p"
+    overrides_with = "disable_mempool_p2p",
+    help_heading = "Mempool & Consensus"
   )]
   pub enable_mempool_p2p: Option<bool>,
   #[arg(
     long,
     num_args = 0,
     default_missing_value = "false",
-    overrides_with = "enable_mempool_p2p"
+    overrides_with = "enable_mempool_p2p",
+    help_heading = "Mempool & Consensus"
   )]
   pub disable_mempool_p2p: Option<bool>,
-  #[arg(long)]
+  #[arg(long, help_heading = "Mempool & Consensus")]
   pub mempool_p2p_max_session_count: Option<usize>,
   /// Seconds a mempool session lasts.
-  #[arg(long)]
+  #[arg(long, help_heading = "Mempool & Consensus")]
   pub mempool_p2p_session_timeout: Option<u64>,
   /// Seconds between mempool syncs with a peer.
-  #[arg(long)]
+  #[arg(long, help_heading = "Mempool & Consensus")]
   pub mempool_p2p_poll_interval: Option<u64>,
-  #[arg(long)]
+  #[arg(long, help_heading = "Mempool & Consensus")]
   pub block_gas_limit: Option<u64>,
-  #[arg(long)]
+  #[arg(long, help_heading = "Mempool & Consensus")]
   pub min_gas_price: Option<String>,
   /// The deepest reorganisation the node follows.
-  #[arg(long)]
+  #[arg(long, help_heading = "Mempool & Consensus")]
   pub reorg_limit: Option<u64>,
   /// `True` or `False`: limit how long a `/local` call runs.
-  #[arg(long, value_parser = haskell_bool)]
+  #[arg(long, value_parser = haskell_bool, help_heading = "Service API")]
   pub enable_local_timeout: Option<bool>,
   /// Microseconds a `/local` call may run once limited.
-  #[arg(long, allow_negative_numbers = true)]
+  #[arg(long, allow_negative_numbers = true, help_heading = "Service API")]
   pub local_timeout: Option<i64>,
 
   /// Prune stale forks at start: none, headers, headers-checked or full.
-  #[arg(long)]
+  #[arg(long, help_heading = "Mempool & Consensus")]
   pub prune_chain_database: Option<ForkPruning>,
 
   /// Serve the backup API.
@@ -226,18 +238,20 @@ pub struct Overrides {
     long,
     num_args = 0,
     default_missing_value = "true",
-    overrides_with = "disable_backup_api"
+    overrides_with = "disable_backup_api",
+    help_heading = "Backup & Indexer"
   )]
   pub enable_backup_api: Option<bool>,
   #[arg(
     long,
     num_args = 0,
     default_missing_value = "false",
-    overrides_with = "enable_backup_api"
+    overrides_with = "enable_backup_api",
+    help_heading = "Backup & Indexer"
   )]
   pub disable_backup_api: Option<bool>,
   /// Where backups go; by default `backups` in the database directory.
-  #[arg(long)]
+  #[arg(long, help_heading = "Backup & Indexer")]
   pub backup_directory: Option<PathBuf>,
 
   /// Index the chain and serve the Kadena GraphQL API on `/graphql`.
@@ -245,92 +259,108 @@ pub struct Overrides {
     long,
     num_args = 0,
     default_missing_value = "true",
-    overrides_with = "disable_indexer"
+    overrides_with = "disable_indexer",
+    help_heading = "Backup & Indexer"
   )]
   pub enable_indexer: Option<bool>,
   #[arg(
     long,
     num_args = 0,
     default_missing_value = "false",
-    overrides_with = "enable_indexer"
+    overrides_with = "enable_indexer",
+    help_heading = "Backup & Indexer"
   )]
   pub disable_indexer: Option<bool>,
   /// The index; by default `index.sqlite` in the database directory.
-  #[arg(long)]
+  #[arg(long, help_heading = "Backup & Indexer")]
   pub indexer_database: Option<PathBuf>,
   /// The lowest height indexed; by default the `pact5` fork's.
-  #[arg(long)]
+  #[arg(long, help_heading = "Backup & Indexer")]
   pub indexer_floor: Option<u64>,
   /// Serve chainweb-data's endpoints (`/txs/...`, `/stats`) from the index.
   #[arg(
     long,
     num_args = 0,
     default_missing_value = "true",
-    overrides_with = "disable_indexer_rest"
+    overrides_with = "disable_indexer_rest",
+    help_heading = "Backup & Indexer"
   )]
   pub enable_indexer_rest: Option<bool>,
   #[arg(
     long,
     num_args = 0,
     default_missing_value = "false",
-    overrides_with = "enable_indexer_rest"
+    overrides_with = "enable_indexer_rest",
+    help_heading = "Backup & Indexer"
   )]
   pub disable_indexer_rest: Option<bool>,
 
   /// Minimal payload provider default redeem chain.
-  #[arg(long)]
+  #[arg(long, help_heading = "Payload Providers")]
   pub default_redeem_chain: Option<u32>,
   /// Minimal payload provider default redeem account (base64url).
-  #[arg(long)]
+  #[arg(long, help_heading = "Payload Providers")]
   pub default_redeem_account: Option<String>,
   /// Enable EVM payload providers (embedded reth by default) on all EVM chains
   /// of the selected network.
-  #[arg(long, num_args = 0, default_missing_value = "true", overrides_with = "disable_evm")]
+  #[arg(
+    long,
+    num_args = 0,
+    default_missing_value = "true",
+    overrides_with = "disable_evm",
+    help_heading = "Payload Providers"
+  )]
   pub enable_evm: Option<bool>,
   /// Disable all EVM payload providers at runtime (follow EVM headers only).
-  #[arg(long, num_args = 0, default_missing_value = "false", overrides_with = "enable_evm")]
+  #[arg(
+    long,
+    num_args = 0,
+    default_missing_value = "false",
+    overrides_with = "enable_evm",
+    help_heading = "Payload Providers"
+  )]
   pub disable_evm: Option<bool>,
   /// External EVM Engine API URI for a chain: `<chain>=<uri>` (repeatable;
   /// empty URI selects embedded reth).
-  #[arg(long = "evm-engine")]
+  #[arg(long = "evm-engine", help_heading = "Payload Providers")]
   pub evm_engines: Vec<String>,
   /// EVM Engine API JWT secret: `<hex>` (all EVM chains) or `<chain>=<hex>` (repeatable).
-  #[arg(long = "evm-jwt-secret")]
+  #[arg(long = "evm-jwt-secret", help_heading = "Payload Providers")]
   pub evm_jwt_secrets: Vec<String>,
   /// EVM miner address: `<0xaddr>` (all EVM chains) or `<chain>=<0xaddr>` (repeatable).
-  #[arg(long = "evm-miner-address")]
+  #[arg(long = "evm-miner-address", help_heading = "Payload Providers")]
   pub evm_miner_addresses: Vec<String>,
   /// D4 validation policy for EVM chains: `strict` (default) or `compat`.
-  #[arg(long)]
+  #[arg(long, help_heading = "Payload Providers")]
   pub evm_validation: Option<String>,
   /// HTTP JSON-RPC listen address for an embedded reth chain: `<chain>=<ip:port>` (repeatable).
-  #[arg(long = "evm-http-rpc")]
+  #[arg(long = "evm-http-rpc", help_heading = "Payload Providers")]
   pub evm_http_rpcs: Vec<String>,
   /// devp2p listen port for an embedded reth chain: `<chain>=<port>` (repeatable).
-  #[arg(long = "evm-devp2p-port")]
+  #[arg(long = "evm-devp2p-port", help_heading = "Payload Providers")]
   pub evm_devp2p_ports: Vec<String>,
   /// devp2p bootnode enode for an embedded reth chain: `<chain>=<enode>` (repeatable).
-  #[arg(long = "evm-bootnode")]
+  #[arg(long = "evm-bootnode", help_heading = "Payload Providers")]
   pub evm_bootnodes: Vec<String>,
 
   /// quiet, error, warn, info or debug.
-  #[arg(long)]
+  #[arg(long, help_heading = "Logging")]
   pub log_level: Option<Level>,
   /// stdout, stderr or file:<path>.
-  #[arg(long)]
+  #[arg(long, help_heading = "Logging")]
   pub log_handle: Option<Handle>,
   /// text or json.
-  #[arg(long)]
+  #[arg(long, help_heading = "Logging")]
   pub log_format: Option<Format>,
-  /// auto, true or false.
-  #[arg(long)]
+  /// Color override populated from the global `--color` flag.
+  #[arg(skip)]
   pub color: Option<Color>,
   /// `component:<component>:<level>`: the component's messages above the
   /// level are dropped; may be repeated.
-  #[arg(long = "log-filter-rule")]
+  #[arg(long = "log-filter-rule", help_heading = "Logging")]
   pub log_filter_rules: Vec<Rule>,
   /// The level of components no rule names.
-  #[arg(long)]
+  #[arg(long, help_heading = "Logging")]
   pub log_filter_default: Option<Level>,
 }
 

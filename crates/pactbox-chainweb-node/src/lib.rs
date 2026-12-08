@@ -17,6 +17,7 @@ mod provider;
 mod rest;
 mod serve;
 mod shadow;
+pub mod ui;
 mod worker;
 
 pub use follow::{FollowError, Follower, Round, Start};
