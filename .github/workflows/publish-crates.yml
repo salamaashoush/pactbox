@@ -1,0 +1,127 @@
+name: Publish Rust crates to crates.io
+
+# Publishes the publishable PactBox workspace crates to crates.io in dependency
+# order on a `v*` version tag. Manual `workflow_dispatch` runs a dry-run
+# verification without publishing unless `publish` is set to true.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish remaining workspace crates to crates.io (default false runs dry-run only)"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-crates-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUSTUP_MAX_RETRIES: 10
+
+jobs:
+  verify-and-publish:
+    name: Verify & publish workspace crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install clang for RocksDB builds
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang libclang-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry + target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify tag matches Cargo workspace version
+        run: |
+          WS_VER=$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p;}' Cargo.toml | head -n1)
+          echo "Workspace version: $WS_VER"
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG_VER="${GITHUB_REF_NAME#v}"
+            if [ "$TAG_VER" != "$WS_VER" ]; then
+              echo "::error::git tag v$TAG_VER does not match Cargo.toml workspace version $WS_VER"
+              exit 1
+            fi
+          fi
+
+      - name: Dry-run package verification
+        run: cargo publish --workspace --dry-run --locked
+
+      - name: Publish workspace to crates.io (tag push or publish=true, rate-limit aware)
+        if: github.event_name == 'push' || inputs.publish == true
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import datetime, email.utils, os, re, subprocess, sys, time
+
+          if not os.environ.get("CARGO_REGISTRY_TOKEN"):
+              print("CARGO_REGISTRY_TOKEN is not set; skipping crates.io publish.")
+              sys.exit(0)
+
+          excluded = []
+          for attempt in range(1, 60):
+              cmd = ["cargo", "publish", "--workspace", "--locked", "--no-verify"]
+              for ex in excluded:
+                  cmd.extend(["--exclude", ex])
+              print(f"=== cargo publish attempt {attempt} (excluded={len(excluded)}) ===", flush=True)
+              proc = subprocess.Popen(
+                  cmd,
+                  stdout=subprocess.PIPE,
+                  stderr=subprocess.STDOUT,
+                  text=True,
+              )
+              buf = []
+              for line in proc.stdout:
+                  sys.stdout.write(line)
+                  sys.stdout.flush()
+                  buf.append(line)
+              rc = proc.wait()
+              if rc == 0:
+                  print("All workspace crates published cleanly!", flush=True)
+                  sys.exit(0)
+              output = "".join(buf)
+              already = re.findall(r"crate ([a-zA-Z0-9_-]+)@[^\s]+ already exists", output)
+              if already:
+                  added = False
+                  for name in already:
+                      if name not in excluded:
+                          excluded.append(name)
+                          added = True
+                  if added:
+                      print(f"Skipping already-published crates: {already}", flush=True)
+                      continue
+              if "429 Too Many Requests" in output or "published too many" in output:
+                  for uploaded in re.findall(r"Uploaded ([a-zA-Z0-9_-]+) v", output):
+                      if uploaded not in excluded:
+                          excluded.append(uploaded)
+                  m = re.search(r"Please try again after ([^\n]+? GMT)", output)
+                  wait_s = 160
+                  if m:
+                      try:
+                          target = email.utils.parsedate_to_datetime(m.group(1))
+                          now = datetime.datetime.now(datetime.timezone.utc)
+                          wait_s = max(30, min(660, int((target - now).total_seconds()) + 12))
+                      except Exception:
+                          pass
+                  print(f"crates.io rate limit hit; sleeping {wait_s}s before resuming...", flush=True)
+                  time.sleep(wait_s)
+                  continue
+              print(f"cargo publish failed with non-rate-limit exit {rc}", flush=True)
+              sys.exit(rc)
+          print("Exceeded maximum crates.io rate-limit retries", flush=True)
+          sys.exit(1)
+          PY

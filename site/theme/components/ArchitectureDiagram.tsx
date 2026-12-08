@@ -25,8 +25,8 @@ const BOTTOM_TARGETS = [
   },
   {
     name: 'Native EVM Chains',
-    badge: 'reth v2.11.0',
-    detail: 'Embedded reth v2.11.0 · JSON-RPC 2.0 · 0x420 SPV',
+    badge: 'reth v2.12.1',
+    detail: 'Embedded reth v2.12.1 · JSON-RPC 2.0 · 0x420 SPV',
     accent: 'cyan' as const,
   },
   {

@@ -7,21 +7,61 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0)"
-        required: true
+        description: "Release tag (e.g. v0.1.0; defaults to v<workspace version>)"
+        required: false
         type: string
+      publish:
+        description: "Publish GitHub Release, npm packages, and Homebrew tap (default false runs dry-run)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
   id-token: write
+  attestations: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
 
 jobs:
+  verify-version:
+    name: Verify release version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Cargo workspace version matches tag
+        id: ver
+        run: |
+          WS_VER=$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p;}' Cargo.toml | head -n1)
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            TAG_VER="${TAG#v}"
+            if [ "$TAG_VER" != "$WS_VER" ]; then
+              echo "::error::git tag $TAG does not match Cargo.toml workspace version $WS_VER"
+              exit 1
+            fi
+          else
+            TAG="${{ inputs.tag }}"
+            if [ -z "$TAG" ]; then
+              TAG="v${WS_VER}"
+            fi
+          fi
+          echo "version=${WS_VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Release version=${WS_VER}, tag=${TAG}"
+
   binaries:
     name: Build binaries (${{ matrix.target }})
+    needs: verify-version
     strategy:
       fail-fast: false
       matrix:
@@ -85,7 +125,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p dist/bin dist/napi
+          mkdir -p dist/bin dist/napi dist/bundle/bin
           BIN_DIR="target/${{ matrix.target }}/production"
           NAPI_DIR="target/${{ matrix.target }}/release"
 
@@ -98,6 +138,7 @@ jobs:
             cp "$BIN_DIR/$src" "$stage/$name"
             chmod +x "$stage/$name"
             tar -C "$stage" -czf "dist/bin/${name}-${{ matrix.target }}.tar.gz" "$name"
+            cp "$stage/$name" "dist/bundle/bin/$name"
           }
 
           pack_bin "pact" "pact"
@@ -105,6 +146,9 @@ jobs:
           pack_bin "pactbox-chainweb-miner" "pactbox-chainweb-miner"
           pack_bin "pactbox-chainweb-indexer" "pactbox-chainweb-indexer"
           pack_bin "pactup" "pactup"
+
+          # Unified archive carrying all five binaries for Homebrew and single-archive installs.
+          tar -C dist/bundle -czf "dist/bin/pactbox-${{ matrix.target }}.tar.gz" bin
 
           cp "$NAPI_DIR/${{ matrix.napi_prefix }}pactbox_runtime_node.${{ matrix.napi_ext }}" \
             "dist/napi/pactbox-runtime-${{ matrix.target }}.node"
@@ -115,7 +159,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path dist/bin, dist/napi | Out-Null
+          New-Item -ItemType Directory -Force -Path dist/bin, dist/napi, dist/bundle/bin | Out-Null
           $binDir = "target/${{ matrix.target }}/production"
           $napiDir = "target/${{ matrix.target }}/release"
 
@@ -125,6 +169,7 @@ jobs:
             New-Item -ItemType Directory -Force -Path $stage | Out-Null
             Copy-Item "$binDir/$src.exe" "$stage/$name.exe"
             Compress-Archive -Path "$stage/$name.exe" -DestinationPath "dist/bin/$name-${{ matrix.target }}.zip" -Force
+            Copy-Item "$stage/$name.exe" "dist/bundle/bin/$name.exe"
           }
 
           Pack-Bin "pact" "pact"
@@ -132,6 +177,8 @@ jobs:
           Pack-Bin "pactbox-chainweb-miner" "pactbox-chainweb-miner"
           Pack-Bin "pactbox-chainweb-indexer" "pactbox-chainweb-indexer"
           Pack-Bin "pactup" "pactup"
+
+          Compress-Archive -Path "dist/bundle/bin" -DestinationPath "dist/bin/pactbox-${{ matrix.target }}.zip" -Force
 
           Copy-Item "$napiDir/pactbox_runtime_node.dll" "dist/napi/pactbox-runtime-${{ matrix.target }}.node"
           Copy-Item "$napiDir/pactbox_toolchain_node.dll" "dist/napi/pactbox-toolchain-${{ matrix.target }}.node"
@@ -144,6 +191,7 @@ jobs:
 
   editors:
     name: Package VS Code extension
+    needs: verify-version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -163,7 +211,7 @@ jobs:
 
   npm-packages:
     name: Build and publish npm packages
-    needs: binaries
+    needs: [verify-version, binaries]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -199,7 +247,8 @@ jobs:
           just wallets-check
           just test-packages-check
           just unplugin-check
-      - name: Publish packages to npm when NPM_TOKEN is configured
+      - name: Publish packages to npm (tag push or publish=true)
+        if: github.event_name == 'push' || inputs.publish == true
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
@@ -228,20 +277,28 @@ jobs:
             packages/unplugin/dist \
             packages/create-pactbox-app/dist; do
             if [ -f "$dir/package.json" ]; then
-              npm publish "$dir" --access public --provenance
+              NAME=$(node -p "require('./$dir/package.json').name")
+              VER=$(node -p "require('./$dir/package.json').version")
+              if npm view "${NAME}@${VER}" version >/dev/null 2>&1; then
+                echo "Skipping ${NAME}@${VER} (already published)"
+              else
+                echo "Publishing ${NAME}@${VER}"
+                npm publish "$dir" --access public --provenance
+              fi
             fi
           done
 
   publish-release:
-    name: Publish GitHub Release & SHA256SUMS
-    needs: [binaries, editors]
+    name: Checksums, Homebrew formula & GitHub Release
+    needs: [verify-version, binaries, editors]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
-      - name: Generate SHA256SUMS
+      - name: Collect release files & generate SHA256SUMS
         working-directory: artifacts
         run: |
           set -euo pipefail
@@ -251,9 +308,108 @@ jobs:
           cd release-files
           sha256sum * | sort -k2 > SHA256SUMS
           cat SHA256SUMS
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
+      - name: Generate Homebrew formula (pactbox.rb)
+        env:
+          VERSION: ${{ needs.verify-version.outputs.version }}
+          TAG: ${{ needs.verify-version.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          sha_of() { grep "  $1\$" artifacts/release-files/SHA256SUMS | awk '{print $1}'; }
+          SHA_MAC_ARM=$(sha_of "pactbox-aarch64-apple-darwin.tar.gz")
+          SHA_MAC_X64=$(sha_of "pactbox-x86_64-apple-darwin.tar.gz")
+          SHA_LIN_ARM=$(sha_of "pactbox-aarch64-unknown-linux-gnu.tar.gz")
+          SHA_LIN_X64=$(sha_of "pactbox-x86_64-unknown-linux-gnu.tar.gz")
+
+          cat > artifacts/release-files/pactbox.rb <<EOF
+          class Pactbox < Formula
+            desc "Independent Rust Pact 5 compiler, VM, formal verifier, ZK/Midnight toolchain, and Chainweb + EVM node stack"
+            homepage "https://github.com/${REPO}"
+            version "${VERSION}"
+            license "BSD-3-Clause"
+
+            on_macos do
+              if Hardware::CPU.arm?
+                url "https://github.com/${REPO}/releases/download/${TAG}/pactbox-aarch64-apple-darwin.tar.gz"
+                sha256 "${SHA_MAC_ARM}"
+              else
+                url "https://github.com/${REPO}/releases/download/${TAG}/pactbox-x86_64-apple-darwin.tar.gz"
+                sha256 "${SHA_MAC_X64}"
+              end
+            end
+
+            on_linux do
+              if Hardware::CPU.arm?
+                url "https://github.com/${REPO}/releases/download/${TAG}/pactbox-aarch64-unknown-linux-gnu.tar.gz"
+                sha256 "${SHA_LIN_ARM}"
+              else
+                url "https://github.com/${REPO}/releases/download/${TAG}/pactbox-x86_64-unknown-linux-gnu.tar.gz"
+                sha256 "${SHA_LIN_X64}"
+              end
+            end
+
+            def install
+              bin.install "bin/pact"
+              bin.install "bin/pactup"
+              bin.install "bin/chainweb-node"
+              bin.install "bin/pactbox-chainweb-miner"
+              bin.install "bin/pactbox-chainweb-indexer"
+            end
+
+            test do
+              assert_match "pact", shell_output("#{bin}/pact --version")
+              assert_match "pactup", shell_output("#{bin}/pactup --version")
+            end
+          end
+          EOF
+          cat artifacts/release-files/pactbox.rb
+      - name: Generate GitHub Build Provenance Attestation
+        if: github.event_name == 'push' || inputs.publish == true
+        uses: actions/attest-build-provenance@v4
         with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
-          generate_release_notes: true
-          files: artifacts/release-files/*
+          subject-path: |
+            artifacts/release-files/*.tar.gz
+            artifacts/release-files/*.zip
+            artifacts/release-files/*.vsix
+      - name: Publish GitHub Release (tag push or publish=true)
+        if: github.event_name == 'push' || inputs.publish == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.verify-version.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/release-files/* --clobber
+          else
+            gh release create "$TAG" artifacts/release-files/* \
+              --title "PactBox ${TAG}" \
+              --generate-notes
+          fi
+      - name: Update Homebrew tap (tag push or publish=true)
+        if: github.event_name == 'push' || inputs.publish == true
+        env:
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || format('{0}/homebrew-tap', github.repository_owner) }}
+          TAG: ${{ needs.verify-version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "$HOMEBREW_TAP_DEPLOY_KEY" ] && [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "No Homebrew tap credentials configured; skipping tap update."
+            exit 0
+          fi
+          if [ -n "$HOMEBREW_TAP_DEPLOY_KEY" ]; then
+            KEY_FILE=$(mktemp)
+            trap 'rm -f "$KEY_FILE"' EXIT
+            printf '%s\n' "$HOMEBREW_TAP_DEPLOY_KEY" > "$KEY_FILE"
+            chmod 600 "$KEY_FILE"
+            export GIT_SSH_COMMAND="ssh -i $KEY_FILE -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+            git clone "git@github.com:${HOMEBREW_TAP_REPO}.git" tap
+          else
+            git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${HOMEBREW_TAP_REPO}.git" tap
+          fi
+          mkdir -p tap/Formula
+          cp artifacts/release-files/pactbox.rb tap/Formula/pactbox.rb
+          cd tap
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Formula/pactbox.rb
+          git diff --cached --quiet || (git commit -m "pactbox ${TAG}" && git push origin HEAD)

@@ -286,14 +286,14 @@ packages = ["marmalade-v2"]`,
     code: `# Launch 98-chain Pact + EVM devnet with Post-Quantum Chainweb33
 pact devnet start --evm --post-quantum
 
-# Or run a full production Chainweb node with embedded reth v2.11.0
+# Or run a full production Chainweb node with embedded reth v2.12.1
 pactbox-chainweb-node run \\
   --chainweb-version evm-development \\
   --database-directory ./data/chainweb`,
     terminalCmd: 'pact devnet status',
     terminalLines: [
       { text: '  ✓ 98 chains (0-19 Pact, 20-24 EVM, 25-97 Minimal) · EVM RPC /evm/20 · SLH-DSA q: active', tone: 'pass' },
-      { text: '  ✓ service API http://127.0.0.1:1848 · embedded stock reth v2.11.0 ready', tone: 'accent' },
+      { text: '  ✓ service API http://127.0.0.1:1848 · embedded stock reth v2.12.1 ready', tone: 'accent' },
     ],
   },
 ];
@@ -464,7 +464,7 @@ evm       = "pactbox-evm-wasm"         # isolated browser EVM simulator`,
     eyebrow: 'Surface 04 · Consensus & Indexing',
     title: 'Chainweb Infrastructure',
     drawerTitle: 'Production multi-chain Pact + EVM nodes, GPU/Stratum miners, and GraphQL indexers.',
-    tagline: 'pactbox-chainweb-node, pactbox-chainweb-miner, pactbox-chainweb-indexer, reth v2.11.0',
+    tagline: 'pactbox-chainweb-node, pactbox-chainweb-miner, pactbox-chainweb-indexer, reth v2.12.1',
     description:
       'Operate validating mainnet01, testnet04, testnet06, and hybrid Pact + EVM networks with native Rust binaries. Backed by RocksDB 10.4.2 with Haskell SQLite snapshot import, GPU/Stratum mining, and a real-time GraphQL + REST indexer.',
     highlights: [
@@ -473,7 +473,7 @@ evm       = "pactbox-evm-wasm"         # isolated browser EVM simulator`,
         detail: 'Matches chainweb-node 3.2.1 headers, payloads, SPV proofs, and REST APIs.',
       },
       {
-        title: 'Embedded reth v2.11.0',
+        title: 'Embedded reth v2.12.1',
         detail: '21-field Prague EVM headers, 0x420 SHA-512/256 precompile, and cross-chain SPV.',
       },
       {
@@ -1008,10 +1008,10 @@ export const CHAINWEB_CARDS: readonly ChainwebCard[] = [
   {
     id: 'hybrid-evm',
     binary: 'pactbox-chainweb-reth',
-    badge: 'Pact + EVM · reth v2.11.0',
+    badge: 'Pact + EVM · reth v2.12.1',
     title: 'Hybrid Pact & EVM Execution',
     summary:
-      'Braids 20 Pact chains with native EVM chains powered by embedded stock reth v2.11.0, full JSON-RPC 2.0, and trustless cross-chain SPV proofs.',
+      'Braids 20 Pact chains with native EVM chains powered by embedded stock reth v2.12.1, full JSON-RPC 2.0, and trustless cross-chain SPV proofs.',
     specs: [
       '21-field Prague EVM header & RLP/SPV codecs',
       '0x420 SHA-512/256 precompile for Pact SPV',

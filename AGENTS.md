@@ -125,7 +125,7 @@ owner rather than adding a copy.
   header/RLP/Merkle/SPV codecs, chain specs, `ExecutionEngine` trait,
   external HTTP+JWT Engine API client (`engine-client`), and pure-Rust
   wasm-capable EVM simulator + JSON-RPC 2.0 (`sim`): `pactbox-chainweb-evm`. The embedded
-  stock `reth v2.11.0` execution engine (host only, behind
+  stock `reth v2.12.1` execution engine (host only, behind
   `pactbox-chainweb-node`'s `evm` feature): `pactbox-chainweb-reth`. Running commands, coinbase and genesis transactions
   as Chainweb does, fork-guarded flags, rewards, the `Engine` trait and
   the block `Executor` (validating blocks and building them to mine), a

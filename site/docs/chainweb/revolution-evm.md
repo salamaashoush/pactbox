@@ -1,6 +1,6 @@
 ---
 title: "Revolution EVM (98 Chains & reth)"
-description: "Run Chainweb Revolution's 98-chain d4k4 topology (evm-development and evm-testnet) with embedded stock reth v2.11.0, external HTTP+JWT Engine API clients, the pure-Rust evm2 simulator, 0x420 SHA-512/256 precompile, and EVM cross-chain SPV proofs."
+description: "Run Chainweb Revolution's 98-chain d4k4 topology (evm-development and evm-testnet) with embedded stock reth v2.12.1, external HTTP+JWT Engine API clients, the pure-Rust evm2 simulator, 0x420 SHA-512/256 precompile, and EVM cross-chain SPV proofs."
 ---
 
 # Chainweb Revolution EVM
@@ -9,7 +9,7 @@ Chainweb Revolution decouples Chainweb consensus from execution behind a pluggab
 
 PactBox supports three EVM execution backends sharing the same 21-field Prague header/RLP/Merkle codecs and Kadena precompile rules:
 
-1. **Embedded stock `reth v2.11.0`** (`pactbox-chainweb-reth`) — runs directly inside `pactbox-chainweb-node` with zero sidecar processes.
+1. **Embedded stock `reth v2.12.1`** (`pactbox-chainweb-reth`) — runs directly inside `pactbox-chainweb-node` with zero sidecar processes.
 2. **External HTTP+JWT Engine API** (`pactbox-chainweb-evm`, `engine-client` feature) — connects `pactbox-chainweb-node` to any external Engine API client (`reth`, `geth`, etc.).
 3. **Pure-Rust `evm2` simulator** (`pactbox-chainweb-evm` `sim` feature & `pactbox-evm-wasm`) — powers instant local `pact devnet start --evm` and the lazy-loaded browser Playground EVM simulator with standard Ethereum JSON-RPC 2.0.
 
@@ -34,7 +34,7 @@ flowchart TB
   Cut --> EVM["Chains 20–24: EVM Provider (5 Chains)<br/>evm-development: 1789..1793 · evm-testnet: 5920..5924"]
   Cut --> Minimal["Chains 25–97: Minimal Provider<br/>(73 Lightweight Chains · Redeem Target)"]
 
-  EVM --> Embedded["Embedded stock reth v2.11.0<br/>(pactbox-chainweb-reth · Default)"]
+  EVM --> Embedded["Embedded stock reth v2.12.1<br/>(pactbox-chainweb-reth · Default)"]
   EVM --> External["External Engine API (HTTP + HS256 JWT)<br/>(pactbox-chainweb-evm :: HttpEngineClient)"]
   EVM --> Sim["Pure-Rust evm2 Simulator<br/>(pact devnet --evm &amp; pactbox-evm-wasm)"]
 ```
@@ -64,9 +64,9 @@ All three EVM execution engines (`pactbox-chainweb-reth`, external Kadena-patche
 | `XCHAN_REDEEM_CONTRACT` | `0x49eed2ac33f09e931bd660f0168417b9614485b6` | Native cross-chain coinbase/X-Chan redeem contract (`keccak256("/Chainweb/XChan/Redeem/")`), pre-funded with `U256::MAX`. |
 | `CREATE2_FACTORY_CONTRACT` | `0x4e59b44847b379578588920ca78fbf26c0b4956c` | Deterministic `CREATE2` deployment proxy (`evm-development`). |
 
-## Running with Embedded `reth v2.11.0`
+## Running with Embedded `reth v2.12.1`
 
-`pactbox-chainweb-node` compiles with the `evm` Cargo feature enabled by default, linking `pactbox-chainweb-reth` (stock `paradigmxyz/reth v2.11.0` with `KadenaExecutorBuilder` injecting the `0x420` precompile). Pass `--no-default-features` if you want a smaller Pact-only node binary without `reth`.
+`pactbox-chainweb-node` compiles with the `evm` Cargo feature enabled by default, linking `pactbox-chainweb-reth` (stock `paradigmxyz/reth v2.12.1` with `KadenaExecutorBuilder` injecting the `0x420` precompile). Pass `--no-default-features` if you want a smaller Pact-only node binary without `reth`.
 
 Multiple embedded EVM chains inside one `pactbox-chainweb-node` process share a single `EmbeddedRethRuntime` (one Tokio runtime and one set of Rayon pools), with tuned per-chain defaults so all five EVM chains fit comfortably in one process:
 - Per-chain MDBX virtual address-space cap: **64 GiB** (`DEFAULT_MDBX_MAX_SIZE`, down from reth's 8 TiB default)

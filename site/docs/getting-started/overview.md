@@ -78,7 +78,7 @@ The browser Playground compiles the same Rust compiler, LSP, VM, scaffolding tem
 Beyond developer tooling, **PactBox** ships a full Rust Chainweb infrastructure stack:
 
 - **`pactbox-chainweb-node`**: Syncs, validates, mines, and serves `mainnet01`, `testnet04`, `testnet06`, and `development` byte-identically to `chainweb-node 3.2.1`, with RocksDB storage and Haskell SQLite snapshot import.
-- **Chainweb Revolution EVM**: Implements the payload-provider architecture for 98-chain Revolution networks (20 Pact chains, 5 EVM chains powered by embedded stock `reth v2.11.0` or an external Engine API client, plus a pure-Rust wasm-capable EVM simulator for `pact devnet start --evm`, and 73 Minimal chains).
+- **Chainweb Revolution EVM**: Implements the payload-provider architecture for 98-chain Revolution networks (20 Pact chains, 5 EVM chains powered by embedded stock `reth v2.12.1` or an external Engine API client, plus a pure-Rust wasm-capable EVM simulator for `pact devnet start --evm`, and 73 Minimal chains).
 - **`pactbox-chainweb-miner`**: Multi-threaded CPU, WGSL GPU, and Stratum mining client.
 - **`pactbox-chainweb-indexer`**: SQLite canonical-chain indexer serving the Kadena GraphQL API (`/graphql`) and `chainweb-data` REST endpoints — embedded directly into `pact dev`, `pact devnet`, and `pactbox-chainweb-node`.
 

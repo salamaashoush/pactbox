@@ -5,13 +5,23 @@ description: Install pact and Chainweb binaries with pactup, scaffold via npx cr
 
 # Installation & Editor Setup
 
-You can adopt PactBox through three installation paths depending on your workflow:
+You can adopt PactBox through four installation paths depending on your workflow:
 
-1. **`pactup`** — the official Rust version manager for `pact`, `chainweb-node`, and `pactbox-chainweb-miner` (recommended for contract and node developers).
-2. **`npx create-pactbox-app`** — zero-global-install scaffolding for JavaScript and TypeScript teams (bundles the native toolchain via `@pactbox/toolchain`).
-3. **Cargo from source** — for contributors or custom feature flags such as embedded `reth` EVM execution.
+1. **Homebrew** — `brew install salamaashoush/tap/pactbox` (installs `pact`, `pactup`, `chainweb-node`, `pactbox-chainweb-miner`, and `pactbox-chainweb-indexer` on macOS and Linux).
+2. **`pactup`** — the Rust version manager for `pact`, `chainweb-node`, and `pactbox-chainweb-miner` (side-by-side versions and per-project pinning).
+3. **`npx create-pactbox-app`** — zero-global-install scaffolding for JavaScript and TypeScript teams (bundles the native toolchain via `@pactbox/toolchain`).
+4. **Cargo / crates.io** — `cargo install pactbox-cli` or from source for contributors and custom feature flags such as embedded `reth` EVM execution.
 
-## Option 1: Install with `pactup` (Recommended)
+## Homebrew (macOS & Linux)
+
+Install all five PactBox binaries (`pact`, `pactup`, `chainweb-node`, `pactbox-chainweb-miner`, and `pactbox-chainweb-indexer`) in one step from the tap:
+
+```bash
+brew install salamaashoush/tap/pactbox
+pact --version
+```
+
+## Option 1: Install with `pactup` (Version Manager)
 
 `pactup` downloads prebuilt release archives from GitHub (`salamaashoush/pactbox`), verifies every download against `SHA256SUMS`, and manages side-by-side versions for three tools via `--tool`:
 

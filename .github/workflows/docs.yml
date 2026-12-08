@@ -6,7 +6,7 @@ on:
     paths:
       - 'site/**'
       - 'playground/**'
-      - 'templates/**'
+      - 'crates/pactbox-project/templates/**'
       - 'packages/**'
       - 'crates/pactbox-repl/docs/**'
       - 'editors/vscode/syntaxes/pact.tmLanguage.json'
@@ -16,7 +16,7 @@ on:
     paths:
       - 'site/**'
       - 'playground/**'
-      - 'templates/**'
+      - 'crates/pactbox-project/templates/**'
       - 'packages/**'
       - 'crates/pactbox-repl/docs/**'
       - 'editors/vscode/syntaxes/pact.tmLanguage.json'
@@ -109,8 +109,7 @@ jobs:
           PLAYGROUND_PREVIEW_ORIGIN: ${{ vars.PLAYGROUND_PREVIEW_ORIGIN }}
         run: |
           (cd site && bun run build)
-          PLAYGROUND_BASE_PATH="${DOCS_BASE_PATH}playground/" \
-            (cd playground && bun run build -- --outDir ../site/doc_build/playground --emptyOutDir)
+          (cd playground && PLAYGROUND_BASE_PATH="${DOCS_BASE_PATH}playground/" bun run build -- --outDir ../site/doc_build/playground --emptyOutDir)
 
       - name: Upload Pages artifact
         if: github.event_name != 'pull_request'

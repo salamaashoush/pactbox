@@ -107,7 +107,7 @@ Every concern has one owner across the 54 workspace crates defined in `Cargo.tom
 | `pactbox-chainweb-spv` | Cross-chain SPV output proof generation and verification. |
 | `pactbox-chainweb-provider` | Consensus-to-execution payload provider seam (`ForkInfo`, `ConsensusState`, `NewPayload`) and Minimal provider. |
 | `pactbox-chainweb-evm` | Revolution EVM provider, 21-field Prague header/RLP/Merkle/SPV codecs, chain specs, HTTP+JWT `HttpEngineClient`, and pure-Rust `sim` (`evm2`) + JSON-RPC 2.0. |
-| `pactbox-chainweb-reth` | Embedded stock `reth v2.11.0` execution engine with Kadena `0x420` precompile (optional `evm` feature on node). |
+| `pactbox-chainweb-reth` | Embedded stock `reth v2.12.1` execution engine with Kadena `0x420` precompile (optional `evm` feature on node). |
 | `pactbox-chainweb-pact` | Chainweb Pact service: `applyCmd`, coinbase, genesis, fork-guarded flags, miner rewards, `Executor`, mempool pre-validation, `MiningSchedule`. |
 | `pactbox-chainweb-sync` | Block sources, node REST client (`Call` state machine), peer database, TLS with peer-id pinning, request pacing. |
 | `pactbox-chainweb-mempool` | Per-chain pending transactions, badlist, block filling, reorgs, and P2P mempool sync protocol. |
@@ -198,5 +198,5 @@ Hardware-accelerated SHA-2 (`SHA256H` / `SHA512H` on aarch64, SHA-NI on x86, 4-l
 ## Related Guides
 
 - [Chainweb Node & Operations](/chainweb/node) — RocksDB storage architecture and shadow mode.
-- [Revolution EVM](/chainweb/revolution-evm) — Pluggable payload providers and embedded `reth v2.11.0`.
+- [Revolution EVM](/chainweb/revolution-evm) — Pluggable payload providers and embedded `reth v2.12.1`.
 - [CLI Reference](/reference/cli) — All 30 `pact` and 13 `pactup` subcommands.

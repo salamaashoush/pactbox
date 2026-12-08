@@ -66,7 +66,7 @@ pactbox-chainweb-sync     block sources for replay and catch-up
 pactbox-chainweb-store    header, payload and branch stores, per-chain Pact state, replay
 pactbox-chainweb-provider payload providers: the seam, safe and final blocks, Minimal
 pactbox-chainweb-evm      EVM payload provider, header/RLP/Merkle/SPV codecs, chain specs, external Engine API client, pure-Rust wasm-capable simulator (`sim`)
-pactbox-chainweb-reth     embedded stock reth v2.11.0 execution engine (behind node's `evm` feature)
+pactbox-chainweb-reth     embedded stock reth v2.12.1 execution engine (behind node's `evm` feature)
 pactbox-chainweb-mempool  pending transactions: insert checks, block filling, reorgs, peer sync
 pactbox-chainweb-rest     Chainweb's service API over a backend: a node or the simulator
 pactbox-chainweb-node     the node: following peers, running blocks, reorgs, the binary
@@ -819,14 +819,14 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   Multi-file YAML layering lets `null` under `chainweb.payloadProviders.chain-<c>`
   disable an EVM chain (upstream `bad4d1ae` loses the disable on merge).
   In embedded mode (`pactbox-chainweb-node`, `evm` enabled by default), stock
-  `paradigmxyz/reth v2.11.0` runs in-process with `--disable-auth-server`,
+  `paradigmxyz/reth v2.12.1` runs in-process with `--disable-auth-server`,
   Kadena's `0x420` SHA-512/256 precompile added on top of
   `evm2::Precompiles::base(spec)` (preserving Osaka+ precompiles instead
   of `kadena-reth`'s Prague-only set), and persistent keep-alive payload
   jobs wrapped around `BasicPayloadJob` whose live snapshots are read via
   `PayloadBuilderHandle::best_payload` (bypassing
   `PayloadBuilderService::resolve`'s `cached_payload_rx` sticky cache).
-  Because `reth v2.11.0`'s
+  Because `reth v2.12.1`'s
   `eth_getLogs` returns an error for block numbers past the head where
   `kadena-reth` (reth 1.8.1) returns `[]`, `pactbox-chainweb-reth`'s
   in-process `logs()` checks block existence first and returns `[]` for

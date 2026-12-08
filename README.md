@@ -16,14 +16,16 @@
 - **Single-Binary Developer CLI (`pact`) & Toolchain Manager (`pactup`):** Project scaffolding (`pact new`), declarative manifest (`pact.toml`), local/remote package manager (`pact add` / `pact update` / `pact vendor`), in-process multi-chain `.repl` & JS test runner (`pact test`), live hot-redeploy dev loop (`pact dev`), resumable journaled deployments (`pact deploy`), typed TypeScript codegen (`pact codegen`), formatter (`pact fmt`), language server (`pact lsp`), and local multi-chain devnets (`pact devnet`).
 - **Formal Verification & Multi-Target ZK Compilation:** Built-in `@model` symbolic evaluator & SMT verification (`pact verify`) with counterexample replay, plus multi-target compilation (`pact build` / `pact zk`) to BN254 Groth16 circuits (with generated Pact L1 verifier modules) and Midnight `MoonIr`.
 - **TypeScript, React, Wallet & Test Ecosystem (18 npm packages):** 297 KB gzipped browser runtime (`@pactbox/wasm`, `297,356` bytes with SIMD128, under the 307,200 B budget), native Node/Bun addon (`@pactbox/node`), programmatic toolchain (`@pactbox/toolchain` & `@pactbox/toolchain-wasm`), headless wallet registry + 5 adapters + Shadow DOM UI (`@pactbox/wallet*`), declarative React hooks (`@pactbox/react`), Vitest & Rstest plugins (`@pactbox/vitest`, `@pactbox/rstest`), and Vite / Rsbuild / Rspack / webpack / Next.js integration (`@pactbox/unplugin`) with automated production secret scanning.
-- **Full Chainweb + Revolution EVM Infrastructure:** Native `pactbox-chainweb-node` (RocksDB storage, P2P TLS cut sync, mempool, SPV proofs, service & P2P REST APIs, and Revolution EVM chains backed by embedded stock `reth v2.11.0` or external Engine API), CPU/GPU/Stratum `pactbox-chainweb-miner`, and SQLite GraphQL + `chainweb-data` REST `pactbox-chainweb-indexer`.
+- **Full Chainweb + Revolution EVM Infrastructure:** Native `pactbox-chainweb-node` (RocksDB storage, P2P TLS cut sync, mempool, SPV proofs, service & P2P REST APIs, and Revolution EVM chains backed by embedded stock `reth v2.12.1` or external Engine API), CPU/GPU/Stratum `pactbox-chainweb-miner`, and SQLite GraphQL + `chainweb-data` REST `pactbox-chainweb-indexer`.
 - **Zero-Install Browser Playground & Explorer:** WebAssembly-powered browser IDE (`playground/`) with live Pact LSP, multi-chain simulation, ZK proving, isolated EVM simulator, and local block explorer (`explorer/`).
 
 ## 60-Second Quickstart
 
 ```bash
-# 1. Build the `pact` CLI from source (Rust 1.97.0+, edition 2024)
-cargo install --path crates/pactbox-cli
+# 1. Install via Homebrew (macOS & Linux: pact, pactup, chainweb-node, miner, indexer)
+brew install salamaashoush/tap/pactbox
+# or from crates.io / source (Rust 1.100.0+, edition 2024):
+# cargo install pactbox-cli
 
 # 2. Scaffold a full-stack dApp + contracts project (or use `npx create-pactbox-app my-app`)
 pact new my-app --app --template todo --framework react --bundler vite --test vitest

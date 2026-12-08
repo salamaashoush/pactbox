@@ -270,7 +270,7 @@ in its section 11; section 13 tracks the milestones and the reference's
 defects found running it. M0 to M9 are done and verified against the
 running reference (consensus primitives, `evm-*` versions, provider seam,
 Minimal provider, BlockHistory2 import, external EVM provider, embedded
-stock `reth v2.11.0`, Revolution mining, 98-chain `pact devnet --evm`,
+stock `reth v2.12.1`, Revolution mining, 98-chain `pact devnet --evm`,
 and isolated browser `pactbox-evm-wasm`); M10 (replacing API/config
 changes) waits for an upstream release (D1), and M11 (mainnet migration
 rehearsal) is deferred by owner decision.

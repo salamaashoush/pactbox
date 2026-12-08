@@ -1,11 +1,11 @@
 ---
 title: "Production Operator Runbook"
-description: "Authoritative production runbook for operating pactbox-chainweb-node, Revolution EVM (embedded reth v2.11.0 & external Engine API), pactbox-chainweb-miner, and pactbox-chainweb-indexer: sizing, systemd hardening, snapshot import, shadow cutover, hot backups, offline compaction, Prometheus alerts, and incident playbooks."
+description: "Authoritative production runbook for operating pactbox-chainweb-node, Revolution EVM (embedded reth v2.12.1 & external Engine API), pactbox-chainweb-miner, and pactbox-chainweb-indexer: sizing, systemd hardening, snapshot import, shadow cutover, hot backups, offline compaction, Prometheus alerts, and incident playbooks."
 ---
 
 # Production Operator Runbook
 
-This runbook is an end-to-end operational manual for deploying, hardening, monitoring, backing up, upgrading, and troubleshooting `pactbox-chainweb-node`, Revolution EVM (`reth v2.11.0`), `pactbox-chainweb-miner`, and `pactbox-chainweb-indexer` in production.
+This runbook is an end-to-end operational manual for deploying, hardening, monitoring, backing up, upgrading, and troubleshooting `pactbox-chainweb-node`, Revolution EVM (`reth v2.12.1`), `pactbox-chainweb-miner`, and `pactbox-chainweb-indexer` in production.
 
 For protocol internals and full flag matrices, pair this runbook with the [Chainweb Node Architecture](/chainweb/node), [Revolution EVM](/chainweb/revolution-evm), [Chainweb Miner](/chainweb/miner), and [Chainweb Indexer](/chainweb/indexer) guides.
 
@@ -23,7 +23,7 @@ flowchart TB
   subgraph Host["Internal Host / Private VPC"]
     Node -->|"13 CFs (LZ4 + Zstd)"| BlocksDB[("RocksDB 10.4.2<br/>&lt;db&gt;/blocks/")]
     Node -->|"3 CFs per Chain"| ChainDB[("RocksDB 10.4.2<br/>&lt;db&gt;/chain-&lt;id&gt;/")]
-    Node -.->|"In-Process Engine API<br/>(or HTTP+JWT :8551)"| EVM[("Embedded reth v2.11.0<br/>&lt;db&gt;/evm/chain-20..24/")]
+    Node -.->|"In-Process Engine API<br/>(or HTTP+JWT :8551)"| EVM[("Embedded reth v2.12.1<br/>&lt;db&gt;/evm/chain-20..24/")]
     Miner["pactbox-chainweb-miner<br/>(CPU / GPU / Stratum)"] <-->|"HTTP 127.0.0.1:1848<br/>/mining/{work,solved,updates}"| Node
     Indexer -->|"Polls 127.0.0.1:1848<br/>(or In-Node Backend)"| Node
     Prom["Prometheus + Alertmanager"] -->|"GET 127.0.0.1:1848/metrics"| Node
@@ -36,7 +36,7 @@ flowchart TB
 `pactbox-chainweb-node` stores both the block database (`<db>/blocks/`, **13 column families**) and every chain's Pact 5 state (`<db>/chain-<id>/`, **3 column families**: `rows`, `tx_index`, `tables`) on **RocksDB 10.4.2** (`librocksdb-sys 0.17.3+10.4.2`).
 
 - **Bounded shared RocksDB memory**: Every RocksDB instance in a `Store` (`blocks/` plus all `chain-<id>/` databases) shares a single **128 MiB** LRU block cache and a **64 MiB** `WriteBufferManager` (`RocksBudget`), with LZ4 on upper levels, Zstd on the bottommost level, and 10-bit prefix bloom filters on `rows`.
-- **Revolution EVM embedded `reth v2.11.0`**: When running 98-chain Revolution networks (`evm-testnet` or `evm-development`) with embedded `reth` on EVM chains `20–24`, all five chains share a single `EmbeddedRethRuntime` (one Tokio runtime and shared Rayon pools). Per-chain MDBX virtual address space is capped at **64 GiB** (`DEFAULT_MDBX_MAX_SIZE`), the cross-block state cache is **256 MiB** per chain (`DEFAULT_CROSS_BLOCK_CACHE_MB`, ~1.25 GiB across 5 chains), and `eth_getProof` keeps a **1,024-block** window (`DEFAULT_ETH_PROOF_WINDOW`). Each chain's MDBX store lives under `<db>/evm/chain-<id>/`.
+- **Revolution EVM embedded `reth v2.12.1`**: When running 98-chain Revolution networks (`evm-testnet` or `evm-development`) with embedded `reth` on EVM chains `20–24`, all five chains share a single `EmbeddedRethRuntime` (one Tokio runtime and shared Rayon pools). Per-chain MDBX virtual address space is capped at **64 GiB** (`DEFAULT_MDBX_MAX_SIZE`), the cross-block state cache is **256 MiB** per chain (`DEFAULT_CROSS_BLOCK_CACHE_MB`, ~1.25 GiB across 5 chains), and `eth_getProof` keeps a **1,024-block** window (`DEFAULT_ETH_PROOF_WINDOW`). Each chain's MDBX store lives under `<db>/evm/chain-<id>/`.
 - **Native indexer SQLite**: `pactbox-chainweb-indexer` (or in-node `chainweb.indexer.enabled: true`) configures `journal_mode = WAL`, a **64 MiB** page cache (`cache_size = -64000`), and **256 MiB** memory-mapped I/O (`mmap_size = 268435456`).
 
 ### Recommended Production Hardware Sizing
@@ -46,7 +46,7 @@ flowchart TB
 | **Testnet Validating Node** | `testnet06` (20 Pact chains) | 4+ vCPU | 8–16 GB | 150+ GB NVMe | Suitable for staging, CI, and dApp integration testing. |
 | **Mainnet Validating Node** | `mainnet01` (20 Pact chains, post-Pact 5 snapshot) | 8+ vCPU | 32 GB | 800 GB–1 TB NVMe | Leaves ample OS page cache for hot RocksDB SSTs and concurrent `/local` traffic. |
 | **Mainnet Node + Indexer** | `mainnet01` + in-node or standalone `pactbox-chainweb-indexer` | 8–16 vCPU | 32–64 GB | 1.5–2 TB NVMe | Separate NVMe volumes (or dedicated host) recommended if serving heavy public GraphQL/FTS5 queries. |
-| **98-Chain Revolution EVM Node** | `evm-testnet` (20 Pact + 5 embedded `reth v2.11.0` + 73 Minimal) | 16+ vCPU | 32–64 GB | 1.5–2 TB NVMe | Accounts for 5 MDBX stores under `<db>/evm/chain-20..24/` plus 20 Pact chains and 98-chain cut sync. |
+| **98-Chain Revolution EVM Node** | `evm-testnet` (20 Pact + 5 embedded `reth v2.12.1` + 73 Minimal) | 16+ vCPU | 32–64 GB | 1.5–2 TB NVMe | Accounts for 5 MDBX stores under `<db>/evm/chain-20..24/` plus 20 Pact chains and 98-chain cut sync. |
 | **Header/Payload Follower** | `mainnet01` (`pactbox-chainweb-node follow`) | 2–4 vCPU | 4–8 GB | 300+ GB NVMe | Stores `blocks/` only; no Pact execution or `chain-<id>/` state. |
 
 :::tip Provision Headroom for Hot Backups & Compaction
@@ -91,7 +91,7 @@ sudo install -m 0755 target/production/pactbox-chainweb-indexer /usr/local/bin/p
 ```
 
 :::info Pact-Only Node Build (Without Embedded `reth`)
-`pactbox-chainweb-node` enables the `evm` Cargo feature by default (linking `pactbox-chainweb-reth` / stock `reth v2.11.0`). For a smaller Pact-only binary on `mainnet01` or `testnet06` that does not need embedded `reth`, compile with `--no-default-features`:
+`pactbox-chainweb-node` enables the `evm` Cargo feature by default (linking `pactbox-chainweb-reth` / stock `reth v2.12.1`). For a smaller Pact-only binary on `mainnet01` or `testnet06` that does not need embedded `reth`, compile with `--no-default-features`:
 
 ```bash
 cargo build --profile production -p pactbox-chainweb-node --no-default-features
@@ -290,7 +290,7 @@ sudo -u chainweb /usr/local/bin/pactbox-chainweb-node run \
 ```
 
 :::tip Starting Revolution or Devnets from Genesis
-Because `development`, `evm-development`, and `evm-testnet` run Pact 5 from genesis, you can also start a fresh node directly from height `0` with no `--snapshot` and no `--at`. Pass `--enable-evm` (or configure `chainweb.payloadProviders` in YAML) to launch embedded `reth v2.11.0` on EVM chains `20–24`, or `--disable-evm` to follow EVM headers only.
+Because `development`, `evm-development`, and `evm-testnet` run Pact 5 from genesis, you can also start a fresh node directly from height `0` with no `--snapshot` and no `--at`. Pass `--enable-evm` (or configure `chainweb.payloadProviders` in YAML) to launch embedded `reth v2.12.1` on EVM chains `20–24`, or `--disable-evm` to follow EVM headers only.
 :::
 
 ### Strategy C: Resuming an Existing RocksDB 10.4.2 Directory
@@ -911,9 +911,9 @@ When `/send` rejects a transaction, `pactbox-chainweb-node` returns the exact Ch
 | `Wrong chain, expected: ..., actual: ...` / `Transaction metadata ... conflicts` | Command `meta.chainId` or `networkId` does not match the URL's `/chain/<id>/` or node `chainwebVersion`. |
 | `Invalid transaction sigs: ...` | Signature verification failed or signer scheme is disallowed before the `Chainweb33` post-quantum fork. |
 
-### Playbook 6: Revolution EVM — Embedded `reth v2.11.0` vs. External Engine API
+### Playbook 6: Revolution EVM — Embedded `reth v2.12.1` vs. External Engine API
 
-#### Embedded `reth v2.11.0` Failures
+#### Embedded `reth v2.12.1` Failures
 
 - **`built without --features evm`**: Occurs if `engineUri: null` (embedded mode) is configured on a binary compiled with `--no-default-features`. Rebuild with default features (`cargo build --profile production -p pactbox-chainweb-node`) or point `engineUri` at an external client.
 - **MDBX map / lock errors under `<db>/evm/chain-<id>/`**: Verify `vm.max_map_count >= 262144` (5 chains × 64 GiB virtual address space), confirm no second node process is locking `mdbx.lck`, and ensure `LimitNOFILE=65536`.
