@@ -7,27 +7,74 @@ description: Install pact and Chainweb binaries with pactup, scaffold via npx cr
 
 You can adopt PactBox through four installation paths depending on your workflow:
 
-1. **Homebrew** — `brew install salamaashoush/tap/pactbox` (installs `pact`, `pactup`, `chainweb-node`, `pactbox-chainweb-miner`, and `pactbox-chainweb-indexer` on macOS and Linux).
-2. **`pactup`** — the Rust version manager for `pact`, `chainweb-node`, and `pactbox-chainweb-miner` (side-by-side versions and per-project pinning).
+1. **One-Shot Installer & `pactup` Wizard (Recommended)** — rustup-style installer that SHA-256 verifies and installs `pactup`, `pact`, `chainweb-node`, `pactbox-chainweb-miner`, and `pactbox-chainweb-indexer`, plus shell `PATH` and per-project version switching.
+2. **Homebrew** — `brew install salamaashoush/tap/pactbox` (installs all five binaries on macOS and Linux).
 3. **`npx create-pactbox-app`** — zero-global-install scaffolding for JavaScript and TypeScript teams (bundles the native toolchain via `@pactbox/toolchain`).
-4. **Cargo / crates.io** — `cargo install pactbox-cli` or from source for contributors and custom feature flags such as embedded `reth` EVM execution.
+4. **Cargo / crates.io** — `cargo install pactbox-cli pactbox-up` or build from source for contributors and custom feature flags such as embedded `reth` EVM execution.
 
-## Homebrew (macOS & Linux)
+## Option 1: One-Shot Installer & `pactup` Wizard (Recommended)
 
-Install all five PactBox binaries (`pact`, `pactup`, `chainweb-node`, `pactbox-chainweb-miner`, and `pactbox-chainweb-indexer`) in one step from the tap:
+Run the one-shot installer for your platform. It downloads `pactup`, verifies its SHA-256 checksum against the release `SHA256SUMS`, and launches the interactive **`pactup init`** setup wizard:
 
 ```bash
-brew install salamaashoush/tap/pactbox
-pact --version
+# macOS & Linux (interactive wizard)
+curl --proto '=https' --tlsv1.2 -sSf https://salamaashoush.github.io/pactbox/install.sh | sh
 ```
 
-## Option 1: Install with `pactup` (Version Manager)
+```powershell
+# Windows (PowerShell)
+irm https://salamaashoush.github.io/pactbox/install.ps1 | iex
+```
 
-`pactup` downloads prebuilt release archives from GitHub (`salamaashoush/pactbox`), verifies every download against `SHA256SUMS`, and manages side-by-side versions for three tools via `--tool`:
+### What the Interactive Wizard Does
 
-- `pact` (default)
-- `chainweb-node`
-- `pactbox-chainweb-miner` (alias: `chainweb-miner`)
+Running the installer (or `pactup init` anytime) presents a `rustup`-style setup menu:
+
+```text
+Welcome to PactBox!
+
+Current installation options:
+
+   host target:     aarch64-apple-darwin
+   install dir:     ~/.pactup
+   release version: latest
+   profile:         complete (pact, chainweb-node, pactbox-chainweb-miner, pactbox-chainweb-indexer)
+   modify PATH:     yes (~/.zshrc, auto-switch on cd)
+
+1) Proceed with standard installation (default — selected binaries)
+2) Minimal installation (pact CLI only)
+3) Customize installation
+4) Cancel installation
+>
+```
+
+- **Option 1 (default):** Downloads the single unified `pactbox-<target>` archive once, verifies its `SHA256SUMS` digest, installs and activates **`pactup`**, **`pact`**, **`chainweb-node`**, **`pactbox-chainweb-miner`**, and **`pactbox-chainweb-indexer`** under `~/.pactup/bin`, writes `~/.pactup/env` (and `env.fish` / `env.ps1`), and wires your shell profile with automatic `--use-on-cd` version switching.
+- **Option 2 (`minimal`):** Installs `pactup` and the `pact` CLI only.
+- **Option 3 (`customize`):** Lets you pick an exact subset of binaries (`pact`, `chainweb-node`, `pactbox-chainweb-miner`, `pactbox-chainweb-indexer`), pin a release version, and toggle automatic shell profile or `cd` hook configuration.
+
+### Non-Interactive & CI Installs
+
+Pass flags directly after `--` (or set `PACTUP_YES=1` / `PACTUP_VERSION` / `PACTUP_DIR`):
+
+```bash
+# Non-interactive install of all binaries (great for CI / containers)
+curl --proto '=https' --tlsv1.2 -sSf https://salamaashoush.github.io/pactbox/install.sh | sh -s -- -y
+
+# Minimal non-interactive install (pact CLI only)
+curl --proto '=https' --tlsv1.2 -sSf https://salamaashoush.github.io/pactbox/install.sh | sh -s -- -y --profile minimal
+
+# Pin an exact version and skip editing shell rc files
+curl --proto '=https' --tlsv1.2 -sSf https://salamaashoush.github.io/pactbox/install.sh | sh -s -- -y --version 0.1.0 --no-modify-path
+```
+
+On Windows PowerShell:
+
+```powershell
+$env:PACTUP_YES = "1"
+irm https://salamaashoush.github.io/pactbox/install.ps1 | iex
+```
+
+### Supported Prebuilt Targets
 
 Prebuilt binaries are published for five targets:
 
@@ -39,19 +86,30 @@ Prebuilt binaries are published for five targets:
 | Linux | ARM64 (glibc) | `aarch64-unknown-linux-gnu` |
 | Windows | x86_64 (MSVC) | `x86_64-pc-windows-msvc` |
 
-### Install `pactup` and `pact`
+### Managing Versions with `pactup`
 
-Once `pactup` is on your `PATH` (either from a GitHub release archive or built via `cargo install --path crates/pactbox-up`), install the latest `pact` release and wire your shell environment:
+`pactup` manages side-by-side versions for all four PactBox runtime binaries via `--tool` (or `--all` / `--tool all`):
+
+- `pact` (default)
+- `chainweb-node` (alias: `node`)
+- `pactbox-chainweb-miner` (aliases: `chainweb-miner`, `miner`)
+- `pactbox-chainweb-indexer` (aliases: `chainweb-indexer`, `indexer`)
 
 ```bash
-# Install the latest stable pact release (sets it as default on first install)
-pactup install latest
+# Inspect your installed toolchain, PATH status, and project pin
+pactup show
 
-# Verify the installation
+# Update all installed binaries and pactup itself to the latest release
+pactup update
+
+# Install all four binaries for a specific release
+pactup install --all 0.1.0
+
+# Verify the active CLI
 pact --version
 ```
 
-Add `pactup`'s shim directory to your shell profile — and optionally enable automatic version switching whenever you `cd` into a project:
+If you skipped automatic shell configuration (`--no-modify-path`), source `~/.pactup/env` or add `pactup env` to your shell profile:
 
 ```bash
 # Bash (~/.bashrc)
@@ -73,15 +131,28 @@ You can also generate shell tab-completions with `pactup completions <bash|zsh|f
 
 | Command | Description |
 | --- | --- |
-| `pactup install [version]` | Download, SHA-256 verify, and install a version (`0.1.0`, `latest`, or auto-discovered from the current project). |
-| `pactup use [version]` | Activate an installed version or alias (reads project version files if omitted). |
-| `pactup default <version>` | Set the `default` alias and activate it. |
+| `pactup init` (`setup`) | Run the interactive setup wizard (`-y`, `--profile complete\|minimal`, `--tools`, `--version`, `--no-modify-path`, `--no-use-on-cd`). |
+| `pactup show` (`status`) | Show host target, store directory, `PATH` status, active project pin, and all managed binaries. |
+| `pactup update` (`upgrade`) | Update all installed binaries (or all four with `--all`) and self-update `pactup` to the latest release. |
+| `pactup install [version] [--all]` | Download, SHA-256 verify, and install a version (`0.1.0`, `latest`, or auto-discovered from the current project). |
+| `pactup use [version] [--all]` | Activate an installed version or alias (reads project version files if omitted). |
+| `pactup default <version> [--all]` | Set the `default` alias and activate it. |
 | `pactup alias <version> <name>` | Create a named alias pointing to an installed version (`unalias <name>` removes it). |
-| `pactup ls` / `pactup ls-remote` | List locally installed versions and aliases, or available GitHub releases. |
+| `pactup ls [--all]` / `pactup ls-remote` | List locally installed versions and aliases, or available GitHub releases. |
 | `pactup current` / `pactup which` | Print the active version or its resolved binary path. |
 | `pactup exec [--using <ver>] -- <args>` | Run a specific version without changing the global active version. |
-| `pactup --tool chainweb-node install latest` | Manage `chainweb-node` or `pactbox-chainweb-miner` with the same subcommands. |
-| `pactup uninstall <version>` | Remove an installed version from the local store. |
+| `pactup --tool chainweb-node install latest` | Manage `chainweb-node`, `pactbox-chainweb-miner`, or `pactbox-chainweb-indexer` individually. |
+| `pactup uninstall <version> [--all]` | Remove an installed version from the local store. |
+| `pactup self update` / `pactup self uninstall` | Update `pactup` itself, or cleanly remove `~/.pactup` and its shell profile entries. |
+
+## Option 2: Homebrew (macOS & Linux)
+
+Install all five PactBox binaries (`pact`, `pactup`, `chainweb-node`, `pactbox-chainweb-miner`, and `pactbox-chainweb-indexer`) in one step from the tap:
+
+```bash
+brew install salamaashoush/tap/pactbox
+pact --version
+```
 
 ### Project Version Pinning & Discovery Order
 
@@ -107,7 +178,7 @@ When you run `pactup install`, `pactup use`, `pactup exec`, or `cd` into a direc
 `pactup` intentionally rejects major versions `4` and `5` (such as `4.13.0` or `5.4.1`) with an explicit error. Those version numbers belong to legacy Haskell Pact binaries; PactBox uses its own semantic version line (starting at `0.1.0`, while targeting Pact 5 semantics). If you specifically need archived Haskell binaries, use the archived `kadena-community/pactup`.
 :::
 
-## Option 2: Zero-Install JS/TS Scaffolding
+## Option 3: Zero-Install JS/TS Scaffolding
 
 If you already have Node.js (or Bun/pnpm/Yarn) and want to create a full-stack dApp immediately without installing global binaries, run:
 
@@ -120,9 +191,15 @@ pnpm dlx create-pactbox-app my-todo
 
 `create-pactbox-app` delegates directly to `pact new` inside `@pactbox/toolchain` (which ships native Node bindings for the Rust CLI) and defaults to `--app`. It accepts every `pact new` flag (`--template`, `--framework`, `--bundler`, `--test`, `--pm`, `--contracts`, `--no-install`, `--no-git`, `--force`, `-y`/`--yes`).
 
-## Option 3: Build from Source with Cargo
+## Option 4: Install via Cargo or Build from Source
 
-Building from source requires **Rust 1.97.0 or newer** (`rust-version = "1.97.0"`, Rust 2024 edition).
+Install the `pact` CLI and `pactup` directly from crates.io (requires **Rust 1.100.0 or newer**, Rust 2024 edition):
+
+```bash
+cargo install pactbox-cli pactbox-up
+```
+
+Or build all five binaries from a local checkout:
 
 ```bash
 git clone https://github.com/salamaashoush/pactbox.git

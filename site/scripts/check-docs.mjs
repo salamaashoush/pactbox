@@ -208,8 +208,30 @@ if (fs.existsSync(cliDocPath)) {
       errors.push(`CLI subcommand "${cmd}" missing from site/docs/reference/cli.md`);
     }
   }
+  const EXPECTED_PACTUP_SUBCOMMANDS = [
+    'init', 'install', 'update', 'show', 'use', 'default', 'alias', 'unalias',
+    'ls', 'ls-remote', 'current', 'which', 'exec', 'env', 'uninstall', 'self', 'completions',
+  ];
+  for (const cmd of EXPECTED_PACTUP_SUBCOMMANDS) {
+    if (!new RegExp(`\\bpactup\\s+${cmd}\\b|\\\`${cmd}\\\``).test(cliText)) {
+      errors.push(`pactup subcommand "${cmd}" missing from site/docs/reference/cli.md`);
+    }
+  }
 } else {
   errors.push('Missing site/docs/reference/cli.md');
+}
+
+// 3b. Verify one-shot installers in scripts/ stay byte-identical to site/docs/public/
+for (const scriptName of ['install.sh', 'install.ps1']) {
+  const srcPath = path.join(REPO_ROOT, 'scripts', scriptName);
+  const pubPath = path.join(DOCS_DIR, 'public', scriptName);
+  if (!fs.existsSync(srcPath)) {
+    errors.push(`Missing scripts/${scriptName}`);
+  } else if (!fs.existsSync(pubPath)) {
+    errors.push(`Missing site/docs/public/${scriptName}`);
+  } else if (!fs.readFileSync(srcPath).equals(fs.readFileSync(pubPath))) {
+    errors.push(`site/docs/public/${scriptName} drifted from scripts/${scriptName}`);
+  }
 }
 
 // 4. Verify all 7 starter templates appear in `site/docs/getting-started/templates.md`

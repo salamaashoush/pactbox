@@ -138,9 +138,16 @@ export interface ChainwebCard {
 export const INSTALL_METHODS: readonly InstallMethod[] = [
   {
     id: 'pactup',
-    label: 'pactup',
-    command: 'pactup install latest',
-    note: 'Installs prebuilt pact, LSP, and toolchain binaries with version switching.',
+    label: 'One-Shot Installer',
+    command:
+      "curl --proto '=https' --tlsv1.2 -sSf https://salamaashoush.github.io/pactbox/install.sh | sh",
+    note: 'Rustup-style wizard: installs pactup, pact, chainweb-node, miner, indexer & shell PATH.',
+  },
+  {
+    id: 'homebrew',
+    label: 'Homebrew',
+    command: 'brew install salamaashoush/tap/pactbox',
+    note: 'Installs all five PactBox binaries on macOS and Linux via Homebrew.',
   },
   {
     id: 'scaffold',
@@ -151,8 +158,8 @@ export const INSTALL_METHODS: readonly InstallMethod[] = [
   {
     id: 'cargo',
     label: 'Cargo',
-    command: 'cargo install --path crates/pactbox-cli',
-    note: 'Builds the native Rust 2024 pact CLI directly from source.',
+    command: 'cargo install pactbox-cli pactbox-up',
+    note: 'Builds the native Rust 2024 pact CLI and pactup manager from crates.io.',
   },
   {
     id: 'sdk',

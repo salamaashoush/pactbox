@@ -1,10 +1,13 @@
 # PactBox
 
 [![Rust 2024](https://img.shields.io/badge/Rust-2024-059669?logo=rust)](./Cargo.toml)
-[![MSRV 1.97.0](https://img.shields.io/badge/MSRV-1.97.0-059669?logo=rust)](./rust-toolchain.toml)
+[![MSRV 1.100.0](https://img.shields.io/badge/MSRV-1.100.0-059669?logo=rust)](./rust-toolchain.toml)
 [![Workspace](https://img.shields.io/badge/crates-54-059669)](./Cargo.toml)
 [![Pact 5 + Chainweb](https://img.shields.io/badge/Pact%205-Chainweb%20%2B%20EVM-059669)](./docs/architecture.md)
+[![Docs & Playground](https://img.shields.io/badge/Docs_%26_Playground-Live-059669)](https://salamaashoush.github.io/pactbox/)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-059669)](./LICENSE)
+
+**[Documentation](https://salamaashoush.github.io/pactbox/)** · **[Browser Playground](https://salamaashoush.github.io/pactbox/playground/)** · **[60-Second Quickstart](https://salamaashoush.github.io/pactbox/getting-started/quickstart)** · **[CLI Reference](https://salamaashoush.github.io/pactbox/reference/cli)**
 
 **PactBox** is an independent, Rust-native reimplementation of **Pact 5** and **Chainweb**, with the developer tooling around them — compiler, VM, formal verifier, multi-target BN254 Groth16 & Midnight ZK toolchain, TypeScript/React/Wallet SDKs, bundler plugins, browser Playground IDE, and a full Chainweb + Revolution EVM node, miner, and indexer stack. Built to honor Kadena's original engineering and serve the KDA / [`kda-community`](https://github.com/kda-community) ecosystem with full wire, consensus, and language parity.
 
@@ -21,11 +24,31 @@
 
 ## 60-Second Quickstart
 
+### Install All PactBox Binaries in One Shot (Interactive Wizard)
+
+Just like `rustup`, the one-shot installer downloads and SHA-256 verifies `pactup`, then launches an interactive wizard that installs **`pactup`**, **`pact`**, **`chainweb-node`**, **`pactbox-chainweb-miner`**, and **`pactbox-chainweb-indexer`** and configures your shell `PATH`:
+
 ```bash
-# 1. Install via Homebrew (macOS & Linux: pact, pactup, chainweb-node, miner, indexer)
-brew install salamaashoush/tap/pactbox
-# or from crates.io / source (Rust 1.100.0+, edition 2024):
-# cargo install pactbox-cli
+# macOS & Linux (interactive wizard — pass `-s -- -y` for non-interactive CI installs)
+curl --proto '=https' --tlsv1.2 -sSf https://salamaashoush.github.io/pactbox/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://salamaashoush.github.io/pactbox/install.ps1 | iex
+```
+
+Other install methods:
+- **Homebrew (macOS & Linux):** `brew install salamaashoush/tap/pactbox`
+- **Zero-install JS/TS scaffolder:** `npx create-pactbox-app my-app --template todo`
+- **Cargo (Rust 1.100.0+, edition 2024):** `cargo install pactbox-cli pactbox-up`
+
+### Scaffold, Test, Verify & Run
+
+```bash
+# 1. Verify installed binaries
+pactup show
+pact --version
 
 # 2. Scaffold a full-stack dApp + contracts project (or use `npx create-pactbox-app my-app`)
 pact new my-app --app --template todo --framework react --bundler vite --test vitest
@@ -105,14 +128,14 @@ See [`docs/performance.md`](./docs/performance.md) for methodology, gas-table ru
 
 ## Rust Workspace Architecture
 
-The Cargo workspace contains **54 crates** (Rust edition 2024, MSRV `1.97.0`, `#![deny(unsafe_code)]`, `#![deny(clippy::float_arithmetic)]`) and builds **5 binaries**:
+The Cargo workspace contains **54 crates** (Rust edition 2024, MSRV `1.100.0`, `#![deny(unsafe_code)]`, `#![deny(clippy::float_arithmetic)]`) and builds **5 binaries**:
 
 ### Binaries
 
 | Binary | Crate | Description |
 |---|---|---|
 | `pact` | `pactbox-cli` | Pact 5 CLI: REPL, `new`, `test`, `dev`, `deploy`, `verify`, `check`, `fmt`, `codegen`, `lsp`, `build`, `zk`, `devnet`, `account`, `key`, `add`, `remove`, `update`, `vendor` |
-| `pactup` | `pactbox-up` | Toolchain installer and version manager for `pact` and Chainweb binaries |
+| `pactup` | `pactbox-up` | Interactive setup wizard, self-updating installer, and version manager for `pact`, `chainweb-node`, `pactbox-chainweb-miner`, and `pactbox-chainweb-indexer` |
 | `pactbox-chainweb-node` | `pactbox-chainweb-node` | Full Chainweb consensus + execution node (Pact 5 chains and optional Revolution EVM chains with embedded `reth`) |
 | `pactbox-chainweb-miner` | `pactbox-chainweb-miner` | Proof-of-work mining client with CPU, GPU (WGSL), Stratum, and test workers |
 | `pactbox-chainweb-indexer` | `pactbox-chainweb-indexer` | Canonical chain SQLite indexer serving the Kadena GraphQL API and `chainweb-data` REST endpoints |

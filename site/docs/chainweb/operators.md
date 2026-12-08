@@ -55,20 +55,27 @@ Keep at least **30% free disk space** on the NVMe volume hosting `databaseDirect
 
 ## 2. Installing & Building Production Binaries
 
-### Option A: Prebuilt Release Binaries via `pactup`
+### Option A: Prebuilt Release Binaries via One-Shot Installer or `pactup`
 
-Install prebuilt binaries for `pactbox-chainweb-node` and `pactbox-chainweb-miner` using `pactup` (see [Installation & Editor Setup](/getting-started/installation) and [CLI Reference](/reference/cli)):
+Install `pactup` and all four PactBox binaries (`pact`, `chainweb-node`, `pactbox-chainweb-miner`, and `pactbox-chainweb-indexer`) in one step with the non-interactive installer, or install individual tools with `pactup` (see [Installation & Editor Setup](/getting-started/installation) and [CLI Reference](/reference/cli)):
 
 ```bash
-pactup install --tool chainweb-node latest
-pactup install --tool pactbox-chainweb-miner latest
+# Non-interactive one-shot install of all PactBox binaries
+curl --proto '=https' --tlsv1.2 -sSf https://salamaashoush.github.io/pactbox/install.sh | sh -s -- -y
+
+# Or install/upgrade specific Chainweb binaries with pactup
+pactup install --all latest
+pactup --tool chainweb-node install latest
+pactup --tool pactbox-chainweb-miner install latest
+pactup --tool pactbox-chainweb-indexer install latest
 ```
 
 Copy or symlink the installed binaries to `/usr/local/bin/` so systemd units execute a pinned, root-owned path:
 
 ```bash
-sudo install -m 0755 "$(command -v pactbox-chainweb-node)" /usr/local/bin/pactbox-chainweb-node
-sudo install -m 0755 "$(command -v pactbox-chainweb-miner)" /usr/local/bin/pactbox-chainweb-miner
+sudo install -m 0755 "$(pactup --tool chainweb-node which)" /usr/local/bin/pactbox-chainweb-node
+sudo install -m 0755 "$(pactup --tool pactbox-chainweb-miner which)" /usr/local/bin/pactbox-chainweb-miner
+sudo install -m 0755 "$(pactup --tool pactbox-chainweb-indexer which)" /usr/local/bin/pactbox-chainweb-indexer
 ```
 
 ### Option B: Build Optimized Production Binaries from Source

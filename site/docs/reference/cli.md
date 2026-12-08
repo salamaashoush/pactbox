@@ -411,39 +411,53 @@ pact lsp
 
 ---
 
-## `pactup` Reference (13 Subcommands)
+## `pactup` Reference (17 Subcommands)
 
-`pactup` installs, verifies (`SHA256SUMS`), and switches release versions of `pact`, `chainweb-node`, and `pactbox-chainweb-miner`.
+`pactup` installs, SHA-256 verifies (`SHA256SUMS`), updates, and switches release versions of all four PactBox runtime binaries: `pact`, `chainweb-node`, `pactbox-chainweb-miner`, and `pactbox-chainweb-indexer` (plus self-management of `pactup` itself).
+
+Install `pactup` and all binaries in one shot via the interactive wizard:
+
+```bash
+# macOS & Linux
+curl --proto '=https' --tlsv1.2 -sSf https://salamaashoush.github.io/pactbox/install.sh | sh
+
+# Windows (PowerShell)
+irm https://salamaashoush.github.io/pactbox/install.ps1 | iex
+```
 
 ### Global Flag
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--tool <TOOL>` | `pact` | Managed binary: `pact`, `chainweb-node`, or `pactbox-chainweb-miner`. |
+| `--tool <TOOL>` | `pact` | Managed binary: `pact`, `chainweb-node` (`node`), `pactbox-chainweb-miner` (`miner`), `pactbox-chainweb-indexer` (`indexer`), or `all`. |
 
-### All 13 `pactup` Subcommands
+### All 17 `pactup` Subcommands
 
 | Subcommand | Syntax | Description |
 | --- | --- | --- |
-| `install` | `pactup install [VERSION]` | Download, verify `SHA256SUMS`, and install a version (`0.1.0`, `latest`, or auto-discovered from `pact.toml` / `.pact-version` / `.pactrc` / `package.json`). |
-| `use` | `pactup use [VERSION] [--silent-if-unchanged]` | Activate an installed version or alias (or auto-discover from project files). |
-| `default` | `pactup default <VERSION>` | Set the `default` alias to an installed version and activate it. |
+| `init` (`setup`) | `pactup init [-y] [--profile complete\|minimal] [--tools <LIST>] [--version <VER>] [--no-modify-path] [--no-use-on-cd] [--shell <SHELL>]` | Run the interactive PactBox setup wizard (installs `pactup` into `~/.pactup/bin`, downloads & verifies selected binaries, writes `~/.pactup/env`, and configures shell profiles). |
+| `install` | `pactup install [VERSION] [--all]` | Download, verify `SHA256SUMS`, and install a version (`0.1.0`, `latest`, or auto-discovered from `pact.toml` / `.pact-version` / `.pactrc` / `package.json`). Uses the unified `pactbox-<target>` bundle when installing multiple tools. |
+| `update` (`upgrade`) | `pactup update [--all] [--no-self-update]` | Update all installed PactBox binaries (or all four with `--all`) and self-update `pactup` to the latest release. |
+| `show` (`status`) | `pactup show` | Display host target, `pactup` version, store path, `PATH` status, discovered project pin, and installed/active versions of all four binaries. |
+| `use` | `pactup use [VERSION] [--all] [--silent-if-unchanged]` | Activate an installed version or alias (or auto-discover from project files). |
+| `default` | `pactup default <VERSION> [--all]` | Set the `default` alias to an installed version and activate it. |
 | `alias` | `pactup alias <VERSION> <NAME>` | Create a named alias pointing to an installed version. |
 | `unalias` | `pactup unalias <NAME>` | Remove a named alias. |
-| `ls` | `pactup ls` | List locally installed versions, active marker (`*`), and aliases. |
-| `ls-remote` | `pactup ls-remote` | List available GitHub releases for the selected `--tool`. |
+| `ls` | `pactup ls [--all]` | List locally installed versions, active marker (`*`), and aliases. |
+| `ls-remote` | `pactup ls-remote` | List available GitHub releases. |
 | `current` | `pactup current` | Print the currently active version (or `none`). |
 | `which` | `pactup which` | Print the filesystem path to the active tool binary. |
 | `exec` | `pactup exec [--using <VER>] [-- <ARGS>...]` | Run a specific installed version of the tool without changing the active symlink. |
 | `env` | `pactup env [--shell <SHELL>] [--use-on-cd]` | Print shell `PATH` setup script and optional `cd` hook that auto-runs `pactup use --silent-if-unchanged`. |
-| `uninstall` | `pactup uninstall <VERSION>` | Remove a locally installed version. |
-| `completions` | `pactup completions <SHELL>` | Print shell completion definitions. |
+| `uninstall` | `pactup uninstall <VERSION> [--all]` | Remove a locally installed version. |
+| `self` | `pactup self update [VERSION]` / `pactup self uninstall [-y]` | Self-update `pactup` from GitHub Releases, or remove `~/.pactup` and clean managed shell profile blocks. |
+| `completions` | `pactup completions <SHELL>` | Print shell completion definitions (`bash`, `zsh`, `fish`, `pwsh`). |
 
 ```bash
-# Example: install and activate pactbox-chainweb-node alongside pact
-pactup install latest
-pactup --tool chainweb-node install latest
-eval "$(pactup env --use-on-cd)"
+# Example: run the interactive wizard or update every PactBox binary in one command
+pactup init
+pactup show
+pactup update
 ```
 
 ## Related Guides
