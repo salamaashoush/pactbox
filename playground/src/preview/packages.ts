@@ -39,12 +39,38 @@ const NODE_IN_BROWSER: ReadonlyMap<string, Uint8Array> = new Map([
   ["index.js", encoder.encode('export * from "@pactbox/wasm";\n')],
 ]);
 
+/**
+ * Browser-safe `@pactbox/unplugin` shim for Next.js App Router templates:
+ * `@pactbox/unplugin/next/dev-wallet` exports `<PactDevWallet />` (in the
+ * playground, `virtual:pactbox/wallet` already announces the dev wallet).
+ */
+const UNPLUGIN_IN_BROWSER: ReadonlyMap<string, Uint8Array> = new Map([
+  [
+    "package.json",
+    encoder.encode(
+      JSON.stringify({
+        name: "@pactbox/unplugin",
+        version: "0.1.0",
+        type: "module",
+        exports: {
+          "./next/dev-wallet": "./next-dev-wallet.js",
+        },
+      }),
+    ),
+  ],
+  ["next-dev-wallet.js", encoder.encode('export function PactDevWallet() { return null; }\n')],
+]);
+
 /** The `@pactbox/*` packages as built in this repository, as `npm.packages` takes them. */
 export function pactboxPackages(): Promise<Packages> {
   loading ??= Promise.all(
     Object.entries(hosted).map(async ([name, one]) => [name, await filesOf(one.dir, one.files)] as const),
   )
-    .then((entries) => ({ ...Object.fromEntries(entries), "@pactbox/node": NODE_IN_BROWSER }))
+    .then((entries) => ({
+      ...Object.fromEntries(entries),
+      "@pactbox/node": NODE_IN_BROWSER,
+      "@pactbox/unplugin": UNPLUGIN_IN_BROWSER,
+    }))
     .catch((error: unknown) => {
       loading = undefined;
       throw error;

@@ -3,6 +3,10 @@ import { describe, it } from "node:test";
 
 import { projectZip, readProjectZip } from "@barqjs/arc-playground/projects";
 import {
+  renderVirtualDevWalletStub,
+  renderVirtualNetworkSource,
+} from "@pactbox/unplugin/virtual";
+import {
   EVM_DEVNET_ACCOUNT,
   createEvmHttpProvider,
   evmChainMeta,
@@ -125,5 +129,39 @@ describe("playground Revolution EVM EIP-1193 client", () => {
       });
     });
     assert.equal(await httpProvider.request({ method: "eth_chainId" }), "0x6fd");
+  });
+});
+
+describe("shared @pactbox/unplugin/virtual renderer", () => {
+  it("emits the full client.d.ts contract for virtual:pactbox/network and virtual:pactbox/dev-wallet", () => {
+    const netSrc = renderVirtualNetworkSource({
+      id: "development",
+      url: "https://preview.barq.invalid",
+      bindings: { demo: "n_abc" },
+      local: true,
+      chains: [0, 1],
+      namespace: "n_abc",
+      graphql: null,
+      explorer: null,
+      accounts: [
+        { name: "alice", account: "k:1111", publicKey: "1111" },
+        { name: "bob", account: "q:2222", publicKey: "2222", scheme: "SLH-DSA-SHA2-128S" },
+      ],
+      liveDeployEvents: true,
+      testFallback: { envVar: "PACTBOX_HOST", testModule: "virtual:pactbox/test-network" },
+    });
+    assert.match(netSrc, /export const graphql =/);
+    assert.match(netSrc, /export const explorer =/);
+    assert.match(netSrc, /"scheme":"ED25519"/);
+    assert.match(netSrc, /"keysetKey":"q2222"/);
+    assert.match(netSrc, /export const onDeployed =/);
+
+    const walletStub = renderVirtualDevWalletStub({
+      endpoint: "https://preview.barq.invalid",
+      networkId: "development",
+    });
+    assert.match(walletStub, /export const devAccounts = \[\];/);
+    assert.match(walletStub, /export function PactDevWallet\(\)/);
+    assert.match(walletStub, /export function mountDevWallet\(\)/);
   });
 });

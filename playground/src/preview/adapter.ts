@@ -1,5 +1,9 @@
 import { PREVIEW_BRIDGE_KEY, type PreviewAdapter, type PreviewSession } from "@barqjs/arc-playground";
 import { renderTestVirtualNetwork } from "@pactbox/test";
+import {
+  renderVirtualDevWalletStub,
+  renderVirtualNetworkSource,
+} from "@pactbox/unplugin/virtual";
 import type { DevWalletNetwork, DevWalletProvider } from "@pactbox/wallet-dev";
 
 import type { LocalPactBridge } from "../pact/bridge.ts";
@@ -12,8 +16,16 @@ export interface PreviewNetwork {
   bindings: Readonly<Record<string, string>>;
   chains: readonly number[];
   namespace: string | null;
+  graphql?: string | null;
+  explorer?: string | null;
   /** The local network's development accounts, public half only. */
-  accounts: readonly { name: string; account: string; publicKey: string }[];
+  accounts: readonly {
+    name: string;
+    account: string;
+    publicKey: string;
+    scheme?: string;
+    keysetKey?: string;
+  }[];
 }
 
 export interface WalletState {
@@ -193,49 +205,30 @@ function deployEvents(host: PreviewHost, request: Request): Promise<Response> {
 }
 
 /**
- * `virtual:pactbox/network`. Pages and test workers load one build of
- * the preview, so the module tells a test worker by the test host's handle
- * in its environment and gives it the worker's leased network, which
- * `@pactbox/vitest` and `@pactbox/rstest` resolve the module to in
- * a test run; the page gets the network the playground has selected.
+ * `virtual:pactbox/network`, emitted via the shared `@pactbox/unplugin/virtual`
+ * renderer so pages and test workers see the exact same exports as `pact dev`
+ * (`network`, `networks`, `chains`, `namespace`, `graphql`, `explorer`,
+ * `accounts` with `scheme`/`keysetKey`, and `onDeployed`).
  */
 function networkModule(network: PreviewNetwork): string {
-  const options = { ...(network.url === undefined ? {} : { url: network.url }), bindings: network.bindings };
-  return `import { network as createNetwork, onDeployed as subscribeDeployed } from "@pactbox/wasm";
-
-type Network = ReturnType<typeof createNetwork>;
-interface Deployed { revision: number; modules: readonly string[] }
-interface Account { name: string; account: string; publicKey: string }
-interface TestNetwork {
-  network: Network;
-  networks: Readonly<Record<string, Network>>;
-  chains: readonly number[];
-  namespace: string | null;
-  accounts: readonly Account[];
-  onDeployed(callback: (event: Deployed) => void): () => void;
-}
-
-const scope = globalThis as { process?: { env?: Record<string, string | undefined> } };
-const tested: TestNetwork | undefined =
-  scope.process?.env?.[${JSON.stringify(TEST_HOST_ENV)}] === undefined ? undefined : await import(${JSON.stringify(TEST_NETWORK)});
-const selected = tested === undefined ? createNetwork(${JSON.stringify(network.id)}, ${JSON.stringify(options)}) : undefined;
-
-export const network: Network = tested?.network ?? (selected as Network);
-export const networks: Readonly<Record<string, Network>> = tested?.networks ?? { [network.id]: network, ...(network.local ? { local: network } : {}) };
-export const chains: readonly number[] = tested?.chains ?? ${JSON.stringify(network.chains.length > 0 ? network.chains : [0])};
-export let namespace: string | null = tested === undefined ? ${JSON.stringify(network.namespace)} : tested.namespace;
-export const accounts: readonly Account[] = tested?.accounts ?? ${JSON.stringify(network.accounts)};
-export const onDeployed = (callback: (event: Deployed) => void): (() => void) =>
-  tested === undefined ? subscribeDeployed(network, callback) : tested.onDeployed(callback);
-
-if (tested !== undefined) {
-  // The lease arrives after this module loads; follow the test network's own binding.
-  const { subscribeWorkerSession } = await import("@pactbox/test");
-  subscribeWorkerSession(() => {
-    namespace = tested.namespace;
+  const local = network.id === "development" || network.url !== undefined;
+  return renderVirtualNetworkSource({
+    id: network.id,
+    ...(network.url === undefined ? {} : { url: network.url }),
+    bindings: network.bindings,
+    local,
+    chains: network.chains,
+    namespace: network.namespace,
+    graphql: network.graphql ?? null,
+    explorer: network.explorer ?? null,
+    accounts: network.accounts,
+    liveDeployEvents: true,
+    runtimePkg: "@pactbox/wasm",
+    testFallback: {
+      envVar: TEST_HOST_ENV,
+      testModule: TEST_NETWORK,
+    },
   });
-}
-`;
 }
 
 /** The global the page's provider is kept under across hot updates of its module. */
@@ -328,14 +321,21 @@ import.meta.hot?.accept();
  * each test file a network of its own from the test host at `origin`.
  */
 export function pactPreviewAdapter(host: PreviewHost, origin: string): PreviewAdapter {
+  const effectiveOrigin = origin || "https://preview.barq.invalid";
   return {
     providers: ["virtual:pactbox/wallet"],
-    env: () => ({
-      "virtual:pactbox/network": networkModule(host.network()),
-      [TEST_NETWORK]: renderTestVirtualNetwork(),
-      "virtual:pactbox/wallet": walletModule(host.wallet()),
-      "virtual:pactbox/dev-wallet": "export {};\n",
-    }),
+    env: () => {
+      const current = host.network();
+      return {
+        "virtual:pactbox/network": networkModule(current),
+        [TEST_NETWORK]: renderTestVirtualNetwork(),
+        "virtual:pactbox/wallet": walletModule(host.wallet()),
+        "virtual:pactbox/dev-wallet": renderVirtualDevWalletStub({
+          endpoint: effectiveOrigin,
+          networkId: current.id,
+        }),
+      };
+    },
     routes: [
       { prefix: "/chainweb/", handle: (request) => answerNode(host, request) },
       { prefix: "/dev/events", handle: (request) => deployEvents(host, request) },
@@ -343,8 +343,8 @@ export function pactPreviewAdapter(host: PreviewHost, origin: string): PreviewAd
     ],
     tests: {
       setupFiles: () => [`@pactbox/${host.testRunner()}/setup`],
-      provide: () => ({ pactbox: testHostHandle(origin) }),
-      env: () => ({ [TEST_HOST_ENV]: JSON.stringify(testHostHandle(origin)) }),
+      provide: () => ({ pactbox: testHostHandle(effectiveOrigin) }),
+      env: () => ({ [TEST_HOST_ENV]: JSON.stringify(testHostHandle(effectiveOrigin)) }),
     },
     services: {
       "wallet.request": async (args, caller) => {

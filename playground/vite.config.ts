@@ -1,6 +1,9 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
 
 import { type PreviewOrigin, servePreviewOrigin } from "@barqjs/arc-playground/origin";
 import barq from "@barqjs/vite";
@@ -217,6 +220,32 @@ function previewOrigin(): PluginOption {
 }
 
 /**
+ * Serves and emits `esbuild.wasm` at `<base>/esbuild.wasm` so single-origin
+ * `srcdoc` previews (such as GitHub Pages) compile TypeScript/JSX without
+ * depending on a third-party CDN.
+ */
+function selfHostedEsbuildWasm(): PluginOption {
+  const wasmPath = require.resolve("esbuild-wasm/esbuild.wasm");
+  return {
+    name: "pact-playground:esbuild-wasm",
+    configureServer(server) {
+      server.middlewares.use("/esbuild.wasm", (_req, res) => {
+        res.setHeader("Content-Type", "application/wasm");
+        res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        res.end(readFileSync(wasmPath));
+      });
+    },
+    generateBundle() {
+      this.emitFile({
+        type: "asset",
+        fileName: "esbuild.wasm",
+        source: readFileSync(wasmPath),
+      });
+    },
+  };
+}
+
+/**
  * Collects `.d.ts` and `package.json` files for all workspace `@pactbox/*`
  * packages plus React/Vite types so Monaco's built-in TypeScript worker has
  * complete IntelliSense, hover docs, diagnostics, and Go to Definition across
@@ -236,7 +265,7 @@ function typeLibs(): PluginOption {
     ["@types/react", [".", "ts5.0"]],
     ["@types/react-dom", ["."]],
     ["csstype", ["."]],
-    ["vite", [".", "types"]],
+    ["vite", [".", "types", "dist/node"]],
   ];
 
   return {
@@ -322,6 +351,7 @@ export default defineConfig({
       boot: { workbench: "pact-playground", label: "Loading PactBox playground" },
     }),
     previewOrigin(),
+    selfHostedEsbuildWasm(),
     servedHostPackages(),
     starterExamples(),
     typeLibs(),
@@ -346,6 +376,7 @@ export default defineConfig({
       "@midnight-ntwrk/compact-runtime",
       "midnight-zkir-wasm",
       "esbuild-wasm",
+      "@wterm/dom",
     ],
   },
   resolve: {

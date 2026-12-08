@@ -48,6 +48,7 @@ import { remoteCall } from "./pact/remote.ts";
 import { TransactionDetail } from "./views/TransactionDetail.tsx";
 import { ModulesView } from "./views/ModulesView.tsx";
 import { AnalysisPanel } from "./views/AnalysisPanel.tsx";
+import { TerminalPanel } from "./views/TerminalPanel.tsx";
 import { TargetPicker } from "./views/TargetPicker.tsx";
 import { THEME } from "./theme.ts";
 import { PREVIEW_ORIGIN, type PactDomain, pactDomain } from "./pact/domain.tsx";
@@ -315,6 +316,12 @@ function Playground() {
 
   function panels(): WorkbenchPanel[] {
     return [
+      {
+        id: "terminal",
+        label: "Terminal",
+        keys: "ctrl+`",
+        content: () => <TerminalPanel fs={fs} pact={pact} />,
+      },
       {
         id: "transactions",
         label: "Transactions",

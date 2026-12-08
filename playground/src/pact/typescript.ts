@@ -71,6 +71,47 @@ declare module "@rstest/core" {
   export function test(name: string, fn: (ctx: any) => void | Promise<void>): void;
   export function expect(value: any): any;
 }
+declare module "next" {
+  export interface Metadata {
+    title?: string | { default?: string; template?: string };
+    description?: string;
+    [key: string]: unknown;
+  }
+  export interface NextConfig {
+    [key: string]: unknown;
+  }
+}
+declare module "next/link" {
+  import type { AnchorHTMLAttributes, ReactNode } from "react";
+  export interface LinkProps extends AnchorHTMLAttributes<HTMLAnchorElement> {
+    href: string;
+    children?: ReactNode;
+  }
+  export default function Link(props: LinkProps): ReactNode;
+}
+declare module "next/navigation" {
+  export function usePathname(): string;
+  export function useSearchParams(): URLSearchParams;
+  export function useRouter(): {
+    push(href: string): void;
+    replace(href: string): void;
+    back(): void;
+    refresh(): void;
+  };
+  export function redirect(url: string): never;
+}
+declare module "next/image" {
+  import type { ImgHTMLAttributes, ReactNode } from "react";
+  export interface ImageProps extends ImgHTMLAttributes<HTMLImageElement> {
+    src: string;
+    alt: string;
+    width?: number | string;
+    height?: number | string;
+    fill?: boolean;
+    priority?: boolean;
+  }
+  export default function Image(props: ImageProps): ReactNode;
+}
 `;
 
 function compilerOptions(tsconfig: string | undefined): monaco.typescript.CompilerOptions {

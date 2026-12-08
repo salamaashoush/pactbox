@@ -137,8 +137,11 @@ import { LazyZkClient } from "./zk-client.ts";
 import { SETTINGS, serverSettings } from "./settings.ts";
 import type { DeployedEvent, PreviewHost } from "../preview/adapter.ts";
 
-/** Where the dApp preview runs, on an origin of its own; empty when this build has none. */
+/** Where the dApp preview runs, on an origin of its own; empty when this build runs single-origin srcdoc mode. */
 export const PREVIEW_ORIGIN = import.meta.env.VITE_PREVIEW_ORIGIN ?? "";
+
+/** Origin used by in-preview fetches and wallet metadata (falls back to the srcdoc virtual origin). */
+const EFFECTIVE_PREVIEW_ORIGIN = PREVIEW_ORIGIN || "https://preview.barq.invalid";
 
 /** Where the playground reads and calls: the in-browser network, or a real one. */
 type Target = NetworkTarget;
@@ -317,8 +320,14 @@ export function pactDomain(
       ...previewBindings(),
       chains: current !== undefined && "chains" in current ? current.chains : [],
       id: "development",
-      url: PREVIEW_ORIGIN,
-      accounts: accounts().map((one) => ({ name: one.name, account: one.account, publicKey: one.public })),
+      url: EFFECTIVE_PREVIEW_ORIGIN,
+      accounts: accounts().map((one) => ({
+        name: one.name,
+        account: one.account,
+        publicKey: one.public,
+        ...(one.scheme === undefined ? {} : { scheme: one.scheme }),
+        ...(one.keysetKey === undefined ? {} : { keysetKey: one.keysetKey }),
+      })),
     };
   };
   const previewHost: PreviewHost = {
@@ -447,7 +456,7 @@ export function pactDomain(
     if (current !== undefined) return current.provider;
     const appName = playground.project().name;
     const provider = createDevWalletProvider(wallet, {
-      origin: PREVIEW_ORIGIN,
+      origin: EFFECTIVE_PREVIEW_ORIGIN,
       appName,
       persistKey: `pact-playground:wallet-session:${appName}`,
       network: walletNetworkOf(target(), chain()),
@@ -1794,7 +1803,7 @@ export function pactDomain(
       return {
         networkId: "development",
         networkName: "development",
-        urls: [PREVIEW_ORIGIN],
+        urls: [EFFECTIVE_PREVIEW_ORIGIN],
         chainId: ch,
       };
     }
