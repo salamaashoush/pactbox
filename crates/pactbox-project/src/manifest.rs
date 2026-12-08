@@ -296,7 +296,8 @@ pub struct LocalNetwork {
   /// as `pactbox_network::prelude` lists them; on unless turned off.
   pub prelude: bool,
   /// Index the network and serve the Kadena GraphQL API and
-  /// chainweb-data's endpoints beside it; off unless asked.
+  /// chainweb-data's endpoints beside it; defaults to `true` for local
+  /// networks (`indexer = false` or `--no-indexer` disables it).
   pub indexer: bool,
 }
 

@@ -45,11 +45,12 @@ pub(crate) struct DevArgs {
   port: Option<u16>,
 
   /// Enable the built-in GraphQL (`/graphql`) and REST (`/stats`, `/txs`)
-  /// indexer even if `pact.toml` does not set `indexer = true`.
+  /// indexer (enabled by default; overrides `indexer = false` in `pact.toml`).
   #[arg(long, conflicts_with = "no_indexer")]
   indexer: bool,
 
-  /// Disable the indexer even if `pact.toml` sets `indexer = true`.
+  /// Disable the built-in GraphQL (`/graphql`) and REST (`/stats`, `/txs`)
+  /// indexer (enabled by default).
   #[arg(long, conflicts_with = "indexer")]
   no_indexer: bool,
 

@@ -15,7 +15,6 @@
 mod config;
 mod dev_routes;
 mod exec;
-mod explorer;
 mod history;
 mod host;
 mod http;
@@ -248,7 +247,7 @@ impl Server {
       router = router.merge(served);
       indexer = Some(writer);
     }
-    router = router.merge(explorer::router());
+    router = router.merge(pactbox_chainweb_indexer::explorer::router());
     Ok(Self {
       listener,
       router,

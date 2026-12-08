@@ -1356,7 +1356,7 @@ fn local_network(cx: &mut Cx<'_>, n: &Node<'_>, keys: LocalNodes<'_>, refs: &Ref
     ok.then_some(out)
   });
   let prelude = absent_or(cx, prelude, true, boolean);
-  let indexer = absent_or(cx, indexer, false, boolean);
+  let indexer = absent_or(cx, indexer, true, boolean);
   Some(LocalNetwork {
     chains: graph?,
     genesis: genesis?,

@@ -9,6 +9,7 @@
 
 pub mod account;
 mod decode;
+pub mod explorer;
 mod filter;
 pub mod graphql;
 mod index;

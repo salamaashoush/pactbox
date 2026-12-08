@@ -133,11 +133,12 @@ pub(crate) struct StartArgs {
 #[derive(Args, Clone, Copy, Default)]
 pub(crate) struct ServiceFlags {
   /// Enable the built-in GraphQL (`/graphql`) and REST (`/stats`, `/txs`) indexer
-  /// (overrides `indexer = false` in `pact.toml`).
+  /// (enabled by default; overrides `indexer = false` in `pact.toml`).
   #[arg(long, conflicts_with = "no_indexer")]
   indexer: bool,
 
-  /// Disable the built-in GraphQL (`/graphql`) and REST (`/stats`, `/txs`) indexer.
+  /// Disable the built-in GraphQL (`/graphql`) and REST (`/stats`, `/txs`) indexer
+  /// (enabled by default).
   #[arg(long, conflicts_with = "indexer")]
   no_indexer: bool,
 

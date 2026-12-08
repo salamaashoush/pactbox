@@ -48,22 +48,8 @@ struct Args {
   #[arg(long, help_heading = "Storage & Indexing")]
   from_genesis: bool,
 
-  /// Network interface address to bind.
-  #[arg(
-    long,
-    value_name = "ADDR",
-    default_value_t = IpAddr::V4(Ipv4Addr::LOCALHOST),
-    help_heading = "Server"
-  )]
-  service_interface: IpAddr,
-
-  /// TCP port for GraphQL, Prometheus metrics, and optional REST endpoints.
-  #[arg(long, value_name = "PORT", default_value_t = 3000, help_heading = "Server")]
-  service_port: u16,
-
-  /// Also serve chainweb-data REST endpoints (`/txs/...`, `/stats`, `/coins`).
-  #[arg(long, help_heading = "Server")]
-  enable_indexer_rest: bool,
+  #[command(flatten)]
+  server: ServerArgs,
 
   /// When to use terminal colours: auto, always, or never.
   #[arg(
@@ -79,6 +65,30 @@ struct Args {
   /// Suppress startup banner, sync status summaries, and HTTP access logs.
   #[arg(short, long, global = true, help_heading = "Output")]
   quiet: bool,
+}
+
+#[derive(Debug, clap::Args)]
+struct ServerArgs {
+  /// Network interface address to bind.
+  #[arg(
+    long,
+    value_name = "ADDR",
+    default_value_t = IpAddr::V4(Ipv4Addr::LOCALHOST),
+    help_heading = "Server"
+  )]
+  service_interface: IpAddr,
+
+  /// TCP port for GraphQL, Explorer, Prometheus metrics, and optional REST endpoints.
+  #[arg(long, value_name = "PORT", default_value_t = 3000, help_heading = "Server")]
+  service_port: u16,
+
+  /// Also serve chainweb-data REST endpoints (`/txs/...`, `/stats`, `/coins`).
+  #[arg(long, help_heading = "Server")]
+  enable_indexer_rest: bool,
+
+  /// Disable the built-in Chainweb Explorer UI at `/explorer`.
+  #[arg(long, help_heading = "Server")]
+  no_explorer: bool,
 }
 
 #[derive(Debug)]
@@ -116,6 +126,7 @@ struct StartupInfo {
   chains: usize,
   history_label: String,
   address: SocketAddr,
+  explorer_enabled: bool,
   rest_enabled: bool,
   node: String,
   database: PathBuf,
@@ -287,7 +298,8 @@ fn inspect_database(args: &Args, version: &ChainwebVersion, reader: &Reader, add
     chains: version.graph.order(),
     history_label: history_label(args),
     address,
-    rest_enabled: args.enable_indexer_rest,
+    explorer_enabled: !args.server.no_explorer,
+    rest_enabled: args.server.enable_indexer_rest,
     node: args.node.clone(),
     database: args.indexer_database.clone(),
     db_size_bytes,
@@ -300,6 +312,7 @@ fn inspect_database(args: &Args, version: &ChainwebVersion, reader: &Reader, add
 fn format_startup_banner(info: &StartupInfo, rich: bool) -> Vec<String> {
   let chain_word = if info.chains == 1 { "chain" } else { "chains" };
   let graphql_url = format!("http://{}/graphql", info.address);
+  let explorer_url = format!("http://{}/explorer", info.address);
   let rest_url = format!("http://{}/stats", info.address);
   let metrics_url = format!("http://{}/metrics", info.address);
   let db_display = ui::rel_path(&info.database);
@@ -311,6 +324,11 @@ fn format_startup_banner(info: &StartupInfo, rich: bool) -> Vec<String> {
         info.network, info.chains, info.history_label
       ),
       format!("  GraphQL:   {graphql_url}"),
+    ];
+    if info.explorer_enabled {
+      lines.push(format!("  Explorer:  {explorer_url}"));
+    }
+    lines.extend([
       format!(
         "  REST API:  {}",
         if info.rest_enabled {
@@ -322,7 +340,7 @@ fn format_startup_banner(info: &StartupInfo, rich: bool) -> Vec<String> {
       format!("  Metrics:   {metrics_url}"),
       format!("  Node:      {}", info.node),
       format!("  Database:  {db_display}"),
-    ];
+    ]);
     if info.existing_blocks > 0 {
       lines.push(format!(
         "  Indexed:   {} blocks, {} txs across {} chains",
@@ -354,16 +372,19 @@ fn format_startup_banner(info: &StartupInfo, rich: bool) -> Vec<String> {
     format!("{}  {}", ui::path(&db_display), ui::dim(&db_meta))
   };
 
-  vec![
-    header,
-    ui::format_kv("GraphQL", &ui::url(&graphql_url), kw),
+  let mut lines = vec![header, ui::format_kv("GraphQL", &ui::url(&graphql_url), kw)];
+  if info.explorer_enabled {
+    lines.push(ui::format_kv("Explorer", &ui::url(&explorer_url), kw));
+  }
+  lines.extend([
     ui::format_kv("REST API", &rest_val, kw),
     ui::format_kv("Metrics", &ui::url(&metrics_url), kw),
     ui::format_kv("Node", &ui::url(&info.node), kw),
     ui::format_kv("Database", &db_val, kw),
     String::new(),
     ui::info("Press Ctrl-C to stop — sync status and request logs below"),
-  ]
+  ]);
+  lines
 }
 
 fn format_db_meta(info: &StartupInfo) -> String {
@@ -525,10 +546,13 @@ fn run(args: &Args) -> Result<(), CliError> {
   );
   let mut router = graphql::router(api.schema(), Arc::clone(&log))
     .merge(pactbox_chainweb_indexer::metrics::router(Arc::clone(&metrics)));
-  if args.enable_indexer_rest {
+  if !args.server.no_explorer {
+    router = router.merge(pactbox_chainweb_indexer::explorer::router());
+  }
+  if args.server.enable_indexer_rest {
     router = router.merge(rest::router(Arc::clone(&reader), version.clone(), log));
   }
-  let address = SocketAddr::new(args.service_interface, args.service_port);
+  let address = SocketAddr::new(args.server.service_interface, args.server.service_port);
   tokio::runtime::Builder::new_multi_thread()
     .enable_all()
     .build()
@@ -567,12 +591,13 @@ mod tests {
 
   use super::*;
 
-  fn sample_startup(rest_enabled: bool, existing_blocks: u64) -> StartupInfo {
+  fn sample_startup(rest_enabled: bool, explorer_enabled: bool, existing_blocks: u64) -> StartupInfo {
     StartupInfo {
       network: "testnet06".to_owned(),
       chains: 20,
       history_label: "from pact5".to_owned(),
       address: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 3000),
+      explorer_enabled,
       rest_enabled,
       node: "http://127.0.0.1:1848".to_owned(),
       database: PathBuf::from("/tmp/testnet06.sqlite"),
@@ -601,6 +626,7 @@ mod tests {
       "5000000",
       "--from-genesis",
       "--enable-indexer-rest",
+      "--no-explorer",
       "--color",
       "never",
       "-q",
@@ -609,31 +635,36 @@ mod tests {
     let Ok(parsed) = args else { return };
     assert_eq!(parsed.chainweb_version, "testnet06");
     assert_eq!(parsed.node, "http://127.0.0.1:1848");
-    assert_eq!(parsed.service_port, 4000);
+    assert_eq!(parsed.server.service_port, 4000);
     assert_eq!(parsed.indexer_floor, Some(5_000_000));
     assert!(parsed.from_genesis);
-    assert!(parsed.enable_indexer_rest);
+    assert!(parsed.server.enable_indexer_rest);
+    assert!(parsed.server.no_explorer);
     assert_eq!(parsed.color, ColorMode::Never);
     assert!(parsed.quiet);
   }
 
   #[test]
   fn plain_startup_banner_has_zero_ansi_and_all_endpoints() {
-    let lines = format_startup_banner(&sample_startup(true, 4000), false);
+    let lines = format_startup_banner(&sample_startup(true, true, 4000), false);
     let joined = lines.join("\n");
     assert!(!joined.contains('\x1b'));
     assert!(joined.contains("Chainweb Indexer (testnet06, 20 chains, from pact5)"));
     assert!(joined.contains("GraphQL:   http://127.0.0.1:3000/graphql"));
+    assert!(joined.contains("Explorer:  http://127.0.0.1:3000/explorer"));
     assert!(joined.contains("REST API:  http://127.0.0.1:3000/stats"));
     assert!(joined.contains("Metrics:   http://127.0.0.1:3000/metrics"));
     assert!(joined.contains("Node:      http://127.0.0.1:1848"));
     assert!(joined.contains("Database:  /tmp/testnet06.sqlite"));
     assert!(joined.contains("Indexed:   4000 blocks, 1000 txs across 20 chains"));
+
+    let no_exp = format_startup_banner(&sample_startup(true, false, 0), false).join("\n");
+    assert!(!no_exp.contains("Explorer:"));
   }
 
   #[test]
   fn rich_startup_banner_includes_header_badge_and_aligned_rows() {
-    let lines = format_startup_banner(&sample_startup(false, 0), true);
+    let lines = format_startup_banner(&sample_startup(false, true, 0), true);
     let plain: Vec<String> = lines
       .iter()
       .map(|l| console::strip_ansi_codes(l).into_owned())
@@ -641,11 +672,13 @@ mod tests {
     assert!(plain[0].starts_with("▸ Chainweb Indexer  testnet06"));
     assert!(plain[0].contains("serving"));
     assert!(plain[1].contains("GraphQL:"));
-    assert!(plain[2].contains("REST API:"));
-    assert!(plain[2].contains("disabled (--enable-indexer-rest)"));
-    assert!(plain[4].contains("Node:"));
-    assert!(plain[5].contains("Database:"));
-    assert!(plain[5].contains("fresh index"));
+    assert!(plain[2].contains("Explorer:"));
+    assert!(plain[2].contains("http://127.0.0.1:3000/explorer"));
+    assert!(plain[3].contains("REST API:"));
+    assert!(plain[3].contains("disabled (--enable-indexer-rest)"));
+    assert!(plain[5].contains("Node:"));
+    assert!(plain[6].contains("Database:"));
+    assert!(plain[6].contains("fresh index"));
   }
 
   #[test]

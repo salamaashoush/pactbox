@@ -75,8 +75,8 @@ pub struct Services {
   pub header_stream: bool,
   /// The P2P API's answer to `GET /config`.
   pub config: Option<String>,
-  /// The indexer, which adds `/graphql` and, when asked, chainweb-data's
-  /// endpoints.
+  /// The indexer, which adds `/graphql`, `/explorer` and, when asked,
+  /// chainweb-data's endpoints.
   pub indexer: Option<IndexerService>,
 }
 
@@ -100,7 +100,7 @@ fn index(
   router: &mut axum::Router,
 ) -> Result<(pactbox_chainweb_indexer::Indexer, pactbox_chainweb_indexer::BackendTask), String> {
   use pactbox_chainweb_indexer::graphql::{self, Api};
-  use pactbox_chainweb_indexer::{BackendSource, Indexer, Reader, backend_link, rest};
+  use pactbox_chainweb_indexer::{BackendSource, Indexer, Reader, backend_link, explorer, rest};
   let version = backend.version().clone();
   let (link, task, woken) = backend_link(backend, Arc::clone(blocks));
   let database = ix.config.database.clone();
@@ -113,7 +113,9 @@ fn index(
     writer.events(),
     format!("http://{address}"),
   );
-  *router = std::mem::take(router).merge(graphql::router(api.schema(), Arc::clone(log)));
+  *router = std::mem::take(router)
+    .merge(graphql::router(api.schema(), Arc::clone(log)))
+    .merge(explorer::router());
   if ix.rest {
     *router = std::mem::take(router).merge(rest::router(reader, version, Arc::clone(log)));
   }

@@ -260,3 +260,35 @@ docs-preview: (docs-bundle "/" "http://127.0.0.1:4174")
 
 docs-check:
   cd site && bun run generate && bun run typecheck && bun run check && bun run build
+
+# Build the embedded Chainweb Explorer into `crates/pactbox-chainweb-indexer/explorer/` and report asset sizes.
+explorer-build:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  (cd explorer && bun run build)
+  dir="crates/pactbox-chainweb-indexer/explorer"
+  for f in "$dir/assets/explorer.js" "$dir/assets/explorer.css"; do
+    raw=$(wc -c < "$f" | tr -d ' ')
+    gz=$(gzip -9c "$f" | wc -c | tr -d ' ')
+    echo "$(basename "$f"): $raw bytes raw, $gz bytes gzipped"
+  done
+
+# Typecheck, lint, test, and build the Chainweb Explorer (<= 76,800 B gzipped, zero external URLs in index.html).
+explorer-check:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  (cd explorer && bun run typecheck && bun run check && bun run test && bun run build)
+  dir="crates/pactbox-chainweb-indexer/explorer"
+  js_raw=$(wc -c < "$dir/assets/explorer.js" | tr -d ' ')
+  js_gz=$(gzip -9c "$dir/assets/explorer.js" | wc -c | tr -d ' ')
+  css_raw=$(wc -c < "$dir/assets/explorer.css" | tr -d ' ')
+  css_gz=$(gzip -9c "$dir/assets/explorer.css" | wc -c | tr -d ' ')
+  total_gz=$((js_gz + css_gz))
+  echo "explorer.js:  $js_raw bytes raw, $js_gz bytes gzipped"
+  echo "explorer.css: $css_raw bytes raw, $css_gz bytes gzipped"
+  echo "combined:     $total_gz bytes gzipped, budget 76800"
+  test "$total_gz" -le 76800
+  if grep -Eqi '<[^>]*https?://' "$dir/index.html"; then
+    echo "external http:// or https:// reference found in $dir/index.html" >&2
+    exit 1
+  fi

@@ -312,3 +312,97 @@ fn devnet_persist_survives_stop_and_restart_and_explicit_name_fails_when_stopped
     "expected height to advance cleanly after restart"
   );
 }
+
+fn spawn_dev_and_wait(project: &Path, home: &Path, extra_args: &[&str]) -> Result<(Stop, serde_json::Value), String> {
+  let mut args = vec!["dev", "--network", "local", "--port", "0"];
+  args.extend_from_slice(extra_args);
+  let mut child = Stop(
+    Command::new(env!("CARGO_BIN_EXE_pact"))
+      .args(&args)
+      .current_dir(project)
+      .env("NO_COLOR", "1")
+      .env("PACT_HOME", home)
+      .stdin(Stdio::null())
+      .stdout(Stdio::piped())
+      .stderr(Stdio::inherit())
+      .spawn()
+      .map_err(|e| format!("failed to spawn pact dev: {e}"))?,
+  );
+
+  let stdout = child.0.stdout.take().ok_or("missing stdout pipe")?;
+  let mut reader = BufReader::new(stdout);
+  let mut line = String::new();
+  let deadline = Instant::now() + Duration::from_secs(15);
+  let mut saw_watching = false;
+  while Instant::now() < deadline {
+    line.clear();
+    if reader.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+      break;
+    }
+    if line.contains("Watching for changes") {
+      saw_watching = true;
+      break;
+    }
+  }
+  if !saw_watching {
+    return Err(format!("expected `pact {}` to reach watching state", args.join(" ")));
+  }
+  let raw = std::fs::read_to_string(project.join(".pact/dev.json")).map_err(|e| e.to_string())?;
+  let dev_json: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+  Ok((child, dev_json))
+}
+
+fn http_status(url: &str) -> Result<u16, String> {
+  let agent: ureq::Agent = ureq::Agent::config_builder()
+    .timeout_global(Some(Duration::from_secs(5)))
+    .http_status_as_error(false)
+    .build()
+    .into();
+  agent
+    .get(url)
+    .call()
+    .map(|r| r.status().as_u16())
+    .map_err(|e| format!("GET {url}: {e}"))
+}
+
+#[test]
+fn dev_mounts_graphql_and_explorer_by_default_and_no_indexer_disables_graphql() {
+  let dir = scratch("dev-default-indexer").unwrap();
+  let home = dir.join("pact-home");
+  let project = dir.join("demo");
+  let init = pact(&["new", "demo", "--contracts", "--no-git"], &dir, &home);
+  assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
+
+  let manifest_path = project.join("pact.toml");
+  let text = std::fs::read_to_string(&manifest_path).unwrap();
+  std::fs::write(&manifest_path, text.replace("chains = \"petersen\"", "chains = 1")).unwrap();
+
+  // Default `pact dev` enables the indexer (`/graphql` -> 200) and mounts `/explorer` (200).
+  {
+    let (_child, dev_json) = spawn_dev_and_wait(&project, &home, &[]).unwrap();
+    let endpoint = dev_json["endpoint"].as_str().expect("endpoint in dev.json");
+    assert_eq!(
+      dev_json["graphql"].as_str(),
+      Some(format!("{endpoint}/graphql").as_str())
+    );
+    assert_eq!(
+      dev_json["explorer"].as_str(),
+      Some(format!("{endpoint}/explorer").as_str())
+    );
+    assert_eq!(http_status(&format!("{endpoint}/graphql")).unwrap(), 200);
+    assert_eq!(http_status(&format!("{endpoint}/explorer")).unwrap(), 200);
+  }
+
+  // `pact dev --no-indexer` disables `/graphql` (404) while `/explorer` stays 200.
+  {
+    let (_child, dev_json) = spawn_dev_and_wait(&project, &home, &["--no-indexer"]).unwrap();
+    let endpoint = dev_json["endpoint"].as_str().expect("endpoint in dev.json");
+    assert!(dev_json.get("graphql").is_none(), "unexpected graphql in {dev_json}");
+    assert_eq!(
+      dev_json["explorer"].as_str(),
+      Some(format!("{endpoint}/explorer").as_str())
+    );
+    assert_eq!(http_status(&format!("{endpoint}/graphql")).unwrap(), 404);
+    assert_eq!(http_status(&format!("{endpoint}/explorer")).unwrap(), 200);
+  }
+}
