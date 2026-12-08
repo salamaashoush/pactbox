@@ -244,6 +244,12 @@ pre {
   border-bottom: 1px solid var(--rp-c-divider-light);
 }
 
+.rp-nav__title__logo-image {
+  height: 26px;
+  width: auto;
+  flex-shrink: 0;
+}
+
 .rp-sidebar-item {
   border-radius: 7px;
   font-size: 0.875rem;
