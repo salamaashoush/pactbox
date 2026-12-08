@@ -1,320 +1,487 @@
-import {
-  Badge,
-  Code,
-  DataTable,
-  type DataTableColumn,
-  DescriptionList,
-  EmptyState,
-  HashDisplay,
-  Inline,
-  List,
-  ListItem,
-  PageHeader,
-  Stack,
-  Text,
-} from "@barqjs/arc";
-import { Show, createEffect, createSignal } from "@barqjs/core";
-import { KeyRound } from "@barqjs/lucide/icons/key-round";
+import { For, Show, createEffect, createSignal, onCleanup } from "@barqjs/core";
 
-import {
-  type EventItem,
-  type TransferItem,
-  type TxDetail,
-  fetchTxDetail,
-  formatKda,
-  formatNumber,
-  formatTimestamp,
-  prettyJson,
-  relativeTime,
-  shortHash,
-  txFeeKda,
-} from "../api.ts";
+import { fetchTxDetail } from "../api/graphql.ts";
+import type { TxDetail } from "../api/types.ts";
+import { IconArrowRight } from "../components/Icons.tsx";
 import {
   AccountLink,
   BlockLink,
+  Card,
   ChainBadge,
-  CodeBlock,
-  ErrorBanner,
+  CodeTerminal,
+  CopyButton,
+  EmptyState,
   Link,
-  Section,
+  RelativeTime,
+  SkeletonRows,
   StatusBadge,
   TxLink,
 } from "../components/ui.tsx";
+import {
+  formatKda,
+  formatNumber,
+  formatTimestamp,
+  looksLikeAccountParam,
+  parseEventParams,
+  prettyJson,
+  shortHash,
+  txFeeKda,
+} from "../lib/format.ts";
+import { mode, pushToast, subscribeTxLive } from "../state/store.ts";
 
-const TRANSFER_COLUMNS: DataTableColumn<TransferItem>[] = [
-  { id: "module", header: "Module", cell: (info) => <Code>{info.row.original.moduleName}</Code> },
-  { id: "from", header: "From", cell: (info) => <AccountLink account={info.row.original.senderAccount} /> },
-  { id: "to", header: "To", cell: (info) => <AccountLink account={info.row.original.receiverAccount} /> },
-  {
-    id: "amount",
-    header: "Amount",
-    align: "end",
-    cell: (info) => (
-      <Text as="span" numeric weight="medium">
-        {`${formatKda(info.row.original.amount, 8)}${info.row.original.moduleName === "coin" ? " KDA" : ""}`}
-      </Text>
-    ),
-  },
-  {
-    id: "cross",
-    header: "Cross-chain",
-    cell: (info) => (
-      <Show when={info.row.original.crossChain} fallback="—">
-        {(cc) => (
-          <Inline gap={1} align="center">
-            <ChainBadge chainId={cc().chainId} clickable={false} />
-            <TxLink requestKey={cc().requestKey} />
-          </Inline>
-        )}
-      </Show>
-    ),
-  },
-];
-
-const EVENT_COLUMNS: DataTableColumn<EventItem>[] = [
-  {
-    id: "index",
-    header: "#",
-    width: "3rem",
-    cell: (info) => <Text as="span" numeric color="muted">{info.row.original.orderIndex}</Text>,
-  },
-  {
-    id: "event",
-    header: "Event",
-    cell: (info) => (
-      <Link to={{ kind: "events", name: info.row.original.qualifiedName, chain: null }}>
-        <Code>{info.row.original.qualifiedName}</Code>
-      </Link>
-    ),
-  },
-  {
-    id: "params",
-    header: "Parameters",
-    cell: (info) => (
-      <Text as="span" size="xs" mono color="muted">
-        {info.row.original.parameterText}
-      </Text>
-    ),
-  },
-];
+type TxTab = "transfers" | "events" | "signers" | "json";
 
 export function TxDetailView(props: { readonly requestKey: string }) {
-  const [detail, setDetail] = createSignal<TxDetail | null>(null);
+  const [tx, setTx] = createSignal<TxDetail | null>(null);
   const [loading, setLoading] = createSignal(true);
-  const [error, setError] = createSignal<string | null>(null);
+  const [err, setErr] = createSignal<string | null>(null);
+  const [watching, setWatching] = createSignal(false);
+  const [tab, setTab] = createSignal<TxTab>("transfers");
 
   let reqSeq = 0;
-
   createEffect(
-    () => props.requestKey,
-    (rk) => {
-      const seq = ++reqSeq;
+    () => ({ rk: props.requestKey, m: mode() }),
+    (cfg) => {
+      if (!cfg.rk || cfg.m !== "indexer") {
+        setLoading(false);
+        return;
+      }
+      const mySeq = ++reqSeq;
       setLoading(true);
-      setError(null);
-      void fetchTxDetail(rk)
+      setErr(null);
+
+      void fetchTxDetail(cfg.rk)
         .then((res) => {
-          if (seq !== reqSeq) return;
-          setDetail(res);
+          if (mySeq !== reqSeq) return;
+          setTx(res);
         })
-        .catch((err) => {
-          if (seq !== reqSeq) return;
-          setError(err instanceof Error ? err.message : String(err));
+        .catch((e) => {
+          if (mySeq === reqSeq) setErr(e instanceof Error ? e.message : String(e));
         })
         .finally(() => {
-          if (seq === reqSeq) setLoading(false);
+          if (mySeq === reqSeq) setLoading(false);
         });
     },
   );
 
+  // Live WS subscription for pending -> mined transitions!
+  createEffect(
+    () => ({ rk: props.requestKey, m: mode(), status: tx()?.status ?? null, isLoading: loading() }),
+    (cfg) => {
+      if (cfg.m !== "indexer" || cfg.isLoading || !cfg.rk) return;
+      if (cfg.status === "success" || cfg.status === "failure") {
+        setWatching(false);
+        return;
+      }
+      setWatching(true);
+      const stop = subscribeTxLive(cfg.rk, (updated) => {
+        const prevStatus = tx()?.status;
+        setTx(updated);
+        if (updated.status !== "pending") {
+          setWatching(false);
+          if (prevStatus === "pending" || prevStatus === undefined) {
+            pushToast(
+              `Transaction ${shortHash(updated.hash, 8, 6)} mined (${updated.status})`,
+              updated.status === "success" ? "success" : "error",
+            );
+          }
+        }
+      });
+      onCleanup(() => {
+        stop();
+        setWatching(false);
+      });
+    },
+  );
+
+  const gasPct = (t: TxDetail): number => {
+    if (t.gasLimit <= 0) return 0;
+    return Math.min(100, Math.round((t.gas / t.gasLimit) * 100));
+  };
+
   return (
-    <>
-      <PageHeader
-        leading={<Link to={{ kind: "txs", chain: null, account: null, q: null }}>All transactions</Link>}
-        heading="Transaction"
-        badges={<Show when={detail()}>{(tx) => <StatusBadge status={tx().status} />}</Show>}
-        description={
-          detail()
-            ? `${formatTimestamp(detail()!.block?.creationTime ?? detail()!.creationTime)} (${relativeTime(detail()!.block?.creationTime ?? detail()!.creationTime)})`
-            : undefined
-        }
-      />
+    <div class="stack">
+      <div class="breadcrumb">
+        <Link to={{ kind: "txs", chain: null, account: null, q: null }}>Transactions</Link>
+        <span>/</span>
+        <span class="mono">{shortHash(props.requestKey, 12, 10)}</span>
+      </div>
 
-      {error() !== null ? <ErrorBanner title="Failed to load transaction" detail={error() ?? ""} /> : null}
-
-      <Show
-        when={detail()}
-        fallback={
+      <Show when={mode() === "rest"}>
+        <Card title="Transaction lookup requires indexer">
           <EmptyState
-            placement="section"
-            heading={loading() ? "Loading transaction…" : "Transaction not found"}
-            description={loading() ? undefined : `Request key "${props.requestKey}" is not in the index.`}
+            message="Direct transaction lookup by request key needs the GraphQL indexer."
+            hint="Browse Blocks to inspect payloads directly over REST, or start the node with --indexer."
           />
-        }
-      >
-        {(tx) => (
-          <>
-            <Section title="Overview">
-              <DescriptionList
-                density="compact"
-                items={[
-                  { id: "key", term: "Request key", details: <HashDisplay value={tx().hash} mode="none" copyLabel="Copy request key" /> },
-                  { id: "status", term: "Status", details: <StatusBadge status={tx().status} /> },
-                  {
-                    id: "block",
-                    term: "Block",
-                    details: (
-                      <Show when={tx().block} fallback="Pending in the mempool">
-                        {(blk) => (
-                          <Inline gap={2} align="center">
-                            <BlockLink hash={blk().hash} height={blk().height} />
-                            <Text as="span" size="xs" color="muted" mono>
-                              {shortHash(blk().hash, 10, 8)}
-                            </Text>
-                          </Inline>
-                        )}
-                      </Show>
-                    ),
-                  },
-                  {
-                    id: "chain",
-                    term: "Chain and network",
-                    details: (
-                      <Inline gap={2} align="center">
-                        <ChainBadge chainId={tx().chainId} />
-                        <Badge variant="secondary">{tx().networkId || "development"}</Badge>
-                      </Inline>
-                    ),
-                  },
-                  { id: "sender", term: "Sender, who pays gas", details: <AccountLink account={tx().sender} full /> },
-                  {
-                    id: "gas",
-                    term: "Gas and fee",
-                    details: (
-                      <Text as="span" numeric>
-                        {`${formatNumber(tx().gas)} of ${formatNumber(tx().gasLimit)} gas at ${tx().gasPrice} KDA · ${txFeeKda(tx().gas, tx().gasPrice)} KDA`}
-                      </Text>
-                    ),
-                  },
-                  {
-                    id: "nonce",
-                    term: "Nonce and TTL",
-                    details: (
-                      <Code>
-                        {`${tx().nonce || "—"} · TTL ${formatNumber(tx().ttl)}s${tx().transactionId ? ` · TxId ${tx().transactionId}` : ""}`}
-                      </Code>
-                    ),
-                  },
-                ]}
-              />
-            </Section>
-
-            <Section title="Result">
-              <Stack gap={2}>
-                <Show when={tx().goodResult !== null}>
-                  <CodeBlock text={prettyJson(tx().goodResult)} />
-                </Show>
-                <Show when={tx().badResult !== null}>
-                  <CodeBlock text={prettyJson(tx().badResult)} error />
-                </Show>
-                <Show when={tx().goodResult === null && tx().badResult === null}>
-                  <Text as="p" size="sm" color="muted">
-                    The transaction has not run yet.
-                  </Text>
-                </Show>
-                <Show when={tx().continuation !== null}>
-                  <Text as="span" size="xs" color="muted">
-                    Continuation
-                  </Text>
-                  <CodeBlock text={prettyJson(tx().continuation)} />
-                </Show>
-              </Stack>
-            </Section>
-
-            <Section title={tx().kind === "cont" ? "Continuation" : "Code and data"}>
-              <Stack gap={2}>
-                <Show when={tx().kind === "exec"}>
-                  <CodeBlock text={tx().code || "(empty)"} />
-                </Show>
-                <Show when={tx().kind === "cont"}>
-                  <DescriptionList
-                    density="compact"
-                    items={[
-                      { id: "pact", term: "Pact id", details: <Code>{tx().pactId ?? "—"}</Code> },
-                      { id: "step", term: "Step", details: String(tx().step ?? 0) },
-                      { id: "rollback", term: "Rollback", details: String(Boolean(tx().rollback)) },
-                      ...(tx().proof
-                        ? [{ id: "proof", term: "SPV proof", details: <HashDisplay value={tx().proof ?? ""} chars={16} /> }]
-                        : []),
-                    ]}
-                  />
-                </Show>
-                <Text as="span" size="xs" color="muted">
-                  Message data
-                </Text>
-                <CodeBlock text={prettyJson(tx().data) || "{}"} />
-              </Stack>
-            </Section>
-
-            <Show when={tx().transfers.length > 0}>
-              <Section title={`Transfers (${String(tx().transfers.length)})`}>
-                <DataTable
-                  label="Transfers"
-                  density="compact"
-                  columns={TRANSFER_COLUMNS}
-                  data={tx().transfers}
-                  getRowId={(t) => `${t.requestKey}:${t.senderAccount}:${t.receiverAccount}:${t.amount}`}
-                />
-              </Section>
-            </Show>
-
-            <Section title={`Events (${String(tx().events.length)})`}>
-              <DataTable
-                label="Events"
-                density="compact"
-                columns={EVENT_COLUMNS}
-                data={tx().events}
-                getRowId={(e) => String(e.orderIndex)}
-                empty="This transaction emitted no events."
-              />
-            </Section>
-
-            <Section title={`Signers and capabilities (${String(tx().signers.length)})`}>
-              <Show when={tx().signers.length > 0} fallback={<EmptyState placement="section" heading="No signers" />}>
-                <List aria-label="Signers" items={tx().signers.map((signer, i) => ({ id: String(i), signer, sig: tx().sigs[i] }))}>
-                  {(row) => (
-                    <ListItem
-                      media={<KeyRound aria-hidden="true" />}
-                      title={<HashDisplay value={row.signer.pubkey} chars={12} copyLabel="Copy public key" />}
-                      meta={<Badge variant="outline">{row.signer.scheme || "ED25519"}</Badge>}
-                      description={
-                        row.signer.clist.length === 0 ? (
-                          "Unscoped: signs for anything in the transaction"
-                        ) : (
-                          <Stack gap={0.5}>
-                            {row.signer.clist.map((c) => (
-                              <Code>{`(${c.name} ${c.args})`}</Code>
-                            ))}
-                          </Stack>
-                        )
-                      }
-                      footer={
-                        row.sig ? (
-                          <Inline gap={1} align="center">
-                            <Text as="span" size="xs" color="muted">
-                              Signature
-                            </Text>
-                            <HashDisplay value={row.sig} chars={14} copyLabel="Copy signature" />
-                          </Inline>
-                        ) : undefined
-                      }
-                    />
-                  )}
-                </List>
-              </Show>
-            </Section>
-          </>
-        )}
+        </Card>
       </Show>
-    </>
+
+      <Show when={err() !== null}>
+        <div class="exp-banner danger">{err()}</div>
+      </Show>
+
+      <Show when={mode() === "indexer"}>
+        <Show when={!loading()} fallback={<Card title="Loading transaction…"><SkeletonRows count={7} /></Card>}>
+          <Show
+            when={tx() !== null}
+            fallback={
+              <Card title="Waiting for transaction">
+                <EmptyState
+                  message={`Transaction ${props.requestKey} is not indexed yet.`}
+                  hint={
+                    watching()
+                      ? "Listening live over WebSocket — this view will update automatically the moment it lands in a block."
+                      : "Double-check the request key or network."
+                  }
+                />
+              </Card>
+            }
+          >
+            {() => {
+              const t = tx()!;
+              const fee = txFeeKda(t.gas, t.gasPrice);
+              const pct = gasPct(t);
+              const xchainTransfer = t.transfers.find((tr) => tr.crossChain !== null) ?? null;
+              const hasSpv = t.kind === "cont" || Boolean(t.continuation) || xchainTransfer !== null;
+
+              return (
+                <>
+                  {/* Status Banner */}
+                  <div
+                    class={
+                      t.status === "success"
+                        ? "exp-banner success"
+                        : t.status === "failure"
+                          ? "exp-banner danger"
+                          : "exp-banner warn"
+                    }
+                  >
+                    <div class="exp-banner-body">
+                      <StatusBadge status={t.status} />
+                      <span class={t.kind === "cont" ? "badge badge-cyan" : "badge"}>
+                        {t.kind === "cont" ? "Continuation (SPV)" : "Execution"}
+                      </span>
+                      <ChainBadge chainId={t.chainId} />
+                      <span class="hash-inline mono" style="font-size:0.8rem">
+                        <span>{t.hash}</span>
+                        <CopyButton value={t.hash} label="Copy request key" />
+                      </span>
+                    </div>
+                    <Show when={watching()}>
+                      <span class="badge badge-amber">Live watching…</span>
+                    </Show>
+                  </div>
+
+                  {/* Cross-Chain SPV Continuation Pipeline */}
+                  <Show when={hasSpv}>
+                    <div class="spv-flow">
+                      <div class="spv-node">
+                        <span class="meta-label">Origin</span>
+                        <div class="row-inline">
+                          <ChainBadge chainId={t.chainId} />
+                          <Show when={t.pactId !== null}>
+                            <span class="mono" style="font-size:0.78rem">
+                              {`Pact ID: ${shortHash(t.pactId!, 10, 8)}`}
+                            </span>
+                          </Show>
+                        </div>
+                      </div>
+
+                      <div class="spv-arrow">
+                        <span>{t.step !== null ? `Step ${t.step}` : "SPV Proof"}</span>
+                        <IconArrowRight size={14} />
+                      </div>
+
+                      <div class="spv-node">
+                        <span class="meta-label">
+                          {xchainTransfer ? "Counterpart Chain" : "Continuation"}
+                        </span>
+                        <Show
+                          when={xchainTransfer?.crossChain}
+                          fallback={
+                            <span class="subtle">
+                              {t.rollback ? "Rollback step" : t.proof ? "SPV proof attached" : "Multi-step pact"}
+                            </span>
+                          }
+                        >
+                          <div class="row-inline">
+                            <ChainBadge chainId={xchainTransfer!.crossChain!.chainId} />
+                            <TxLink requestKey={xchainTransfer!.crossChain!.requestKey} />
+                          </div>
+                        </Show>
+                      </div>
+                    </div>
+                  </Show>
+
+                  {/* Metadata + Visual Gas Breakdown Meter */}
+                  <div class="two-col">
+                    <Card title="Transaction Overview">
+                      <div class="meta-grid">
+                        <div class="meta-item">
+                          <span class="meta-label">Block</span>
+                          <span class="meta-val">
+                            <Show when={t.block !== null} fallback={<span class="badge badge-amber">Mempool</span>}>
+                              <BlockLink hash={t.block!.hash} height={t.block!.height} />
+                            </Show>
+                          </span>
+                        </div>
+                        <div class="meta-item">
+                          <span class="meta-label">Sender</span>
+                          <span class="meta-val">
+                            <AccountLink account={t.sender} />
+                          </span>
+                        </div>
+                        <div class="meta-item">
+                          <span class="meta-label">Timestamp</span>
+                          <span class="meta-val">
+                            <RelativeTime iso={t.block?.creationTime ?? t.creationTime} />
+                            <div class="subtle">{formatTimestamp(t.block?.creationTime ?? t.creationTime)}</div>
+                          </span>
+                        </div>
+                        <div class="meta-item">
+                          <span class="meta-label">Network · Nonce</span>
+                          <span class="meta-val mono">{`${t.networkId} · ${shortHash(t.nonce, 14, 6)}`}</span>
+                        </div>
+                        <Show when={t.transactionId !== null}>
+                          <div class="meta-item">
+                            <span class="meta-label">Tx ID / TTL</span>
+                            <span class="meta-val num">{`#${t.transactionId} · TTL ${formatNumber(t.ttl)}s`}</span>
+                          </div>
+                        </Show>
+                      </div>
+                    </Card>
+
+                    <Card
+                      title="Gas Breakdown"
+                      action={<span class="badge badge-emerald num">{`${fee} KDA`}</span>}
+                    >
+                      <div class="stack" style="gap:0.65rem">
+                        <div class="row-between">
+                          <span class="muted">Gas Consumed / Limit</span>
+                          <span class="mono num" style="font-weight:600">
+                            {`${formatNumber(t.gas)} / ${formatNumber(t.gasLimit)} (${pct}%)`}
+                          </span>
+                        </div>
+                        <div class="gas-meter-track" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+                          <div class={pct > 85 ? "gas-meter-fill high" : "gas-meter-fill"} style={`width:${pct}%`} />
+                        </div>
+                        <div class="meta-grid">
+                          <div class="meta-item">
+                            <span class="meta-label">Gas Price</span>
+                            <span class="meta-val mono num">{`${t.gasPrice} KDA`}</span>
+                          </div>
+                          <div class="meta-item">
+                            <span class="meta-label">Exact Fee Paid</span>
+                            <span class="meta-val mono num" style="color:var(--kda-emerald);font-weight:600">
+                              {`${fee} KDA`}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </Card>
+                  </div>
+
+                  {/* Pact Code + Result / Env-Data in Forged Terminal */}
+                  <div class="two-col">
+                    <Show when={t.code !== null && t.code !== ""}>
+                      <CodeTerminal title="Pact Code" code={t.code!} lang="pact" lineNumbers />
+                    </Show>
+                    <div class="stack">
+                      <CodeTerminal
+                        title={t.badResult ? "Error Result" : "Execution Result"}
+                        code={prettyJson(t.badResult ?? t.goodResult ?? "{}")}
+                        lang="json"
+                      />
+                      <Show when={t.data && t.data !== "{}" && t.data !== "null"}>
+                        <CodeTerminal title="env-data" code={prettyJson(t.data)} lang="json" />
+                      </Show>
+                    </div>
+                  </div>
+
+                  {/* Signers & Capabilities + Transfers / Events / Raw JSON Tabs */}
+                  <section class="card">
+                    <div class="tabs" role="tablist">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={tab() === "transfers"}
+                        class={tab() === "transfers" ? "tab-btn active" : "tab-btn"}
+                        onClick={() => setTab("transfers")}
+                      >
+                        Transfers <span class="badge num">{t.transfers.length}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={tab() === "events"}
+                        class={tab() === "events" ? "tab-btn active" : "tab-btn"}
+                        onClick={() => setTab("events")}
+                      >
+                        Events <span class="badge num">{t.events.length}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={tab() === "signers"}
+                        class={tab() === "signers" ? "tab-btn active" : "tab-btn"}
+                        onClick={() => setTab("signers")}
+                      >
+                        Signers & Capabilities <span class="badge num">{t.signers.length}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={tab() === "json"}
+                        class={tab() === "json" ? "tab-btn active" : "tab-btn"}
+                        onClick={() => setTab("json")}
+                      >
+                        Raw JSON
+                      </button>
+                    </div>
+
+                    <Show when={tab() === "transfers"}>
+                      <Show
+                        when={t.transfers.length > 0}
+                        fallback={<EmptyState message="No fungible transfers recorded for this transaction." />}
+                      >
+                        <div class="table-wrap">
+                          <table class="exp-table">
+                            <thead>
+                              <tr>
+                                <th>Module</th>
+                                <th>From</th>
+                                <th>To</th>
+                                <th class="right">Amount</th>
+                                <th>Cross-Chain</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <For each={t.transfers}>
+                                {(tr) => (
+                                  <tr>
+                                    <td class="mono">{tr.moduleName}</td>
+                                    <td>
+                                      <AccountLink account={tr.senderAccount} />
+                                    </td>
+                                    <td>
+                                      <AccountLink account={tr.receiverAccount} />
+                                    </td>
+                                    <td class="right mono num" style="font-weight:600">
+                                      {formatKda(tr.amount, 8)}
+                                    </td>
+                                    <td>
+                                      <Show when={tr.crossChain !== null} fallback={<span class="subtle">—</span>}>
+                                        <span class="row-inline">
+                                          <ChainBadge chainId={tr.crossChain!.chainId} />
+                                          <TxLink requestKey={tr.crossChain!.requestKey} />
+                                        </span>
+                                      </Show>
+                                    </td>
+                                  </tr>
+                                )}
+                              </For>
+                            </tbody>
+                          </table>
+                        </div>
+                      </Show>
+                    </Show>
+
+                    <Show when={tab() === "events"}>
+                      <Show
+                        when={t.events.length > 0}
+                        fallback={<EmptyState message="No events emitted." />}
+                      >
+                        <div class="table-wrap">
+                          <table class="exp-table">
+                            <thead>
+                              <tr>
+                                <th>#</th>
+                                <th>Event</th>
+                                <th>Decoded Parameters</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <For each={t.events}>
+                                {(ev) => (
+                                  <tr>
+                                    <td class="num subtle">{ev.orderIndex}</td>
+                                    <td class="mono" style="font-weight:600;color:var(--kda-emerald)">
+                                      {ev.qualifiedName}
+                                    </td>
+                                    <td>
+                                      <div class="pill-bar">
+                                        <For each={parseEventParams(ev.parameterText)}>
+                                          {(param) => (
+                                            <Show
+                                              when={looksLikeAccountParam(param)}
+                                              fallback={<span class="badge mono">{JSON.stringify(param)}</span>}
+                                            >
+                                              <AccountLink account={String(param)} />
+                                            </Show>
+                                          )}
+                                        </For>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                )}
+                              </For>
+                            </tbody>
+                          </table>
+                        </div>
+                      </Show>
+                    </Show>
+
+                    <Show when={tab() === "signers"}>
+                      <div class="card-body stack">
+                        <Show
+                          when={t.signers.length > 0}
+                          fallback={<EmptyState message="No signers attached." />}
+                        >
+                          <For each={t.signers}>
+                            {(s, idx) => (
+                              <div class="guard-box">
+                                <div class="row-between">
+                                  <span class="hash-inline">
+                                    <span class="badge badge-cyan">{s.scheme || "ED25519"}</span>
+                                    <code style="font-size:0.77rem;word-break:break-all">{s.pubkey}</code>
+                                    <CopyButton value={s.pubkey} label="Copy public key" />
+                                  </span>
+                                  <span class="subtle num">{`Signer #${idx() + 1}`}</span>
+                                </div>
+                                <Show when={s.clist.length > 0} fallback={<span class="subtle">Unscoped signer (no clist)</span>}>
+                                  <div class="pill-bar">
+                                    <For each={s.clist}>
+                                      {(cap) => (
+                                        <span class="badge badge-emerald mono">
+                                          {`${cap.name}(${cap.args})`}
+                                        </span>
+                                      )}
+                                    </For>
+                                  </div>
+                                </Show>
+                              </div>
+                            )}
+                          </For>
+                        </Show>
+                      </div>
+                    </Show>
+
+                    <Show when={tab() === "json"}>
+                      <div class="card-body">
+                        <CodeTerminal
+                          title={`tx/${shortHash(t.hash, 10, 6)}.json`}
+                          code={JSON.stringify(t, null, 2)}
+                          lang="json"
+                        />
+                      </div>
+                    </Show>
+                  </section>
+                </>
+              );
+            }}
+          </Show>
+        </Show>
+      </Show>
+    </div>
   );
 }

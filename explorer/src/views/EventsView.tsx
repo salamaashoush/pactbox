@@ -1,164 +1,324 @@
-import { Badge, Button, Code, DataTable, type DataTableColumn, Inline, PageHeader, Text } from "@barqjs/arc";
-import { createEffect, createSignal, untrack } from "@barqjs/core";
+import { For, Show, createEffect, createSignal } from "@barqjs/core";
 
-import { type EventItem, fetchEvents, formatNumber, relativeTime } from "../api.ts";
-import { BlockLink, ChainBadge, ErrorBanner, Section, TxLink } from "../components/ui.tsx";
+import { fetchEvents } from "../api/graphql.ts";
+import type { EventItem } from "../api/types.ts";
+import {
+  AccountLink,
+  BlockLink,
+  Card,
+  ChainBadge,
+  EmptyState,
+  RelativeTime,
+  SkeletonRows,
+  TxLink,
+} from "../components/ui.tsx";
+import { formatNumber, looksLikeAccountParam, parseEventParams } from "../lib/format.ts";
 import { navigate } from "../router.ts";
-import { ChainFilter, CursorPager, TextFilter } from "./filters.tsx";
+import { activeChains, mode, refreshSeq } from "../state/store.ts";
 
-const COLUMNS: DataTableColumn<EventItem>[] = [
-  { id: "event", header: "Event", cell: (info) => <Code>{info.row.original.qualifiedName}</Code> },
-  { id: "chain", header: "Chain", cell: (info) => <ChainBadge chainId={info.row.original.chainId} /> },
-  {
-    id: "block",
-    header: "Block",
-    cell: (info) =>
-      info.row.original.blockHash ? (
-        <BlockLink hash={info.row.original.blockHash} height={info.row.original.height} />
-      ) : (
-        `#${String(info.row.original.height)}`
-      ),
-  },
-  {
-    id: "params",
-    header: "Parameters",
-    cell: (info) => (
-      <Text as="span" size="xs" mono color="muted">
-        {info.row.original.parameterText}
-      </Text>
-    ),
-  },
-  { id: "key", header: "Request key", cell: (info) => <TxLink requestKey={info.row.original.requestKey} /> },
-  {
-    id: "age",
-    header: "Age",
-    align: "end",
-    cell: (info) => (
-      <Text as="span" size="xs" color="muted">
-        {info.row.original.creationTime ? relativeTime(info.row.original.creationTime) : "—"}
-      </Text>
-    ),
-  },
-];
+const QUICK_EVENTS = [
+  "coin.TRANSFER",
+  "coin.TRANSFER_XCHAIN",
+  "coin.TRANSFER_XCHAIN_RECD",
+  "coin.ROTATE",
+] as const;
 
 export function EventsView(props: {
   readonly name: string | null;
+  readonly module: string | null;
   readonly chain: string | null;
-  readonly chains: readonly string[];
-  readonly tick: number;
+  readonly params: string | null;
 }) {
   const [items, setItems] = createSignal<readonly EventItem[]>([]);
-  const [totalCount, setTotalCount] = createSignal(0);
+  const [total, setTotal] = createSignal(0);
   const [hasNext, setHasNext] = createSignal(false);
-  const [endCursor, setEndCursor] = createSignal<string | null>(null);
-  const [cursors, setCursors] = createSignal<(string | null)[]>([null]);
-  const [pageIdx, setPageIdx] = createSignal(0);
+  const [cursor, setCursor] = createSignal<string | null>(null);
   const [loading, setLoading] = createSignal(true);
-  const [error, setError] = createSignal<string | null>(null);
+  const [loadingMore, setLoadingMore] = createSignal(false);
+  const [err, setErr] = createSignal<string | null>(null);
 
-  let reqSeq = 0;
+  const [nameInput, setNameInput] = createSignal(props.name ?? "");
+  const [moduleInput, setModuleInput] = createSignal(props.module ?? "");
+  const [paramsInput, setParamsInput] = createSignal(props.params ?? "");
 
   createEffect(
-    () => [props.name, props.chain] as const,
-    () => {
-      setCursors([null]);
-      setPageIdx(0);
+    () => ({ n: props.name, m: props.module, p: props.params }),
+    (v) => {
+      setNameInput(v.n ?? "");
+      setModuleInput(v.m ?? "");
+      setParamsInput(v.p ?? "");
     },
   );
 
+  let reqSeq = 0;
   createEffect(
-    () => [props.name, props.chain, pageIdx(), props.tick] as const,
-    ([raw, ch, idx]) => {
-      const rawName = raw?.trim() || null;
-      const after = untrack(cursors)[idx] ?? null;
-      const seq = ++reqSeq;
-      setLoading(true);
-      setError(null);
+    () => ({
+      name: props.name,
+      module: props.module,
+      chain: props.chain,
+      params: props.params,
+      m: mode(),
+      seq: refreshSeq(),
+    }),
+    (cfg) => {
+      if (cfg.m !== "indexer") {
+        setLoading(false);
+        return;
+      }
+      const mySeq = ++reqSeq;
+      if (items().length === 0) setLoading(true);
+      setErr(null);
 
-      const isQualified = Boolean(rawName && /\.[A-Z_][A-Z0-9_-]*$/.test(rawName));
       void fetchEvents({
-        qualifiedEventName: isQualified ? rawName : null,
-        moduleName: isQualified ? null : rawName,
-        chainId: ch,
-        after,
+        qualifiedEventName: cfg.name,
+        moduleName: cfg.name ? null : cfg.module,
+        chainId: cfg.chain,
+        parametersFilter: cfg.params,
         first: 30,
       })
-        .then((res) => {
-          if (seq !== reqSeq) return;
-          setItems(res.items);
-          setTotalCount(res.totalCount);
-          setHasNext(res.hasNextPage);
-          setEndCursor(res.endCursor);
+        .then((page) => {
+          if (mySeq !== reqSeq) return;
+          setItems(page.items);
+          setTotal(page.totalCount);
+          setHasNext(page.hasNextPage);
+          setCursor(page.endCursor);
         })
-        .catch((err) => {
-          if (seq !== reqSeq) return;
-          setError(err instanceof Error ? err.message : String(err));
+        .catch((e) => {
+          if (mySeq === reqSeq) setErr(e instanceof Error ? e.message : String(e));
         })
         .finally(() => {
-          if (seq === reqSeq) setLoading(false);
+          if (mySeq === reqSeq) setLoading(false);
         });
     },
   );
 
+  const applyFilters = (e: Event) => {
+    e.preventDefault();
+    navigate({
+      kind: "events",
+      name: nameInput().trim() || null,
+      module: nameInput().trim() ? null : moduleInput().trim() || null,
+      chain: props.chain,
+      params: paramsInput().trim() || null,
+    });
+  };
+
+  const loadMore = async () => {
+    const nextCursor = cursor();
+    if (!nextCursor || loadingMore()) return;
+    setLoadingMore(true);
+    try {
+      const page = await fetchEvents({
+        qualifiedEventName: props.name,
+        moduleName: props.name ? null : props.module,
+        chainId: props.chain,
+        parametersFilter: props.params,
+        after: nextCursor,
+        first: 30,
+      });
+      setItems((prev) => [...prev, ...page.items]);
+      setHasNext(page.hasNextPage);
+      setCursor(page.endCursor);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
   return (
-    <>
-      <PageHeader
-        heading="Events"
-        description={`${formatNumber(totalCount())} indexed events`}
-        badges={
-          <>
-            {props.name !== null ? <Badge variant="secondary">{props.name}</Badge> : null}
-            {props.chain !== null ? <Badge variant="outline">{`Chain ${props.chain}`}</Badge> : null}
-          </>
+    <Card
+      title={
+        <span class="row-inline">
+          <span>Events</span>
+          <Show when={total() > 0}>
+            <span class="badge num">{formatNumber(total())}</span>
+          </Show>
+        </span>
+      }
+      flush
+    >
+      <Show
+        when={mode() !== "rest"}
+        fallback={
+          <EmptyState
+            message="Global event filtering requires the GraphQL indexer."
+            hint="Inspect individual Blocks to view events emitted in each block's payload outputs."
+          />
         }
-        actions={
-          <Inline gap={2} align="center">
-            <ChainFilter
-              chains={props.chains}
-              value={props.chain}
-              onChange={(chain) => navigate({ kind: "events", name: props.name, chain })}
-            />
-            <TextFilter
-              label="Event or module"
-              placeholder="coin.TRANSFER or coin"
-              value={props.name}
-              onChange={(name) => navigate({ kind: "events", name, chain: props.chain })}
-            />
-            {props.name !== null || props.chain !== null ? (
-              <Button size="sm" variant="ghost" onPress={() => navigate({ kind: "events", name: null, chain: null })}>
-                Clear
-              </Button>
-            ) : null}
-          </Inline>
-        }
-      />
+      >
+        <div class="filter-bar">
+          <div class="pill-bar">
+            <For each={QUICK_EVENTS}>
+              {(evName) => (
+                <button
+                  type="button"
+                  class={props.name === evName ? "pill active" : "pill"}
+                  onClick={() =>
+                    navigate({
+                      kind: "events",
+                      name: props.name === evName ? null : evName,
+                      module: null,
+                      chain: props.chain,
+                      params: props.params,
+                    })
+                  }
+                >
+                  {evName}
+                </button>
+              )}
+            </For>
+          </div>
+        </div>
 
-      {error() !== null ? <ErrorBanner title="Failed to load events" detail={error() ?? ""} /> : null}
-
-      <Section title="Events">
-        <DataTable
-          label="Events"
-          density="compact"
-          columns={COLUMNS}
-          data={items()}
-          isLoading={loading() && items().length === 0}
-          getRowId={(e) => `${e.requestKey}:${String(e.orderIndex)}`}
-          empty="No matching events found."
-          footer={
-            <CursorPager
-              page={pageIdx()}
-              hasNext={hasNext() && endCursor() !== null}
-              onPrevious={() => setPageIdx(Math.max(0, pageIdx() - 1))}
-              onNext={() => {
-                const next = endCursor();
-                if (!next) return;
-                setCursors([...cursors().slice(0, pageIdx() + 1), next]);
-                setPageIdx(pageIdx() + 1);
+        <div class="filter-bar" style="padding-top:0.5rem">
+          <form class="row-inline" style="flex:1;flex-wrap:wrap" onSubmit={applyFilters}>
+            <input
+              class="input mono"
+              style="width:185px"
+              type="text"
+              placeholder="Qualified (coin.TRANSFER)"
+              value={nameInput()}
+              onInput={(e: Event) => setNameInput((e.currentTarget as HTMLInputElement).value)}
+            />
+            <input
+              class="input mono"
+              style="width:140px"
+              type="text"
+              placeholder="Module (coin)"
+              value={moduleInput()}
+              onInput={(e: Event) => setModuleInput((e.currentTarget as HTMLInputElement).value)}
+            />
+            <select
+              class="select"
+              aria-label="Chain filter"
+              value={props.chain ?? ""}
+              onChange={(e: Event) => {
+                const v = (e.currentTarget as HTMLSelectElement).value || null;
+                navigate({
+                  kind: "events",
+                  name: props.name,
+                  module: props.module,
+                  chain: v,
+                  params: props.params,
+                });
               }}
+            >
+              <option value="">All chains</option>
+              <For each={activeChains()}>
+                {(cid) => <option value={cid}>{`Chain ${cid}`}</option>}
+              </For>
+            </select>
+            <input
+              class="input mono"
+              style="flex:1;min-width:190px"
+              type="text"
+              placeholder='Params filter JSON e.g. {"array_contains":["sender00"]}'
+              value={paramsInput()}
+              onInput={(e: Event) => setParamsInput((e.currentTarget as HTMLInputElement).value)}
             />
-          }
-        />
-      </Section>
-    </>
+            <button type="submit" class="btn btn-sm btn-primary">
+              Apply
+            </button>
+            <Show when={props.name !== null || props.module !== null || props.chain !== null || props.params !== null}>
+              <button
+                type="button"
+                class="btn btn-sm btn-ghost"
+                onClick={() =>
+                  navigate({ kind: "events", name: null, module: null, chain: null, params: null })
+                }
+              >
+                Reset
+              </button>
+            </Show>
+          </form>
+        </div>
+
+        <Show when={err() !== null}>
+          <div style="padding:0.85rem 1rem">
+            <div class="exp-banner danger">{err()}</div>
+          </div>
+        </Show>
+
+        <Show when={!loading() || items().length > 0} fallback={<SkeletonRows count={8} />}>
+          <Show
+            when={items().length > 0}
+            fallback={<EmptyState message="No events match the current filters." />}
+          >
+            <div class="table-wrap">
+              <table class="exp-table">
+                <thead>
+                  <tr>
+                    <th>Event</th>
+                    <th>Chain</th>
+                    <th>Block</th>
+                    <th>Request Key</th>
+                    <th>Decoded Parameters</th>
+                    <th class="right">Age</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <For each={items()}>
+                    {(ev) => (
+                      <tr>
+                        <td class="mono" style="font-weight:600;color:var(--kda-emerald);white-space:nowrap">
+                          {ev.qualifiedName}
+                        </td>
+                        <td>
+                          <ChainBadge chainId={ev.chainId} />
+                        </td>
+                        <td>
+                          <Show
+                            when={ev.blockHash !== undefined}
+                            fallback={<span class="num subtle">{`#${ev.height}`}</span>}
+                          >
+                            <BlockLink hash={ev.blockHash!} height={ev.height} />
+                          </Show>
+                        </td>
+                        <td>
+                          <TxLink requestKey={ev.requestKey} />
+                        </td>
+                        <td>
+                          <div class="pill-bar">
+                            <For each={parseEventParams(ev.parameterText)}>
+                              {(param) => (
+                                <Show
+                                  when={looksLikeAccountParam(param)}
+                                  fallback={<span class="badge mono">{JSON.stringify(param)}</span>}
+                                >
+                                  <AccountLink account={String(param)} />
+                                </Show>
+                              )}
+                            </For>
+                          </div>
+                        </td>
+                        <td class="right">
+                          <Show when={ev.creationTime !== undefined} fallback={<span class="subtle">—</span>}>
+                            <RelativeTime iso={ev.creationTime!} />
+                          </Show>
+                        </td>
+                      </tr>
+                    )}
+                  </For>
+                </tbody>
+              </table>
+            </div>
+
+            <Show when={hasNext()}>
+              <div style="padding:0.85rem;text-align:center;border-top:1px solid var(--kda-border)">
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={loadingMore()}
+                  onClick={() => void loadMore()}
+                >
+                  {loadingMore() ? "Loading…" : "Load more events"}
+                </button>
+              </div>
+            </Show>
+          </Show>
+        </Show>
+      </Show>
+    </Card>
   );
 }

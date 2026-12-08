@@ -1,17 +1,14 @@
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import barq from "@barqjs/vite";
 import { defineConfig, type Plugin, type PluginOption } from "vite";
 
-const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
-const BARQ_ROOT = fileURLToPath(new URL("../../barq", import.meta.url));
+const API_TARGET = process.env.EXPLORER_API_URL || "http://127.0.0.1:1848";
 
 /**
- * Avoids running `barq-compiler`'s cross-module CSS folder over pre-compiled
- * runtime chunks under `barq/packages/core/dist/` (which contain circular JS
- * chunk imports and no Barq JSX/CSS).
+ * Skips running `barq-compiler`'s transform over pre-compiled `@barqjs/core`
+ * chunks under `node_modules`.
  */
 async function barqSafe(): Promise<PluginOption[]> {
   const raw: unknown = await (barq() as unknown as Promise<unknown>);
@@ -28,7 +25,7 @@ async function barqSafe(): Promise<PluginOption[]> {
     if (!plugin || plugin.name !== "barq-compiler" || !plugin.transform) return plugin;
     const orig = typeof plugin.transform === "function" ? plugin.transform : plugin.transform.handler;
     const wrapped = function (this: unknown, code: string, id: string, options?: unknown) {
-      if (id.includes("/barq/packages/core/dist/") || id.includes("/node_modules/@barqjs/core/dist/")) {
+      if (id.includes("/node_modules/@barqjs/core/dist/")) {
         return null;
       }
       return (orig as (code: string, id: string, options?: unknown) => unknown).call(
@@ -49,10 +46,8 @@ async function barqSafe(): Promise<PluginOption[]> {
 }
 
 /**
- * `pact`'s server embeds exactly `explorer.js` and `explorer.css`
- * (`pactbox-server`'s `explorer.rs`), so barq's atoms sheet, which it emits
- * as a file of its own to link last, is appended to the one stylesheet and
- * its link dropped. Appending keeps the atoms after the module rules.
+ * If `@barqjs/vite` emits a separate `barq-atoms.css`, fold it into the single
+ * embedded `assets/explorer.css` and remove its extra `<link>` from `index.html`.
  */
 function oneStylesheet(): Plugin {
   return {
@@ -62,10 +57,16 @@ function oneStylesheet(): Plugin {
       const dir = options.dir ?? "dist";
       const atoms = join(dir, "assets", "barq-atoms.css");
       const sheet = join(dir, "assets", "explorer.css");
-      writeFileSync(sheet, readFileSync(sheet, "utf8") + readFileSync(atoms, "utf8"));
-      rmSync(atoms);
+      if (existsSync(atoms) && existsSync(sheet)) {
+        writeFileSync(sheet, readFileSync(sheet, "utf8") + readFileSync(atoms, "utf8"));
+        rmSync(atoms);
+      } else if (existsSync(atoms)) {
+        rmSync(atoms);
+      }
       const html = join(dir, "index.html");
-      writeFileSync(html, readFileSync(html, "utf8").replace(/\s*<link[^>]*barq-atoms\.css[^>]*>/, ""));
+      if (existsSync(html)) {
+        writeFileSync(html, readFileSync(html, "utf8").replace(/\s*<link[^>]*barq-atoms\.css[^>]*>/, ""));
+      }
     },
   };
 }
@@ -75,22 +76,22 @@ export default defineConfig(async () => ({
   plugins: [...(await barqSafe()), oneStylesheet()],
   server: {
     port: 5174,
-    fs: {
-      allow: [REPO_ROOT, BARQ_ROOT],
-    },
     proxy: {
-      "/graphql": "http://127.0.0.1:1848",
-      "/stats": "http://127.0.0.1:1848",
-      "/info": "http://127.0.0.1:1848",
-      "/chainweb": "http://127.0.0.1:1848",
+      "/graphql": { target: API_TARGET, ws: true },
+      "/info": API_TARGET,
+      "/chainweb": API_TARGET,
+      "/txs": API_TARGET,
+      "/stats": API_TARGET,
+      "/dev": API_TARGET,
+      "/make-blocks": API_TARGET,
     },
   },
   resolve: {
-    dedupe: ["@barqjs/arc", "@barqjs/aria", "@barqjs/core", "@barqjs/css", "@barqjs/lucide", "@barqjs/web"],
+    dedupe: ["@barqjs/core", "@barqjs/web"],
   },
   build: {
     target: "es2022",
-    outDir: "../crates/pactbox-server/explorer",
+    outDir: "../crates/pactbox-chainweb-indexer/explorer",
     emptyOutDir: true,
     cssCodeSplit: false,
     rollupOptions: {

@@ -1,219 +1,315 @@
-import {
-  Badge,
-  Code,
-  DataTable,
-  type DataTableColumn,
-  DescriptionList,
-  EmptyState,
-  HashDisplay,
-  Inline,
-  PageHeader,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-  Text,
-} from "@barqjs/arc";
-import { Show, createEffect, createSignal } from "@barqjs/core";
+import { For, Show, createEffect, createSignal } from "@barqjs/core";
 
-import {
-  type BlockDetail,
-  type EventItem,
-  type TxSummary,
-  fetchBlockDetail,
-  formatKda,
-  formatNumber,
-  formatTimestamp,
-  prettyJson,
-  relativeTime,
-  shortHash,
-} from "../api.ts";
+import { fetchBlockDetail } from "../api/graphql.ts";
+import { fetchRestBlockDetail } from "../api/rest.ts";
+import type { BlockDetail } from "../api/types.ts";
 import {
   AccountLink,
   BlockLink,
+  Card,
   ChainBadge,
-  CodeBlock,
-  ErrorBanner,
+  CodeTerminal,
+  CopyButton,
+  EmptyState,
   Link,
-  Section,
+  RelativeTime,
+  SkeletonRows,
   StatusBadge,
   TxLink,
 } from "../components/ui.tsx";
-import { routeHref } from "../router.ts";
+import { formatKda, formatTimestamp, prettyJson, shortHash } from "../lib/format.ts";
+import { mode, restInfo } from "../state/store.ts";
 
-const TX_COLUMNS: DataTableColumn<TxSummary>[] = [
-  { id: "key", header: "Request key", cell: (info) => <TxLink requestKey={info.row.original.hash} /> },
-  { id: "status", header: "Status", cell: (info) => <StatusBadge status={info.row.original.status} /> },
-  { id: "sender", header: "Sender", cell: (info) => <AccountLink account={info.row.original.sender} /> },
-  {
-    id: "code",
-    header: "Code",
-    cell: (info) => (
-      <Text as="span" size="xs" mono>
-        {info.row.original.codePreview || "—"}
-      </Text>
-    ),
-  },
-  {
-    id: "gas",
-    header: "Gas",
-    align: "end",
-    cell: (info) => <Text as="span" numeric>{formatNumber(info.row.original.gas)}</Text>,
-  },
-];
-
-const EVENT_COLUMNS: DataTableColumn<EventItem>[] = [
-  { id: "event", header: "Event", cell: (info) => <Code>{info.row.original.qualifiedName}</Code> },
-  {
-    id: "params",
-    header: "Parameters",
-    cell: (info) => (
-      <Text as="span" size="xs" mono color="muted">
-        {info.row.original.parameterText}
-      </Text>
-    ),
-  },
-  { id: "key", header: "Request key", cell: (info) => <TxLink requestKey={info.row.original.requestKey} /> },
-];
+type BlockTab = "txs" | "events" | "coinbase" | "json";
 
 export function BlockDetailView(props: { readonly hash: string }) {
-  const [detail, setDetail] = createSignal<BlockDetail | null>(null);
+  const [block, setBlock] = createSignal<BlockDetail | null>(null);
   const [loading, setLoading] = createSignal(true);
-  const [error, setError] = createSignal<string | null>(null);
+  const [err, setErr] = createSignal<string | null>(null);
+  const [tab, setTab] = createSignal<BlockTab>("txs");
 
   let reqSeq = 0;
-
   createEffect(
-    () => props.hash,
-    (h) => {
-      const seq = ++reqSeq;
+    () => ({ hash: props.hash, m: mode(), rest: restInfo() }),
+    (cfg) => {
+      if (!cfg.hash) return;
+      const mySeq = ++reqSeq;
       setLoading(true);
-      setError(null);
-      void fetchBlockDetail(h)
+      setErr(null);
+
+      if (cfg.m === "rest") {
+        if (!cfg.rest) return;
+        void fetchRestBlockDetail(cfg.rest, cfg.hash)
+          .then((res) => {
+            if (mySeq === reqSeq) setBlock(res);
+          })
+          .catch((e) => {
+            if (mySeq === reqSeq) setErr(e instanceof Error ? e.message : String(e));
+          })
+          .finally(() => {
+            if (mySeq === reqSeq) setLoading(false);
+          });
+        return;
+      }
+
+      if (cfg.m !== "indexer") return;
+      void fetchBlockDetail(cfg.hash)
         .then((res) => {
-          if (seq !== reqSeq) return;
-          setDetail(res);
+          if (mySeq === reqSeq) setBlock(res);
         })
-        .catch((err) => {
-          if (seq !== reqSeq) return;
-          setError(err instanceof Error ? err.message : String(err));
+        .catch((e) => {
+          if (mySeq === reqSeq) setErr(e instanceof Error ? e.message : String(e));
         })
         .finally(() => {
-          if (seq === reqSeq) setLoading(false);
+          if (mySeq === reqSeq) setLoading(false);
         });
     },
   );
 
   return (
-    <>
-      <PageHeader
-        leading={<Link to={{ kind: "blocks", chain: null, height: null }}>All blocks</Link>}
-        heading={detail() ? `Block ${formatNumber(detail()!.height)}` : `Block ${shortHash(props.hash, 10, 8)}`}
-        badges={<Show when={detail()}>{(b) => <ChainBadge chainId={b().chainId} />}</Show>}
-        description={detail() ? `${formatTimestamp(detail()!.creationTime)} (${relativeTime(detail()!.creationTime)})` : undefined}
-      />
+    <div class="stack">
+      <div class="breadcrumb">
+        <Link to={{ kind: "blocks", chain: null, height: null }}>Blocks</Link>
+        <span>/</span>
+        <span class="mono">{shortHash(props.hash, 12, 10)}</span>
+      </div>
 
-      {error() !== null ? <ErrorBanner title="Failed to load block" detail={error() ?? ""} /> : null}
-
-      <Show
-        when={detail()}
-        fallback={
-          <EmptyState
-            placement="section"
-            heading={loading() ? "Loading block…" : "Block not found"}
-            description={loading() ? undefined : `Block "${props.hash}" is not in the index.`}
-          />
-        }
-      >
-        {(b) => (
-          <>
-            <Section title="Header">
-              <DescriptionList
-                density="compact"
-                items={[
-                  { id: "hash", term: "Block hash", details: <HashDisplay value={b().hash} mode="none" copyLabel="Copy block hash" /> },
-                  {
-                    id: "height",
-                    term: "Height and chain",
-                    details: (
-                      <Inline gap={2} align="center">
-                        <Text as="span" numeric>{formatNumber(b().height)}</Text>
-                        <ChainBadge chainId={b().chainId} />
-                      </Inline>
-                    ),
-                  },
-                  {
-                    id: "parent",
-                    term: "Parent block",
-                    details: (
-                      <Show when={b().parent} fallback="Genesis block">
-                        {(p) => <BlockLink hash={p().hash} full />}
-                      </Show>
-                    ),
-                  },
-                  {
-                    id: "payload",
-                    term: "Payload hash",
-                    details: <HashDisplay value={b().payloadHash} mode="none" copyLabel="Copy payload hash" />,
-                  },
-                  { id: "pow", term: "PoW hash", details: <HashDisplay value={b().powHash} mode="none" /> },
-                  { id: "difficulty", term: "Difficulty and nonce", details: <Code>{`${b().difficulty} · nonce ${b().nonce}`}</Code> },
-                  { id: "gas", term: "Total gas used", details: `${formatKda(b().totalGasUsedInKda, 8)} KDA` },
-                  ...(b().neighbors.length > 0
-                    ? [
-                        {
-                          id: "neighbors",
-                          term: "Adjacent chains",
-                          details: (
-                            <Inline gap={1} wrap>
-                              {b().neighbors.map((n) => (
-                                <Link to={{ kind: "block", hash: n.hash }} title={n.hash}>
-                                  <Badge variant="outline">{`Chain ${n.chainId}: ${shortHash(n.hash, 6, 4)}`}</Badge>
-                                </Link>
-                              ))}
-                            </Inline>
-                          ),
-                        },
-                      ]
-                    : []),
-                ]}
-              />
-            </Section>
-
-            <Tabs defaultValue="txs">
-              <TabsList aria-label="Block contents">
-                <TabsTrigger value="txs">{`Transactions (${String(b().txTotal)})`}</TabsTrigger>
-                <TabsTrigger value="events">{`Events (${String(b().eventTotal)})`}</TabsTrigger>
-                <TabsTrigger value="coinbase">Coinbase</TabsTrigger>
-              </TabsList>
-              <TabsContent value="txs">
-                <DataTable
-                  label="Transactions"
-                  density="compact"
-                  columns={TX_COLUMNS}
-                  data={b().transactions}
-                  getRowId={(t) => t.hash}
-                  rowHref={(t) => routeHref({ kind: "tx", requestKey: t.hash })}
-                  empty="No user transactions in this block."
-                />
-              </TabsContent>
-              <TabsContent value="events">
-                <DataTable
-                  label="Events"
-                  density="compact"
-                  columns={EVENT_COLUMNS}
-                  data={b().events}
-                  getRowId={(e) => `${e.requestKey}:${String(e.orderIndex)}`}
-                  empty="No events in this block."
-                />
-              </TabsContent>
-              <TabsContent value="coinbase">
-                <CodeBlock text={prettyJson(b().coinbase) || "(no coinbase output)"} />
-              </TabsContent>
-            </Tabs>
-          </>
-        )}
+      <Show when={err() !== null}>
+        <div class="exp-banner danger">{err()}</div>
       </Show>
-    </>
+
+      <Show when={!loading()} fallback={<Card title="Loading block…"><SkeletonRows count={6} /></Card>}>
+        <Show
+          when={block() !== null}
+          fallback={<Card title="Block not found"><EmptyState message={`No block found for hash ${props.hash}.`} /></Card>}
+        >
+          {() => {
+            const b = block()!;
+            return (
+              <>
+                <Card
+                  title={
+                    <span class="row-inline">
+                      <ChainBadge chainId={b.chainId} />
+                      <span class="num">{`Block #${b.height}`}</span>
+                    </span>
+                  }
+                  action={<RelativeTime iso={b.creationTime} />}
+                >
+                  {/* Mini Braid Context: Parent & Adjacent Neighbors */}
+                  <div class="stack" style="gap:0.9rem">
+                    <div class="spv-flow">
+                      <div class="spv-node">
+                        <span class="meta-label">Parent Block</span>
+                        <Show when={b.parent !== null} fallback={<span class="subtle">Genesis</span>}>
+                          <BlockLink hash={b.parent!.hash} height={b.parent!.height} />
+                        </Show>
+                      </div>
+                      <div class="spv-node">
+                        <span class="meta-label">Braided Neighbors ({b.neighbors.length})</span>
+                        <div class="pill-bar">
+                          <For each={b.neighbors}>
+                            {(nb) => (
+                              <Link
+                                to={{ kind: "block", hash: nb.hash }}
+                                class="badge badge-cyan mono"
+                                title={nb.hash}
+                              >
+                                {`C${nb.chainId}: ${shortHash(nb.hash, 5, 4)}`}
+                              </Link>
+                            )}
+                          </For>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Metadata Grid */}
+                    <div class="meta-grid">
+                      <div class="meta-item">
+                        <span class="meta-label">Block Hash</span>
+                        <span class="meta-val hash-inline mono">
+                          <span>{shortHash(b.hash, 16, 12)}</span>
+                          <CopyButton value={b.hash} label="Copy block hash" />
+                        </span>
+                      </div>
+                      <div class="meta-item">
+                        <span class="meta-label">Payload Hash</span>
+                        <span class="meta-val hash-inline mono">
+                          <span>{shortHash(b.payloadHash, 14, 10)}</span>
+                          <CopyButton value={b.payloadHash} label="Copy payload hash" />
+                        </span>
+                      </div>
+                      <div class="meta-item">
+                        <span class="meta-label">Timestamp</span>
+                        <span class="meta-val">{formatTimestamp(b.creationTime)}</span>
+                      </div>
+                      <div class="meta-item">
+                        <span class="meta-label">Gas Used</span>
+                        <span class="meta-val num">{`${formatKda(b.totalGasUsedInKda, 8)} KDA`}</span>
+                      </div>
+                      <Show when={b.powHash !== ""}>
+                        <div class="meta-item">
+                          <span class="meta-label">PoW Hash</span>
+                          <span class="meta-val hash-inline mono">
+                            <span>{shortHash(b.powHash, 14, 10)}</span>
+                            <CopyButton value={b.powHash} label="Copy PoW hash" />
+                          </span>
+                        </div>
+                      </Show>
+                      <div class="meta-item">
+                        <span class="meta-label">Nonce / Difficulty</span>
+                        <span class="meta-val mono num">{`${b.nonce} · diff ${b.difficulty}`}</span>
+                      </div>
+                    </div>
+                  </div>
+                </Card>
+
+                {/* Tabs Card */}
+                <section class="card">
+                  <div class="tabs" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={tab() === "txs"}
+                      class={tab() === "txs" ? "tab-btn active" : "tab-btn"}
+                      onClick={() => setTab("txs")}
+                    >
+                      Transactions <span class="badge num">{b.txTotal}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={tab() === "events"}
+                      class={tab() === "events" ? "tab-btn active" : "tab-btn"}
+                      onClick={() => setTab("events")}
+                    >
+                      Events <span class="badge num">{b.eventTotal}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={tab() === "coinbase"}
+                      class={tab() === "coinbase" ? "tab-btn active" : "tab-btn"}
+                      onClick={() => setTab("coinbase")}
+                    >
+                      Coinbase
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={tab() === "json"}
+                      class={tab() === "json" ? "tab-btn active" : "tab-btn"}
+                      onClick={() => setTab("json")}
+                    >
+                      Raw JSON
+                    </button>
+                  </div>
+
+                  <Show when={tab() === "txs"}>
+                    <Show
+                      when={b.transactions.length > 0}
+                      fallback={<EmptyState message="Coinbase-only block — no user transactions." />}
+                    >
+                      <div class="table-wrap">
+                        <table class="exp-table">
+                          <thead>
+                            <tr>
+                              <th>Request Key</th>
+                              <th>Status</th>
+                              <th>Kind</th>
+                              <th>Sender</th>
+                              <th>Pact Preview</th>
+                              <th class="right">Gas</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <For each={b.transactions}>
+                              {(tx) => (
+                                <tr>
+                                  <td>
+                                    <TxLink requestKey={tx.hash} />
+                                  </td>
+                                  <td>
+                                    <StatusBadge status={tx.status} />
+                                  </td>
+                                  <td>
+                                    <span class={tx.kind === "cont" ? "badge badge-cyan" : "badge"}>
+                                      {tx.kind}
+                                    </span>
+                                  </td>
+                                  <td>
+                                    <AccountLink account={tx.sender} />
+                                  </td>
+                                  <td>
+                                    <div class="tx-code-preview">{tx.codePreview || "—"}</div>
+                                  </td>
+                                  <td class="right num">{tx.gas}</td>
+                                </tr>
+                              )}
+                            </For>
+                          </tbody>
+                        </table>
+                      </div>
+                    </Show>
+                  </Show>
+
+                  <Show when={tab() === "events"}>
+                    <Show
+                      when={b.events.length > 0}
+                      fallback={<EmptyState message="No events emitted in this block." />}
+                    >
+                      <div class="table-wrap">
+                        <table class="exp-table">
+                          <thead>
+                            <tr>
+                              <th>Event</th>
+                              <th>Request Key</th>
+                              <th>Parameters</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <For each={b.events}>
+                              {(ev) => (
+                                <tr>
+                                  <td class="mono" style="font-weight:600;color:var(--kda-emerald)">
+                                    {ev.qualifiedName}
+                                  </td>
+                                  <td>
+                                    <TxLink requestKey={ev.requestKey} />
+                                  </td>
+                                  <td class="mono subtle" style="word-break:break-word">
+                                    {ev.parameterText}
+                                  </td>
+                                </tr>
+                              )}
+                            </For>
+                          </tbody>
+                        </table>
+                      </div>
+                    </Show>
+                  </Show>
+
+                  <Show when={tab() === "coinbase"}>
+                    <div class="card-body">
+                      <CodeTerminal title="Coinbase Output" code={prettyJson(b.coinbase)} lang="json" />
+                    </div>
+                  </Show>
+
+                  <Show when={tab() === "json"}>
+                    <div class="card-body">
+                      <CodeTerminal
+                        title={`block/${shortHash(b.hash, 10, 6)}.json`}
+                        code={JSON.stringify(b, null, 2)}
+                        lang="json"
+                      />
+                    </div>
+                  </Show>
+                </section>
+              </>
+            );
+          }}
+        </Show>
+      </Show>
+    </div>
   );
 }

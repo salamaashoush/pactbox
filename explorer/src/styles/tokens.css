@@ -1,0 +1,115 @@
+/* ==========================================================================
+   PactBox Chainweb Explorer — "Emerald & Braided Cyan" Design Tokens
+   100% offline system font stacks + exact Porcelain Emerald / Obsidian Emerald
+   + Forged Terminal tokens from site/theme/theme.css.
+   ========================================================================== */
+
+:root {
+  --kda-font-display: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --kda-font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --kda-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  /* Porcelain Emerald (Light) */
+  --kda-bg: #f6faf8;
+  --kda-surface: #ffffff;
+  --kda-surface-muted: #edf4f1;
+  --kda-surface-hover: #f2f8f5;
+  --kda-border: rgba(11, 22, 20, 0.1);
+  --kda-border-strong: rgba(11, 22, 20, 0.18);
+  --kda-ink: #0b1614;
+  --kda-ink-muted: #3d524c;
+  --kda-ink-subtle: #5f756f;
+
+  --kda-emerald: #059669;
+  --kda-emerald-hover: #047857;
+  --kda-emerald-hi: #10b981;
+  --kda-emerald-soft: rgba(5, 150, 105, 0.1);
+  --kda-emerald-border: rgba(5, 150, 105, 0.3);
+  --kda-emerald-glow: rgba(16, 185, 129, 0.16);
+
+  --kda-cyan: #0284c7;
+  --kda-cyan-hi: #0ea5e9;
+  --kda-cyan-soft: rgba(2, 132, 199, 0.1);
+  --kda-cyan-border: rgba(2, 132, 199, 0.28);
+  --kda-cyan-glow: rgba(14, 165, 233, 0.14);
+
+  --kda-amber: #d97706;
+  --kda-amber-soft: rgba(217, 119, 6, 0.11);
+  --kda-amber-border: rgba(217, 119, 6, 0.3);
+
+  --kda-rose: #be123c;
+  --kda-rose-soft: rgba(190, 18, 60, 0.1);
+  --kda-rose-border: rgba(190, 18, 60, 0.3);
+
+  --kda-grid-dot: rgba(11, 22, 20, 0.11);
+
+  --kda-shadow-sm: 0 1px 2px rgba(7, 16, 14, 0.05), 0 1px 3px rgba(7, 16, 14, 0.03);
+  --kda-shadow-md: 0 14px 34px -14px rgba(7, 16, 14, 0.14), 0 2px 6px rgba(7, 16, 14, 0.04);
+  --kda-shadow-terminal: 0 22px 54px -22px rgba(7, 11, 14, 0.42), 0 4px 14px rgba(7, 11, 14, 0.16);
+
+  /* Always-dark Forged Terminal surface */
+  --kda-term-bg: #0a1014;
+  --kda-term-header: #0f171d;
+  --kda-term-footer: #070c0f;
+  --kda-term-surface: #111b22;
+  --kda-term-border: rgba(236, 244, 241, 0.12);
+  --kda-term-border-soft: rgba(236, 244, 241, 0.07);
+  --kda-term-ink: #ecf4f1;
+  --kda-term-muted: #93aba4;
+  --kda-term-subtle: #6e8680;
+  --kda-term-dot: rgba(236, 244, 241, 0.08);
+
+  /* Syntax colors on Forged Terminal */
+  --kda-syn-kw: #34d399;
+  --kda-syn-fn: #38bdf8;
+  --kda-syn-str: #fbbf24;
+  --kda-syn-num: #fb923c;
+  --kda-syn-type: #a78bfa;
+  --kda-syn-comment: #627b74;
+  --kda-syn-punct: #7f9a93;
+  --kda-syn-key: #7dd3fc;
+
+  --kda-radius-sm: 6px;
+  --kda-radius-md: 10px;
+  --kda-radius-lg: 14px;
+}
+
+html.dark {
+  /* Deep Obsidian Emerald (Dark) */
+  --kda-bg: #070b0e;
+  --kda-surface: #0c1317;
+  --kda-surface-muted: #111b21;
+  --kda-surface-hover: #16222a;
+  --kda-border: rgba(236, 244, 241, 0.1);
+  --kda-border-strong: rgba(236, 244, 241, 0.19);
+  --kda-ink: #ecf4f1;
+  --kda-ink-muted: #9ab3ac;
+  --kda-ink-subtle: #78938b;
+
+  --kda-emerald: #34d399;
+  --kda-emerald-hover: #6ee7b7;
+  --kda-emerald-hi: #6ee7b7;
+  --kda-emerald-soft: rgba(52, 211, 153, 0.13);
+  --kda-emerald-border: rgba(52, 211, 153, 0.34);
+  --kda-emerald-glow: rgba(52, 211, 153, 0.22);
+
+  --kda-cyan: #38bdf8;
+  --kda-cyan-hi: #7dd3fc;
+  --kda-cyan-soft: rgba(56, 189, 248, 0.13);
+  --kda-cyan-border: rgba(56, 189, 248, 0.32);
+  --kda-cyan-glow: rgba(56, 189, 248, 0.18);
+
+  --kda-amber: #fbbf24;
+  --kda-amber-soft: rgba(251, 191, 36, 0.13);
+  --kda-amber-border: rgba(251, 191, 36, 0.34);
+
+  --kda-rose: #fb7185;
+  --kda-rose-soft: rgba(251, 113, 133, 0.14);
+  --kda-rose-border: rgba(251, 113, 133, 0.36);
+
+  --kda-grid-dot: rgba(236, 244, 241, 0.11);
+
+  --kda-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.42);
+  --kda-shadow-md: 0 16px 40px -16px rgba(0, 0, 0, 0.68);
+  --kda-shadow-terminal: 0 26px 64px -22px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(52, 211, 153, 0.14);
+}

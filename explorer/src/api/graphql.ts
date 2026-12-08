@@ -1,189 +1,19 @@
-/**
- * Typed client for the embedded Kadena Chainweb Indexer GraphQL API (`/graphql`)
- * and Chainweb Service API (`/info`, `/chainweb/0.0/<net>/cut`).
- */
-
-export interface ChainCounter {
-  readonly chainId: string;
-  readonly blocksCount: number;
-  readonly transactionCount: number;
-  readonly totalGasUsedInKda: string;
-}
-
-export interface NetworkInfo {
-  readonly networkId: string;
-  readonly apiVersion: string;
-  readonly coinsInCirculation: number;
-  readonly transactionCount: number;
-  readonly numberOfChains: number;
-  readonly nodeChains: readonly string[];
-  readonly countersOfEachChain: readonly ChainCounter[];
-}
-
-export interface BlockSummary {
-  readonly hash: string;
-  readonly chainId: number;
-  readonly height: number;
-  readonly creationTime: string;
-  readonly payloadHash: string;
-  readonly totalGasUsedInKda: string;
-  readonly txCount: number;
-}
-
-export interface BlockNeighbor {
-  readonly chainId: string;
-  readonly hash: string;
-}
-
-export interface TxSummary {
-  readonly hash: string;
-  readonly chainId: number;
-  readonly sender: string;
-  readonly creationTime: string;
-  readonly gasLimit: number;
-  readonly gasPrice: string;
-  readonly gas: number;
-  readonly status: "success" | "failure" | "pending";
-  readonly codePreview: string;
-  readonly kind: "exec" | "cont";
-  readonly blockHash: string | null;
-  readonly blockHeight: number | null;
-  readonly eventCount: number;
-}
-
-export interface TxCapability {
-  readonly name: string;
-  readonly args: string;
-}
-
-export interface TxSigner {
-  readonly pubkey: string;
-  readonly scheme: string | null;
-  readonly address: string | null;
-  readonly clist: readonly TxCapability[];
-}
-
-export interface EventItem {
-  readonly qualifiedName: string;
-  readonly moduleName: string;
-  readonly name: string;
-  readonly parameterText: string;
-  readonly chainId: number;
-  readonly height: number;
-  readonly requestKey: string;
-  readonly orderIndex: number;
-  readonly blockHash?: string;
-  readonly creationTime?: string;
-}
-
-export interface TransferItem {
-  readonly amount: string;
-  readonly senderAccount: string;
-  readonly receiverAccount: string;
-  readonly moduleName: string;
-  readonly chainId: number;
-  readonly height: number;
-  readonly requestKey: string;
-  readonly creationTime: string;
-  readonly crossChain?: {
-    readonly chainId: number;
-    readonly requestKey: string;
-  } | null;
-}
-
-export interface TxDetail {
-  readonly hash: string;
-  readonly networkId: string;
-  readonly nonce: string;
-  readonly chainId: number;
-  readonly sender: string;
-  readonly creationTime: string;
-  readonly gasLimit: number;
-  readonly gasPrice: string;
-  readonly ttl: number;
-  readonly kind: "exec" | "cont";
-  readonly code: string | null;
-  readonly data: string;
-  readonly pactId: string | null;
-  readonly step: number | null;
-  readonly rollback: boolean | null;
-  readonly proof: string | null;
-  readonly signers: readonly TxSigner[];
-  readonly sigs: readonly string[];
-  readonly status: "success" | "failure" | "pending";
-  readonly goodResult: string | null;
-  readonly badResult: string | null;
-  readonly gas: number;
-  readonly continuation: string | null;
-  readonly logs: string | null;
-  readonly transactionId: string | null;
-  readonly block: {
-    readonly hash: string;
-    readonly height: number;
-    readonly chainId: number;
-    readonly creationTime: string;
-  } | null;
-  readonly events: readonly EventItem[];
-  readonly transfers: readonly TransferItem[];
-}
-
-export interface BlockDetail {
-  readonly hash: string;
-  readonly chainId: number;
-  readonly height: number;
-  readonly creationTime: string;
-  readonly payloadHash: string;
-  readonly powHash: string;
-  readonly difficulty: string;
-  readonly nonce: string;
-  readonly coinbase: string;
-  readonly totalGasUsedInKda: string;
-  readonly parent: { readonly hash: string; readonly height: number } | null;
-  readonly neighbors: readonly BlockNeighbor[];
-  readonly transactions: readonly TxSummary[];
-  readonly txTotal: number;
-  readonly events: readonly EventItem[];
-  readonly eventTotal: number;
-}
-
-export interface GuardInfo {
-  readonly kind: "keyset" | "user" | "raw";
-  readonly raw: string;
-  readonly keys?: readonly string[];
-  readonly predicate?: string;
-  readonly fun?: string;
-  readonly args?: readonly string[];
-}
-
-export interface ChainAccountHolding {
-  readonly chainId: string;
-  readonly balance: number;
-  readonly guard: GuardInfo;
-}
-
-export interface AccountDetail {
-  readonly accountName: string;
-  readonly fungibleName: string;
-  readonly totalBalance: string;
-  readonly chainAccounts: readonly ChainAccountHolding[];
-  readonly transactions: readonly TxSummary[];
-  readonly txTotal: number;
-  readonly transfers: readonly TransferItem[];
-  readonly transferTotal: number;
-}
-
-export interface PageResult<T> {
-  readonly items: readonly T[];
-  readonly totalCount: number;
-  readonly hasNextPage: boolean;
-  readonly endCursor: string | null;
-}
-
-export interface NodeFallbackInfo {
-  readonly networkId: string;
-  readonly chains: readonly string[];
-  readonly height: number | null;
-}
+import { unwrapPactCode } from "../lib/format.ts";
+import type {
+  AccountDetail,
+  AccountSummary,
+  BlockDetail,
+  BlockNeighbor,
+  BlockSummary,
+  EventItem,
+  GuardInfo,
+  ModuleDetail,
+  NetworkInfo,
+  OverviewData,
+  PageResult,
+  TxDetail,
+  TxSummary,
+} from "./types.ts";
 
 export class IndexerUnavailableError extends Error {
   constructor(message = "GraphQL indexer is not enabled on this node") {
@@ -192,7 +22,8 @@ export class IndexerUnavailableError extends Error {
   }
 }
 
-function getBaseUrl(): string {
+export function getApiBase(): string {
+  if (typeof window === "undefined") return "";
   const params = new URLSearchParams(window.location.search);
   const override = params.get("node");
   if (override && /^https?:\/\//i.test(override)) {
@@ -201,12 +32,43 @@ function getBaseUrl(): string {
   return "";
 }
 
-export function getApiBase(): string {
-  return getBaseUrl();
+export interface RawGqlResponse {
+  readonly status: number;
+  readonly durationMs: number;
+  readonly bytes: number;
+  readonly text: string;
+  readonly json: unknown;
+}
+
+export async function gqlRaw(
+  query: string,
+  variables?: Record<string, unknown>,
+): Promise<RawGqlResponse> {
+  const started = performance.now();
+  const res = await fetch(`${getApiBase()}/graphql`, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ query, variables }),
+  });
+  const text = await res.text();
+  const durationMs = Math.max(1, Math.round(performance.now() - started));
+  let json: unknown = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = null;
+  }
+  return {
+    status: res.status,
+    durationMs,
+    bytes: new TextEncoder().encode(text).length,
+    text,
+    json,
+  };
 }
 
 export async function gql<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
-  const res = await fetch(`${getBaseUrl()}/graphql`, {
+  const res = await fetch(`${getApiBase()}/graphql`, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify({ query, variables }),
@@ -227,56 +89,7 @@ export async function gql<T>(query: string, variables?: Record<string, unknown>)
   return body.data;
 }
 
-export async function fetchNodeFallback(): Promise<NodeFallbackInfo | null> {
-  try {
-    const infoRes = await fetch(`${getBaseUrl()}/info`);
-    if (!infoRes.ok) return null;
-    const info = (await infoRes.json()) as {
-      nodeVersion?: string;
-      nodeChains?: string[];
-    };
-    const networkId = info.nodeVersion ?? "development";
-    const chains = info.nodeChains ?? [];
-    let height: number | null = null;
-    try {
-      const cutRes = await fetch(`${getBaseUrl()}/chainweb/0.0/${encodeURIComponent(networkId)}/cut`);
-      if (cutRes.ok) {
-        const cut = (await cutRes.json()) as { height?: number };
-        if (typeof cut.height === "number") height = cut.height;
-      }
-    } catch {
-      // Ignore cut errors when node is booting.
-    }
-    return { networkId, chains, height };
-  } catch {
-    return null;
-  }
-}
-
-export function unwrapPactCode(raw: string | null | undefined): string {
-  if (!raw) return "";
-  const trimmed = raw.trim();
-  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    try {
-      const parsed: unknown = JSON.parse(trimmed);
-      if (typeof parsed === "string") return parsed;
-    } catch {
-      // Return raw string below.
-    }
-  }
-  return raw;
-}
-
-export function prettyJson(raw: string | null | undefined): string {
-  if (!raw) return "";
-  try {
-    return JSON.stringify(JSON.parse(raw), null, 2);
-  } catch {
-    return raw;
-  }
-}
-
-interface RawTxNode {
+export interface RawTxNode {
   hash: string;
   cmd: {
     meta: {
@@ -304,7 +117,33 @@ interface RawTxNode {
   };
 }
 
-function mapTxSummary(n: RawTxNode): TxSummary {
+export interface RawBlockNode {
+  hash: string;
+  chainId: number | string;
+  height: number | string;
+  creationTime: string;
+  payloadHash: string;
+  totalGasUsedInKda: string;
+  parent?: { hash: string } | null;
+  neighbors?: readonly BlockNeighbor[];
+  transactions?: { totalCount: number } | null;
+}
+
+export function mapBlockSummary(node: RawBlockNode): BlockSummary {
+  return {
+    hash: node.hash,
+    chainId: Number(node.chainId),
+    height: Number(node.height),
+    creationTime: node.creationTime,
+    payloadHash: node.payloadHash,
+    totalGasUsedInKda: node.totalGasUsedInKda,
+    txCount: node.transactions?.totalCount ?? 0,
+    parentHash: node.parent?.hash ?? null,
+    neighbors: node.neighbors ?? [],
+  };
+}
+
+export function mapTxSummary(n: RawTxNode): TxSummary {
   const isCont = n.cmd.payload.__typename === "ContinuationPayload" || Boolean(n.cmd.payload.pactId);
   const code = isCont
     ? `cont ${n.cmd.payload.pactId ?? ""} (step ${n.cmd.payload.step ?? 0})`
@@ -330,7 +169,19 @@ function mapTxSummary(n: RawTxNode): TxSummary {
   };
 }
 
-const TX_SUMMARY_FIELDS = `
+export const BLOCK_SUMMARY_FIELDS = `
+  hash
+  chainId
+  height
+  creationTime
+  payloadHash
+  totalGasUsedInKda
+  parent { hash }
+  neighbors { chainId hash }
+  transactions(first: 1) { totalCount }
+`;
+
+export const TX_SUMMARY_FIELDS = `
   hash
   cmd {
     meta { chainId sender creationTime gasLimit gasPrice }
@@ -353,33 +204,75 @@ const TX_SUMMARY_FIELDS = `
   }
 `;
 
-export interface OverviewData {
-  readonly networkInfo: NetworkInfo;
-  readonly lastBlockHeight: number;
-  readonly blocks: readonly BlockSummary[];
-  readonly transactions: readonly TxSummary[];
-}
+export const TX_DETAIL_FIELDS = `
+  hash
+  sigs { sig }
+  cmd {
+    networkId
+    nonce
+    meta { chainId sender creationTime gasLimit gasPrice ttl }
+    signers {
+      pubkey
+      scheme
+      address
+      clist { name args }
+    }
+    payload {
+      __typename
+      ... on ExecutionPayload { code data }
+      ... on ContinuationPayload { data pactId step rollback proof }
+    }
+  }
+  result {
+    __typename
+    ... on TransactionMempoolInfo { status }
+    ... on TransactionResult {
+      goodResult
+      badResult
+      gas
+      continuation
+      logs
+      transactionId
+      block { hash height chainId creationTime }
+      events(first: 100) {
+        edges {
+          node {
+            qualifiedName
+            moduleName
+            name
+            parameterText
+            chainId
+            height
+            requestKey
+            orderIndex
+          }
+        }
+      }
+      transfers(first: 100) {
+        edges {
+          node {
+            amount
+            senderAccount
+            receiverAccount
+            moduleName
+            chainId
+            height
+            requestKey
+            creationTime
+            crossChainTransfer { chainId requestKey }
+          }
+        }
+      }
+    }
+  }
+`;
 
 export async function fetchOverview(): Promise<OverviewData> {
   const data = await gql<{
     networkInfo: NetworkInfo;
     lastBlockHeight: number | string | null;
-    blocksFromDepth: {
-      edges: {
-        node: {
-          hash: string;
-          chainId: number | string;
-          height: number | string;
-          creationTime: string;
-          payloadHash: string;
-          totalGasUsedInKda: string;
-          transactions: { totalCount: number };
-        };
-      }[];
-    } | null;
-    transactions: {
-      edges: { node: RawTxNode }[];
-    };
+    blocksFromDepth: { edges: { node: RawBlockNode }[] } | null;
+    transactions: { edges: { node: RawTxNode }[] };
   }>(`
     query ExplorerOverview {
       networkInfo {
@@ -397,40 +290,52 @@ export async function fetchOverview(): Promise<OverviewData> {
         }
       }
       lastBlockHeight
-      blocksFromDepth(minimumDepth: 0, first: 12) {
-        edges {
-          node {
-            hash
-            chainId
-            height
-            creationTime
-            payloadHash
-            totalGasUsedInKda
-            transactions(first: 1) { totalCount }
-          }
-        }
+      blocksFromDepth(minimumDepth: 0, first: 80) {
+        edges { node { ${BLOCK_SUMMARY_FIELDS} } }
       }
-      transactions(first: 12) {
+      transactions(first: 20) {
         edges { node { ${TX_SUMMARY_FIELDS} } }
       }
     }
   `);
 
-  const blocks: BlockSummary[] = (data.blocksFromDepth?.edges ?? []).map(({ node }) => ({
-    hash: node.hash,
-    chainId: Number(node.chainId),
-    height: Number(node.height),
-    creationTime: node.creationTime,
-    payloadHash: node.payloadHash,
-    totalGasUsedInKda: node.totalGasUsedInKda,
-    txCount: node.transactions.totalCount,
-  }));
-
   return {
     networkInfo: data.networkInfo,
     lastBlockHeight: Number(data.lastBlockHeight ?? 0),
-    blocks,
+    blocks: (data.blocksFromDepth?.edges ?? []).map(({ node }) => mapBlockSummary(node)),
     transactions: data.transactions.edges.map(({ node }) => mapTxSummary(node)),
+  };
+}
+
+export async function fetchNetworkMetrics(): Promise<{
+  networkInfo: NetworkInfo;
+  lastBlockHeight: number;
+}> {
+  const data = await gql<{
+    networkInfo: NetworkInfo;
+    lastBlockHeight: number | string | null;
+  }>(`
+    query NetworkMetrics {
+      networkInfo {
+        networkId
+        apiVersion
+        coinsInCirculation
+        transactionCount
+        numberOfChains
+        nodeChains
+        countersOfEachChain {
+          chainId
+          blocksCount
+          transactionCount
+          totalGasUsedInKda
+        }
+      }
+      lastBlockHeight
+    }
+  `);
+  return {
+    networkInfo: data.networkInfo,
+    lastBlockHeight: Number(data.lastBlockHeight ?? 0),
   };
 }
 
@@ -448,17 +353,7 @@ export async function fetchBlocks(opts: {
       blocksFromHeight: {
         totalCount: number;
         pageInfo: { hasNextPage: boolean; endCursor: string | null };
-        edges: {
-          node: {
-            hash: string;
-            chainId: number | string;
-            height: number | string;
-            creationTime: string;
-            payloadHash: string;
-            totalGasUsedInKda: string;
-            transactions: { totalCount: number };
-          };
-        }[];
+        edges: { node: RawBlockNode }[];
       };
     }>(
       `
@@ -466,17 +361,7 @@ export async function fetchBlocks(opts: {
         blocksFromHeight(startHeight: $h, endHeight: $h, chainIds: $chainIds, first: $first, after: $after) {
           totalCount
           pageInfo { hasNextPage endCursor }
-          edges {
-            node {
-              hash
-              chainId
-              height
-              creationTime
-              payloadHash
-              totalGasUsedInKda
-              transactions(first: 1) { totalCount }
-            }
-          }
+          edges { node { ${BLOCK_SUMMARY_FIELDS} } }
         }
       }
     `,
@@ -484,15 +369,7 @@ export async function fetchBlocks(opts: {
     );
     const conn = data.blocksFromHeight;
     return {
-      items: conn.edges.map(({ node }) => ({
-        hash: node.hash,
-        chainId: Number(node.chainId),
-        height: Number(node.height),
-        creationTime: node.creationTime,
-        payloadHash: node.payloadHash,
-        totalGasUsedInKda: node.totalGasUsedInKda,
-        txCount: node.transactions.totalCount,
-      })),
+      items: conn.edges.map(({ node }) => mapBlockSummary(node)),
       totalCount: conn.totalCount,
       hasNextPage: conn.pageInfo.hasNextPage,
       endCursor: conn.pageInfo.endCursor,
@@ -503,17 +380,7 @@ export async function fetchBlocks(opts: {
     blocksFromDepth: {
       totalCount: number;
       pageInfo: { hasNextPage: boolean; endCursor: string | null };
-      edges: {
-        node: {
-          hash: string;
-          chainId: number | string;
-          height: number | string;
-          creationTime: string;
-          payloadHash: string;
-          totalGasUsedInKda: string;
-          transactions: { totalCount: number };
-        };
-      }[];
+      edges: { node: RawBlockNode }[];
     } | null;
   }>(
     `
@@ -521,17 +388,7 @@ export async function fetchBlocks(opts: {
       blocksFromDepth(minimumDepth: 0, chainIds: $chainIds, first: $first, after: $after) {
         totalCount
         pageInfo { hasNextPage endCursor }
-        edges {
-          node {
-            hash
-            chainId
-            height
-            creationTime
-            payloadHash
-            totalGasUsedInKda
-            transactions(first: 1) { totalCount }
-          }
-        }
+        edges { node { ${BLOCK_SUMMARY_FIELDS} } }
       }
     }
   `,
@@ -541,15 +398,7 @@ export async function fetchBlocks(opts: {
   const conn = data.blocksFromDepth;
   if (!conn) return { items: [], totalCount: 0, hasNextPage: false, endCursor: null };
   return {
-    items: conn.edges.map(({ node }) => ({
-      hash: node.hash,
-      chainId: Number(node.chainId),
-      height: Number(node.height),
-      creationTime: node.creationTime,
-      payloadHash: node.payloadHash,
-      totalGasUsedInKda: node.totalGasUsedInKda,
-      txCount: node.transactions.totalCount,
-    })),
+    items: conn.edges.map(({ node }) => mapBlockSummary(node)),
     totalCount: conn.totalCount,
     hasNextPage: conn.pageInfo.hasNextPage,
     endCursor: conn.pageInfo.endCursor,
@@ -683,7 +532,6 @@ export async function fetchTransactions(opts: {
             height: number | string;
             creationTime: string;
             code: string;
-            canonical: boolean;
             badResult: string | null;
             gas: string;
           };
@@ -766,165 +614,93 @@ export async function fetchTransactions(opts: {
   };
 }
 
-export async function fetchTxDetail(requestKey: string): Promise<TxDetail | null> {
-  const data = await gql<{
-    transaction: {
+export interface RawTxDetail {
+  hash: string;
+  sigs: { sig: string }[];
+  cmd: {
+    networkId: string;
+    nonce: string;
+    meta: {
+      chainId: number | string;
+      sender: string;
+      creationTime: string;
+      gasLimit: number | string;
+      gasPrice: string;
+      ttl: number | string;
+    };
+    signers: {
+      pubkey: string;
+      scheme: string | null;
+      address: string | null;
+      clist: { name: string; args: string }[];
+    }[];
+    payload: {
+      __typename?: string;
+      code?: string | null;
+      data?: string;
+      pactId?: string | null;
+      step?: number | null;
+      rollback?: boolean | null;
+      proof?: string | null;
+    };
+  };
+  result: {
+    __typename?: string;
+    status?: string | null;
+    goodResult?: string | null;
+    badResult?: string | null;
+    gas?: number | string;
+    continuation?: string | null;
+    logs?: string | null;
+    transactionId?: number | string | null;
+    block?: {
       hash: string;
-      sigs: { sig: string }[];
-      cmd: {
-        networkId: string;
-        nonce: string;
-        meta: {
-          chainId: number | string;
-          sender: string;
-          creationTime: string;
-          gasLimit: number | string;
-          gasPrice: string;
-          ttl: number | string;
-        };
-        signers: {
-          pubkey: string;
-          scheme: string | null;
-          address: string | null;
-          clist: { name: string; args: string }[];
-        }[];
-        payload: {
-          __typename?: string;
-          code?: string | null;
-          data?: string;
-          pactId?: string | null;
-          step?: number | null;
-          rollback?: boolean | null;
-          proof?: string | null;
-        };
-      };
-      result: {
-        __typename?: string;
-        status?: string | null;
-        goodResult?: string | null;
-        badResult?: string | null;
-        gas?: number | string;
-        continuation?: string | null;
-        logs?: string | null;
-        transactionId?: number | string | null;
-        block?: {
-          hash: string;
-          height: number | string;
-          chainId: number | string;
-          creationTime: string;
-        } | null;
-        events?: {
-          edges: (
-            | {
-                node: {
-                  qualifiedName: string;
-                  moduleName: string;
-                  name: string;
-                  parameterText: string;
-                  chainId: number | string;
-                  height: number | string;
-                  requestKey: string;
-                  orderIndex: number | string;
-                };
-              }
-            | null
-          )[];
-        };
-        transfers?: {
-          edges: (
-            | {
-                node: {
-                  amount: string;
-                  senderAccount: string;
-                  receiverAccount: string;
-                  moduleName: string;
-                  chainId: number | string;
-                  height: number | string;
-                  requestKey: string;
-                  creationTime: string;
-                  crossChainTransfer?: {
-                    chainId: number | string;
-                    requestKey: string;
-                  } | null;
-                };
-              }
-            | null
-          )[];
-        };
-      };
+      height: number | string;
+      chainId: number | string;
+      creationTime: string;
     } | null;
-  }>(
-    `
-    query TxDetail($rk: String!) {
-      transaction(requestKey: $rk) {
-        hash
-        sigs { sig }
-        cmd {
-          networkId
-          nonce
-          meta { chainId sender creationTime gasLimit gasPrice ttl }
-          signers {
-            pubkey
-            scheme
-            address
-            clist { name args }
+    events?: {
+      edges: (
+        | {
+            node: {
+              qualifiedName: string;
+              moduleName: string;
+              name: string;
+              parameterText: string;
+              chainId: number | string;
+              height: number | string;
+              requestKey: string;
+              orderIndex: number | string;
+            };
           }
-          payload {
-            __typename
-            ... on ExecutionPayload { code data }
-            ... on ContinuationPayload { data pactId step rollback proof }
+        | null
+      )[];
+    };
+    transfers?: {
+      edges: (
+        | {
+            node: {
+              amount: string;
+              senderAccount: string;
+              receiverAccount: string;
+              moduleName: string;
+              chainId: number | string;
+              height: number | string;
+              requestKey: string;
+              creationTime: string;
+              crossChainTransfer?: {
+                chainId: number | string;
+                requestKey: string;
+              } | null;
+            };
           }
-        }
-        result {
-          __typename
-          ... on TransactionMempoolInfo { status }
-          ... on TransactionResult {
-            goodResult
-            badResult
-            gas
-            continuation
-            logs
-            transactionId
-            block { hash height chainId creationTime }
-            events(first: 100) {
-              edges {
-                node {
-                  qualifiedName
-                  moduleName
-                  name
-                  parameterText
-                  chainId
-                  height
-                  requestKey
-                  orderIndex
-                }
-              }
-            }
-            transfers(first: 100) {
-              edges {
-                node {
-                  amount
-                  senderAccount
-                  receiverAccount
-                  moduleName
-                  chainId
-                  height
-                  requestKey
-                  creationTime
-                  crossChainTransfer { chainId requestKey }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  `,
-    { rk: requestKey },
-  );
+        | null
+      )[];
+    };
+  };
+}
 
-  const tx = data.transaction;
-  if (!tx) return null;
+export function mapTxDetail(tx: RawTxDetail): TxDetail {
   const isCont = tx.cmd.payload.__typename === "ContinuationPayload" || Boolean(tx.cmd.payload.pactId);
   let status: "success" | "failure" | "pending" = "pending";
   if (tx.result.__typename === "TransactionResult" || tx.result.block) {
@@ -998,6 +774,53 @@ export async function fetchTxDetail(requestKey: string): Promise<TxDetail | null
   };
 }
 
+export async function fetchTxDetail(requestKey: string): Promise<TxDetail | null> {
+  const data = await gql<{ transaction: RawTxDetail | null }>(
+    `
+    query TxDetail($rk: String!) {
+      transaction(requestKey: $rk) { ${TX_DETAIL_FIELDS} }
+    }
+  `,
+    { rk: requestKey },
+  );
+  return data.transaction ? mapTxDetail(data.transaction) : null;
+}
+
+export function parseGuardRaw(raw: string): GuardInfo {
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (Array.isArray(parsed.keys) && typeof parsed.pred === "string") {
+      return {
+        kind: "keyset",
+        raw,
+        keys: parsed.keys.map(String),
+        predicate: parsed.pred,
+      };
+    }
+    if (typeof parsed.fun === "string") {
+      return {
+        kind: "user",
+        raw,
+        fun: parsed.fun,
+        args: Array.isArray(parsed.args) ? parsed.args.map((a) => JSON.stringify(a)) : [],
+      };
+    }
+    if (typeof parsed.moduleName === "object" && parsed.moduleName !== null) {
+      const m = parsed.moduleName as { namespace?: string | null; name?: string };
+      const modName = m.namespace ? `${m.namespace}.${m.name ?? ""}` : (m.name ?? "");
+      return {
+        kind: "module",
+        raw,
+        moduleName: modName,
+        guardName: typeof parsed.name === "string" ? parsed.name : "",
+      };
+    }
+  } catch {
+    // Fall through to raw representation.
+  }
+  return { kind: "raw", raw };
+}
+
 export async function fetchAccountDetail(accountName: string): Promise<AccountDetail | null> {
   const data = await gql<{
     fungibleAccount: {
@@ -1016,10 +839,7 @@ export async function fetchAccountDetail(accountName: string): Promise<AccountDe
           args?: string[];
         };
       }[];
-      transactions: {
-        totalCount: number;
-        edges: { node: RawTxNode }[];
-      };
+      transactions: { totalCount: number; edges: { node: RawTxNode }[] };
       transfers: {
         totalCount: number;
         edges: {
@@ -1087,22 +907,24 @@ export async function fetchAccountDetail(accountName: string): Promise<AccountDe
     fungibleName: acc.fungibleName,
     totalBalance: String(acc.totalBalance),
     chainAccounts: acc.chainAccounts.map((c) => {
-      const guard: GuardInfo =
-        c.guard.__typename === "KeysetGuard"
-          ? {
-              kind: "keyset",
-              raw: c.guard.raw,
-              keys: c.guard.keys ?? [],
-              predicate: c.guard.predicate ?? "",
-            }
-          : c.guard.__typename === "UserGuard"
-            ? {
-                kind: "user",
-                raw: c.guard.raw,
-                fun: c.guard.fun ?? "",
-                args: c.guard.args ?? [],
-              }
-            : { kind: "raw", raw: c.guard.raw };
+      let guard: GuardInfo;
+      if (c.guard.__typename === "KeysetGuard") {
+        guard = {
+          kind: "keyset",
+          raw: c.guard.raw,
+          keys: c.guard.keys ?? [],
+          predicate: c.guard.predicate ?? "keys-all",
+        };
+      } else if (c.guard.__typename === "UserGuard") {
+        guard = {
+          kind: "user",
+          raw: c.guard.raw,
+          fun: c.guard.fun ?? "",
+          args: c.guard.args ?? [],
+        };
+      } else {
+        guard = parseGuardRaw(c.guard.raw);
+      }
       return { chainId: c.chainId, balance: c.balance, guard };
     }),
     transactions: acc.transactions.edges.map(({ node }) => mapTxSummary(node)),
@@ -1127,10 +949,37 @@ export async function fetchAccountDetail(accountName: string): Promise<AccountDe
   };
 }
 
+export async function fetchAccountsByPublicKey(publicKey: string): Promise<readonly AccountSummary[]> {
+  const data = await gql<{
+    fungibleAccountsByPublicKey: {
+      accountName: string;
+      totalBalance: string;
+      chainAccounts: { chainId: string }[];
+    }[];
+  }>(
+    `
+    query AccountsByPubKey($pk: String!) {
+      fungibleAccountsByPublicKey(publicKey: $pk, fungibleName: "coin") {
+        accountName
+        totalBalance
+        chainAccounts { chainId }
+      }
+    }
+  `,
+    { pk: publicKey },
+  );
+  return data.fungibleAccountsByPublicKey.map((a) => ({
+    accountName: a.accountName,
+    totalBalance: String(a.totalBalance),
+    chainCount: a.chainAccounts.length,
+  }));
+}
+
 export async function fetchEvents(opts: {
   qualifiedEventName?: string | null;
   moduleName?: string | null;
   chainId?: string | null;
+  parametersFilter?: string | null;
   after?: string | null;
   first?: number;
 }): Promise<PageResult<EventItem>> {
@@ -1155,11 +1004,19 @@ export async function fetchEvents(opts: {
     };
   }>(
     `
-    query EventsList($qualified: String, $module: String, $chainId: String, $first: Int, $after: String) {
+    query EventsList(
+      $qualified: String
+      $module: String
+      $chainId: String
+      $params: String
+      $first: Int
+      $after: String
+    ) {
       events(
         qualifiedEventName: $qualified
         moduleName: $module
         chainId: $chainId
+        parametersFilter: $params
         first: $first
         after: $after
       ) {
@@ -1185,6 +1042,7 @@ export async function fetchEvents(opts: {
       qualified: opts.qualifiedEventName || null,
       module: opts.qualifiedEventName ? null : opts.moduleName || null,
       chainId: opts.chainId || null,
+      params: opts.parametersFilter || null,
       first,
       after: opts.after ?? null,
     },
@@ -1209,12 +1067,36 @@ export async function fetchEvents(opts: {
   };
 }
 
+export async function runPactQuery(
+  chainId: string,
+  code: string,
+): Promise<{ status: string; result: unknown; error: string | null }> {
+  const data = await gql<{
+    pactQuery: { status: string; result: string | null; error: string | null }[];
+  }>(
+    `
+    query RunPact($q: [PactQuery!]!) {
+      pactQuery(pactQuery: $q) { status result error }
+    }
+  `,
+    { q: [{ chainId, code }] },
+  );
+  const item = data.pactQuery[0];
+  if (!item) return { status: "error", result: null, error: "Empty Pact query response" };
+  let parsed: unknown = item.result;
+  if (item.result) {
+    try {
+      parsed = JSON.parse(item.result);
+    } catch {
+      parsed = item.result;
+    }
+  }
+  return { status: item.status, result: parsed, error: item.error };
+}
+
 export async function probeHashType(hash: string): Promise<"tx" | "block" | null> {
   try {
-    const data = await gql<{
-      tx: { hash: string } | null;
-      blk: { hash: string } | null;
-    }>(
+    const data = await gql<{ tx: { hash: string } | null; blk: { hash: string } | null }>(
       `
       query ProbeHash($h: String!) {
         tx: transaction(requestKey: $h) { hash }
@@ -1231,65 +1113,105 @@ export async function probeHashType(hash: string): Promise<"tx" | "block" | null
   }
 }
 
-export function shortHash(value: string, head = 10, tail = 8): string {
-  if (value.length <= head + tail + 3) return value;
-  return `${value.slice(0, head)}…${value.slice(-tail)}`;
+export interface SchemaFieldSummary {
+  readonly name: string;
+  readonly description: string | null;
+  readonly args: readonly { readonly name: string; readonly type: string }[];
+  readonly type: string;
 }
 
-export function formatNumber(n: number | string): string {
-  const num = typeof n === "number" ? n : Number(n);
-  if (!Number.isFinite(num)) return String(n);
-  return num.toLocaleString("en-US");
+export interface IntrospectionSummary {
+  readonly queries: readonly SchemaFieldSummary[];
+  readonly subscriptions: readonly SchemaFieldSummary[];
+  readonly types: readonly { readonly name: string; readonly kind: string; readonly fieldCount: number }[];
 }
 
-export function formatKda(value: number | string, maxFraction = 6): string {
-  const raw = typeof value === "number" ? String(value) : value.trim();
-  const num = Number(raw);
-  if (!Number.isFinite(num)) return raw;
-  return num.toLocaleString("en-US", {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: maxFraction,
+interface RawTypeRef {
+  kind: string;
+  name?: string | null;
+  ofType?: RawTypeRef | null;
+}
+
+function formatTypeRef(ref: RawTypeRef | null | undefined): string {
+  if (!ref) return "Unknown";
+  if (ref.kind === "NON_NULL") return `${formatTypeRef(ref.ofType)}!`;
+  if (ref.kind === "LIST") return `[${formatTypeRef(ref.ofType)}]`;
+  return ref.name ?? ref.kind;
+}
+
+export async function fetchIntrospectionSchema(): Promise<IntrospectionSummary> {
+  interface RawField {
+    name: string;
+    description: string | null;
+    args: { name: string; type: RawTypeRef }[];
+    type: RawTypeRef;
+  }
+  const data = await gql<{
+    __schema: {
+      queryType: { fields: RawField[] } | null;
+      subscriptionType: { fields: RawField[] } | null;
+      types: { name: string; kind: string; fields: { name: string }[] | null }[];
+    };
+  }>(`
+    query ExplorerIntrospection {
+      __schema {
+        queryType {
+          fields {
+            name
+            description
+            args { name type { kind name ofType { kind name ofType { kind name } } } }
+            type { kind name ofType { kind name ofType { kind name } } }
+          }
+        }
+        subscriptionType {
+          fields {
+            name
+            description
+            args { name type { kind name ofType { kind name ofType { kind name } } } }
+            type { kind name ofType { kind name ofType { kind name } } }
+          }
+        }
+        types {
+          name
+          kind
+          fields { name }
+        }
+      }
+    }
+  `);
+
+  const mapField = (f: RawField): SchemaFieldSummary => ({
+    name: f.name,
+    description: f.description,
+    args: f.args.map((a) => ({ name: a.name, type: formatTypeRef(a.type) })),
+    type: formatTypeRef(f.type),
   });
+
+  return {
+    queries: (data.__schema.queryType?.fields ?? []).map(mapField),
+    subscriptions: (data.__schema.subscriptionType?.fields ?? []).map(mapField),
+    types: data.__schema.types
+      .filter((t) => !t.name.startsWith("__"))
+      .map((t) => ({ name: t.name, kind: t.kind, fieldCount: t.fields?.length ?? 0 }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+  };
 }
 
-/** Gas times its price, exactly: a fee is a decimal, and a float misprints one. */
-export function txFeeKda(gas: number, gasPrice: string): string {
-  const price = /^(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(gasPrice.trim());
-  if (price === null || !Number.isSafeInteger(gas) || gas < 0) return "0";
-  const fraction = price[2] ?? "";
-  const scale = fraction.length - Number(price[3] ?? 0);
-  const digits = `${price[1]}${fraction}${scale < 0 ? "0".repeat(-scale) : ""}`;
-  const places = Math.max(scale, 0);
-  const units = (BigInt(gas) * BigInt(digits)).toString().padStart(places + 1, "0");
-  const whole = units.slice(0, units.length - places);
-  const rest = units.slice(units.length - places).replace(/0+$/, "");
-  return rest === "" ? whole : `${whole}.${rest}`;
-}
-
-export function formatTimestamp(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString("en-US", {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-}
-
-export function relativeTime(iso: string): string {
-  const ms = Date.parse(iso);
-  if (Number.isNaN(ms)) return iso;
-  const diffSec = Math.round((Date.now() - ms) / 1000);
-  if (diffSec < 0) return "just now";
-  if (diffSec < 5) return "just now";
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const min = Math.floor(diffSec / 60);
-  if (min < 60) return `${min}m ago`;
-  const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr}h ago`;
-  const days = Math.floor(hr / 24);
-  return `${days}d ago`;
+export function parseModuleDetail(chainId: string, name: string, raw: unknown): ModuleDetail | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const code = typeof obj.code === "string" ? obj.code : "";
+  const hash = typeof obj.hash === "string" ? obj.hash : "";
+  const keyset = typeof obj.keyset === "string" ? obj.keyset : null;
+  const interfaces = Array.isArray(obj.interfaces) ? obj.interfaces.map(String) : [];
+  const blessed = Array.isArray(obj.blessed) ? obj.blessed.map(String) : [];
+  return {
+    name: typeof obj.name === "string" ? obj.name : name,
+    chainId,
+    hash,
+    code,
+    keyset,
+    interfaces,
+    blessed,
+  };
 }

@@ -1,3 +1,6 @@
+import "./styles/tokens.css";
+import "./styles/explorer.css";
+
 import { render } from "@barqjs/web";
 
 import { App } from "./App.tsx";
