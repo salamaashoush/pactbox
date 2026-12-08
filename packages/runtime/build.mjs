@@ -38,12 +38,12 @@ const common = {
   license: "BSD-3-Clause",
   repository: {
     type: "git",
-    url: "git+https://github.com/salamaashoush/kadena-rs.git",
+    url: "git+https://github.com/salamaashoush/pactbox.git",
     directory: "packages/runtime",
   },
-  homepage: "https://salamaashoush.github.io/kadena-rs/",
+  homepage: "https://salamaashoush.github.io/pactbox/",
   bugs: {
-    url: "https://github.com/salamaashoush/kadena-rs/issues",
+    url: "https://github.com/salamaashoush/pactbox/issues",
   },
   exports: {
     ".": { types: "./index.d.ts", default: "./index.js" },
@@ -64,7 +64,7 @@ function assemble(name, description, imports, keep, extra, sideEffects) {
   cpSync(join(here, "../../LICENSE"), join(out, "LICENSE"));
   writeFileSync(
     join(out, "package.json"),
-    `${JSON.stringify({ name: `@pact-toolbox/${name}`, description, ...common, sideEffects, imports: { "#native": imports } }, null, 2)}\n`,
+    `${JSON.stringify({ name: `@pactbox/${name}`, description, ...common, sideEffects, imports: { "#native": imports } }, null, 2)}\n`,
   );
 }
 
@@ -75,7 +75,7 @@ assemble(
   ["load-wasm", "load-wasm-file"],
   (out) => {
     mkdirSync(join(out, "wasm"), { recursive: true });
-    for (const file of ["kda_pact_runtime_wasm.js", "kda_pact_runtime_wasm_bg.wasm"]) {
+    for (const file of ["pactbox_runtime_wasm.js", "pactbox_runtime_wasm_bg.wasm"]) {
       cpSync(join(here, "src/wasm", file), join(out, "wasm", file));
     }
   },

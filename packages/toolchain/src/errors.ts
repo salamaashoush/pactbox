@@ -1,7 +1,7 @@
 // The errors the toolchain throws, one class per tag the Rust side gives
-// (`kda-pact-bindings`' `ErrorTag`).
+// (`pactbox-bindings`' `ErrorTag`).
 
-export class PactToolboxError extends Error {
+export class PactboxError extends Error {
   declare readonly publicKey?: string;
 
   constructor(message: string, fields: Readonly<Record<string, unknown>> = {}, options?: ErrorOptions) {
@@ -12,13 +12,13 @@ export class PactToolboxError extends Error {
 }
 
 /** A toolchain operation (project, deploy, local network, codegen) failed. */
-export class ToolchainError extends PactToolboxError {}
+export class ToolchainError extends PactboxError {}
 /** A signature that does not verify, naming its key. */
-export class SignatureError extends PactToolboxError {}
+export class SignatureError extends PactboxError {}
 /** A wallet's refusal or failure, with its text. */
-export class WalletError extends PactToolboxError {}
+export class WalletError extends PactboxError {}
 /** An argument that is not what the call takes. */
-export class ValueError extends PactToolboxError {}
+export class ValueError extends PactboxError {}
 
 const classes = {
   ToolchainError,
@@ -31,7 +31,7 @@ const classes = {
 export function translate(e: unknown): unknown {
   if (!(e instanceof Error) || !("tag" in e)) return e;
   const { tag, message, stack: _stack, ...fields } = e as Error & { tag: keyof typeof classes };
-  const Class = classes[tag] ?? PactToolboxError;
+  const Class = classes[tag] ?? PactboxError;
   return new Class(message, fields, { cause: e });
 }
 

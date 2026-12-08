@@ -22,7 +22,7 @@ export interface WalletRegistryOptions {
   readonly targetWindow?: Window;
 }
 
-const DEFAULT_STORAGE_KEY = "pact-toolbox:wallet";
+const DEFAULT_STORAGE_KEY = "pactbox:wallet";
 
 function defaultStorage(): StorageLike | null {
   try {

@@ -2,7 +2,7 @@
  * Built-in Monaco language services (TypeScript, JavaScript, JSON, CSS, HTML):
  * registers Monaco's real language workers via `self.MonacoEnvironment` before
  * any editor mounts, syncs `tsconfig.json` compiler options, loads all
- * `@pact-toolbox/*`, React, and Vite `.d.ts` declarations under
+ * `@pactbox/*`, React, and Vite `.d.ts` declarations under
  * `file:///workspace/node_modules/...`, and mirrors non-open workspace code
  * files so cross-file IntelliSense, hover, diagnostics, go-to-definition, and
  * references work across the whole project.
@@ -174,7 +174,7 @@ export function serveTypeScript(fs: VirtualFs): () => void {
     }
 
     const libs: { content: string; filePath: string }[] = [
-      { content: AMBIENT_DECLARATIONS, filePath: `${ROOT_URI}node_modules/@pact-toolbox/playground-ambient.d.ts` },
+      { content: AMBIENT_DECLARATIONS, filePath: `${ROOT_URI}node_modules/@pactbox/playground-ambient.d.ts` },
     ];
     for (const [path, content] of Object.entries(declarations)) {
       if (!fs.exists(path)) {
@@ -221,7 +221,7 @@ export function serveTypeScript(fs: VirtualFs): () => void {
   const onOpen = monaco.editor.onDidCreateModel(schedule);
   const onClose = monaco.editor.onWillDisposeModel(schedule);
 
-  void import("virtual:pact-toolbox/type-libs").then(({ default: libs }) => {
+  void import("virtual:pactbox/type-libs").then(({ default: libs }) => {
     declarations = libs;
     sync();
   });

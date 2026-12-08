@@ -1,4 +1,4 @@
-// Builds `@pact-toolbox/wallet-ecko` into `packages/wallet-ecko/dist` at the workspace version.
+// Builds `@pactbox/wallet-ecko` into `packages/wallet-ecko/dist` at the workspace version.
 
 import { execFileSync } from "node:child_process";
 import { cpSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -24,24 +24,24 @@ writeFileSync(
   join(dist, "package.json"),
   `${JSON.stringify(
     {
-      name: "@pact-toolbox/wallet-ecko",
-      description: "eckoWALLET browser extension adapter for @pact-toolbox/wallet",
+      name: "@pactbox/wallet-ecko",
+      description: "eckoWALLET browser extension adapter for @pactbox/wallet",
       version,
       type: "module",
       sideEffects: false,
       license: "BSD-3-Clause",
       repository: {
         type: "git",
-        url: "git+https://github.com/salamaashoush/kadena-rs.git",
+        url: "git+https://github.com/salamaashoush/pactbox.git",
         directory: "packages/wallet-ecko",
       },
-      homepage: "https://salamaashoush.github.io/kadena-rs/",
+      homepage: "https://salamaashoush.github.io/pactbox/",
       bugs: {
-        url: "https://github.com/salamaashoush/kadena-rs/issues",
+        url: "https://github.com/salamaashoush/pactbox/issues",
       },
       exports: { ".": { types: "./index.d.ts", default: "./index.js" } },
       dependencies: {
-        "@pact-toolbox/wallet": `^${version}`,
+        "@pactbox/wallet": `^${version}`,
       },
     },
     null,

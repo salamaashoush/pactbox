@@ -1,4 +1,4 @@
-// Builds `@pact-toolbox/test` into `packages/test/dist` at the workspace version.
+// Builds `@pactbox/test` into `packages/test/dist` at the workspace version.
 //
 //   node build.mjs --tsc <tsc>
 
@@ -26,7 +26,7 @@ writeFileSync(
   join(dist, "package.json"),
   `${JSON.stringify(
     {
-      name: "@pact-toolbox/test",
+      name: "@pactbox/test",
       description: "Runner-agnostic test core for Kadena Pact contracts and apps: worker leases, snapshots, fixtures, time travel and matchers",
       version,
       type: "module",
@@ -34,23 +34,23 @@ writeFileSync(
       license: "BSD-3-Clause",
       repository: {
         type: "git",
-        url: "git+https://github.com/salamaashoush/kadena-rs.git",
+        url: "git+https://github.com/salamaashoush/pactbox.git",
         directory: "packages/test",
       },
-      homepage: "https://salamaashoush.github.io/kadena-rs/",
+      homepage: "https://salamaashoush.github.io/pactbox/",
       bugs: {
-        url: "https://github.com/salamaashoush/kadena-rs/issues",
+        url: "https://github.com/salamaashoush/pactbox/issues",
       },
       exports: {
         ".": { types: "./index.d.ts", default: "./index.js" },
       },
       peerDependencies: {
-        "@pact-toolbox/node": `^${version}`,
-        "@pact-toolbox/wasm": `^${version}`,
+        "@pactbox/node": `^${version}`,
+        "@pactbox/wasm": `^${version}`,
       },
       peerDependenciesMeta: {
-        "@pact-toolbox/node": { optional: true },
-        "@pact-toolbox/wasm": { optional: true },
+        "@pactbox/node": { optional: true },
+        "@pactbox/wasm": { optional: true },
       },
     },
     null,

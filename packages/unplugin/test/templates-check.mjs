@@ -80,7 +80,7 @@ function link(dir, extraDev = {}) {
   const manifest = JSON.parse(readFileSync(file, "utf8"));
   for (const field of ["dependencies", "devDependencies"]) {
     for (const name of Object.keys(manifest[field] ?? {})) {
-      if (name.startsWith("@pact-toolbox/")) {
+      if (name.startsWith("@pactbox/")) {
         if (!(name in tarballs)) throw new Error(`${name} is not built into a package here`);
         manifest[field][name] = tarballs[name];
       }
@@ -104,8 +104,8 @@ deployer = { env = "DEPLOYER_SECRET_KEY", public = "0000000000000000000000000000
 
 const BUNDLE = `import { rspack } from "@rspack/core";
 import webpack from "webpack";
-import { pactToolbox as rspackPlugin } from "@pact-toolbox/unplugin/rspack";
-import { pactToolbox as webpackPlugin } from "@pact-toolbox/unplugin/webpack";
+import { pactbox as rspackPlugin } from "@pactbox/unplugin/rspack";
+import { pactbox as webpackPlugin } from "@pactbox/unplugin/webpack";
 
 const config = (out, plugin, rule) => ({
   mode: "production",

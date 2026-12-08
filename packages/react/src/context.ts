@@ -16,12 +16,12 @@ import {
   type WalletRegistryOptions,
   discoverKadenaProviders,
   providerToWallet,
-} from "@pact-toolbox/wallet";
+} from "@pactbox/wallet";
 import type {
   WalletThemePresetName,
   WalletUiBranding,
   WalletUiTheme,
-} from "@pact-toolbox/wallet-ui";
+} from "@pactbox/wallet-ui";
 import {
   type Accounts,
   type Client,
@@ -29,7 +29,7 @@ import {
   type Network,
   accounts as accountsOn,
   createClient,
-} from "@pact-toolbox/wasm";
+} from "@pactbox/wasm";
 
 export interface PactContextValue {
   readonly network: Network;
@@ -50,7 +50,7 @@ export interface PactContextValue {
 const PactContext = createContext<PactContextValue | null>(null);
 
 export interface PactProviderProps {
-  /** Target Kadena network descriptor (from `virtual:pact-toolbox/network` or `network(...)`). */
+  /** Target Kadena network descriptor (from `virtual:pactbox/network` or `network(...)`). */
   readonly network: Network;
   /** Optional pre-built Chainweb client; defaults to `createClient(network, { fetch })`. */
   readonly client?: Client;
@@ -64,7 +64,7 @@ export interface PactProviderProps {
   readonly registryOptions?: WalletRegistryOptions;
   /** Default Chainweb chain ID used by `useBalance`, `useLocalRead`, and `useSendTransaction` (defaults to `"0"`). */
   readonly chainId?: string | number;
-  /** Available Chainweb chain IDs for multi-chain apps (e.g. `chains` from `virtual:pact-toolbox/network`). Defaults to `[chainId]`. */
+  /** Available Chainweb chain IDs for multi-chain apps (e.g. `chains` from `virtual:pactbox/network`). Defaults to `[chainId]`. */
   readonly chains?: readonly (string | number)[];
   /** Reconnect the previously chosen wallet on mount (defaults to `true`). */
   readonly autoReconnect?: boolean;
@@ -72,7 +72,7 @@ export interface PactProviderProps {
   readonly theme?: WalletUiTheme | WalletThemePresetName;
   /** Default branding/copy overrides inherited by `<ConnectButton>` and `<ConnectModal>`. */
   readonly branding?: WalletUiBranding;
-  /** Optional hot-deploy subscription (e.g. `onDeployed` from `virtual:pact-toolbox/network`) to auto-refetch queries on redeploy. */
+  /** Optional hot-deploy subscription (e.g. `onDeployed` from `virtual:pactbox/network`) to auto-refetch queries on redeploy. */
   readonly onDeployed?: (listener: () => void) => () => void;
   readonly children: ReactNode;
 }

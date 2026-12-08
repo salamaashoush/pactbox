@@ -14,8 +14,8 @@
     "noImplicitReturns": true,
     "skipLibCheck": true,
     "paths": {
-      "@pact-toolbox/runtime": ["../runtime/dist/node/index.d.ts"],
-      "@pact-toolbox/toolchain": ["../toolchain/dist/node/index.d.ts"]
+      "@pactbox/runtime": ["../runtime/dist/node/index.d.ts"],
+      "@pactbox/toolchain": ["../toolchain/dist/node/index.d.ts"]
     }
   },
   "include": ["src/**/*.ts"]

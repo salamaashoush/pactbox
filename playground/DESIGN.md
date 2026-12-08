@@ -164,8 +164,8 @@ Choosing a module opens a module page in the editor area:
 - Actions: Call, Open source, Copy qualified name, Compare.
 
 Signatures come from the same lowering and type checking the language
-server and the deploy's surface check use (`kda-pact-project`'s `surface`,
-`kda_pact_repl::check::analyze`), run on the source the chain returns, so
+server and the deploy's surface check use (`pactbox-project`'s `surface`,
+`pactbox_repl::check::analyze`), run on the source the chain returns, so
 the form a call shows is the one the compiler sees.
 
 ### Calling
@@ -355,8 +355,8 @@ barq yet.
 ## 8. What the wasm API needs
 
 The in-browser network already runs `/local`, `/send` and `/poll`
-(`kda-pact-network`, `Network::local`). The page needs them through
-`kda-pact-wasm`, each returning JSON as `pact` prints it:
+(`pactbox-network`, `Network::local`). The page needs them through
+`pactbox-toolchain-wasm`, each returning JSON as `pact` prints it:
 
 - `local(chain, code, data, signers)` and `send(...)` with `poll(keys)`,
   results with events, gas, block height and continuation.

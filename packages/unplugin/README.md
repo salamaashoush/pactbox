@@ -1,61 +1,61 @@
-# `@pact-toolbox/unplugin`
+# `@pactbox/unplugin`
 
-Bundler plugins for Pact 5 projects across **Vite**, **Rsbuild**, **Rspack**, **webpack**, and **Next.js**. Automatically starts or attaches to `pact dev` in development, exposes `virtual:pact-toolbox/network` and `virtual:pact-toolbox/dev-wallet`, injects the development wallet in dev mode, aliases `@pact-toolbox/wasm` to `@pact-toolbox/node` in server environments, and scans every emitted production asset for leaked development secret keys.
+Bundler plugins for Pact 5 projects across **Vite**, **Rsbuild**, **Rspack**, **webpack**, and **Next.js**. Automatically starts or attaches to `pact dev` in development, exposes `virtual:pactbox/network` and `virtual:pactbox/dev-wallet`, injects the development wallet in dev mode, aliases `@pactbox/wasm` to `@pactbox/node` in server environments, and scans every emitted production asset for leaked development secret keys.
 
 ## Installation
 
 ```bash
-npm install -D @pact-toolbox/unplugin @pact-toolbox/toolchain
-# or: bun add -D @pact-toolbox/unplugin @pact-toolbox/toolchain
-# or: pnpm add -D @pact-toolbox/unplugin @pact-toolbox/toolchain
+npm install -D @pactbox/unplugin @pactbox/toolchain
+# or: bun add -D @pactbox/unplugin @pactbox/toolchain
+# or: pnpm add -D @pactbox/unplugin @pactbox/toolchain
 ```
 
-Add the virtual module types in your `tsconfig.json` (`types: ["@pact-toolbox/unplugin/client"]`) or `env.d.ts`:
+Add the virtual module types in your `tsconfig.json` (`types: ["@pactbox/unplugin/client"]`) or `env.d.ts`:
 
 ```ts
-/// <reference types="@pact-toolbox/unplugin/client" />
+/// <reference types="@pactbox/unplugin/client" />
 ```
 
 ## Quick Start
 
-### Vite (`@pact-toolbox/unplugin/vite`)
+### Vite (`@pactbox/unplugin/vite`)
 
 ```ts
 // vite.config.ts
 import { defineConfig } from "vite";
-import { pactToolbox } from "@pact-toolbox/unplugin/vite";
+import { pactbox } from "@pactbox/unplugin/vite";
 
 export default defineConfig({
-  plugins: [pactToolbox()],
+  plugins: [pactbox()],
 });
 ```
 
-### Rsbuild (`@pact-toolbox/unplugin/rsbuild`)
+### Rsbuild (`@pactbox/unplugin/rsbuild`)
 
 ```ts
 // rsbuild.config.ts
 import { defineConfig } from "@rsbuild/core";
-import { pluginPactToolbox } from "@pact-toolbox/unplugin/rsbuild";
+import { pluginPactbox } from "@pactbox/unplugin/rsbuild";
 
 export default defineConfig({
-  plugins: [pluginPactToolbox()],
+  plugins: [pluginPactbox()],
 });
 ```
 
-### Next.js (`@pact-toolbox/unplugin/next` & `./next/dev-wallet`)
+### Next.js (`@pactbox/unplugin/next` & `./next/dev-wallet`)
 
 ```ts
 // next.config.ts
-import { withPactToolbox } from "@pact-toolbox/unplugin/next";
+import { withPactbox } from "@pactbox/unplugin/next";
 
-export default withPactToolbox({
+export default withPactbox({
   reactStrictMode: true,
 });
 ```
 
 ```tsx
 // app/layout.tsx
-import { PactDevWallet } from "@pact-toolbox/unplugin/next/dev-wallet";
+import { PactDevWallet } from "@pactbox/unplugin/next/dev-wallet";
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -72,30 +72,30 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
 ### Consuming Virtual Modules in App Code
 
 ```ts
-import { accounts, chains, network, onDeployed } from "virtual:pact-toolbox/network";
+import { accounts, chains, network, onDeployed } from "virtual:pactbox/network";
 ```
 
 ## Entrypoints & Exports
 
 | Subpath | Export(s) | Purpose |
 |---|---|---|
-| `@pact-toolbox/unplugin/vite` | `pactToolbox(options?)` | Vite plugin (automatically inert under Vitest) |
-| `@pact-toolbox/unplugin/rsbuild` | `pluginPactToolbox(options?)` | Rsbuild plugin |
-| `@pact-toolbox/unplugin/rspack` | `pactToolbox(options?)` | Rspack plugin |
-| `@pact-toolbox/unplugin/webpack` | `pactToolbox(options?)` | webpack plugin |
-| `@pact-toolbox/unplugin/next` | `withPactToolbox(nextConfig?, options?)` | Next.js wrapper (Turbopack & webpack) |
-| `@pact-toolbox/unplugin/next/dev-wallet` | `PactDevWallet` | Dev-only React component (no-op in production builds) |
-| `@pact-toolbox/unplugin/client` | Ambient `.d.ts` | TypeScript declarations for `virtual:pact-toolbox/network` & `virtual:pact-toolbox/dev-wallet` |
-| `@pact-toolbox/unplugin` | `onDeployed`, `ensureDevSession`, `scanOutputsForDevSecrets`, `scanDirectoryForDevSecrets`, `renderNetworkModule`, `renderDevWalletModule` | Low-level integration helpers |
+| `@pactbox/unplugin/vite` | `pactbox(options?)` | Vite plugin (automatically inert under Vitest) |
+| `@pactbox/unplugin/rsbuild` | `pluginPactbox(options?)` | Rsbuild plugin |
+| `@pactbox/unplugin/rspack` | `pactbox(options?)` | Rspack plugin |
+| `@pactbox/unplugin/webpack` | `pactbox(options?)` | webpack plugin |
+| `@pactbox/unplugin/next` | `withPactbox(nextConfig?, options?)` | Next.js wrapper (Turbopack & webpack) |
+| `@pactbox/unplugin/next/dev-wallet` | `PactDevWallet` | Dev-only React component (no-op in production builds) |
+| `@pactbox/unplugin/client` | Ambient `.d.ts` | TypeScript declarations for `virtual:pactbox/network` & `virtual:pactbox/dev-wallet` |
+| `@pactbox/unplugin` | `onDeployed`, `ensureDevSession`, `scanOutputsForDevSecrets`, `scanDirectoryForDevSecrets`, `renderNetworkModule`, `renderDevWalletModule` | Low-level integration helpers |
 
-### `PactToolboxPluginOptions`
+### `PactboxPluginOptions`
 
 | Option | Default | Description |
 |---|---|---|
 | `root` | bundler root / `process.cwd()` | Directory inside or at the Pact project containing `pact.toml` |
 | `network` | `pact.toml` local / `PACT_NETWORK` | Local network to run in dev, or target network for production builds |
 | `allowLocal` | `false` | Permit production builds against a local network (preview / E2E only) |
-| `pactBin` | `@pact-toolbox/toolchain` bin | Custom path to the `pact` CLI binary |
+| `pactBin` | `@pactbox/toolchain` bin | Custom path to the `pact` CLI binary |
 | `devWallet` | `true` | Set to `false` to disable automatic dev-wallet injection in dev mode |
 | `log` | `console.log` | Logger callback for `pact dev` output lines |
 
@@ -103,5 +103,5 @@ import { accounts, chains, network, onDeployed } from "virtual:pact-toolbox/netw
 
 - **Root README:** [`../../README.md`](../../README.md)
 - **SDK Docs:** [`../../site/docs/sdk/bundlers.md`](../../site/docs/sdk/bundlers.md)
-- **Related:** [`@pact-toolbox/toolchain`](../toolchain/README.md), [`@pact-toolbox/vitest`](../vitest/README.md), [`@pact-toolbox/rstest`](../rstest/README.md), [`create-pact-toolbox-app`](../create-pact-toolbox-app/README.md)
+- **Related:** [`@pactbox/toolchain`](../toolchain/README.md), [`@pactbox/vitest`](../vitest/README.md), [`@pactbox/rstest`](../rstest/README.md), [`create-pactbox-app`](../create-pactbox-app/README.md)
 - **License:** `BSD-3-Clause`

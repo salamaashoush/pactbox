@@ -1,19 +1,19 @@
-# `@pact-toolbox/dev-wallet`
+# `@pactbox/dev-wallet`
 
-Standalone zero-compiler Kadena development wallet backed by `kda-pact-dev-wallet-wasm`. Stores sealed `pact` v1 keystore records in IndexedDB, performs Argon2id unlock inside an isolated Web Worker, and enforces the network gate in Rust (always refuses `mainnet01`, requires explicit opt-in for `testnet06`, and restricts development accounts to the local network).
+Standalone zero-compiler Kadena development wallet backed by `pactbox-dev-wallet-wasm`. Stores sealed `pact` v1 keystore records in IndexedDB, performs Argon2id unlock inside an isolated Web Worker, and enforces the network gate in Rust (always refuses `mainnet01`, requires explicit opt-in for `testnet06`, and restricts development accounts to the local network).
 
 ## Installation
 
 ```bash
-npm install -D @pact-toolbox/dev-wallet
-# or: bun add -D @pact-toolbox/dev-wallet
-# or: pnpm add -D @pact-toolbox/dev-wallet
+npm install -D @pactbox/dev-wallet
+# or: bun add -D @pactbox/dev-wallet
+# or: pnpm add -D @pactbox/dev-wallet
 ```
 
 ## Quick Start
 
 ```ts
-import { DevWallet, TESTNET, memoryStore } from "@pact-toolbox/dev-wallet";
+import { DevWallet, TESTNET, memoryStore } from "@pactbox/dev-wallet";
 
 const wallet = new DevWallet({
   local: "development",
@@ -21,7 +21,7 @@ const wallet = new DevWallet({
   store: typeof indexedDB === "undefined" ? memoryStore() : undefined,
 });
 
-// Load local development accounts (e.g. from `pact dev` / virtual:pact-toolbox/dev-wallet)
+// Load local development accounts (e.g. from `pact dev` / virtual:pactbox/dev-wallet)
 await wallet.holdDevAccounts([
   { name: "alice", account: "k:...", public: "...", secret: "..." },
 ]);
@@ -42,8 +42,8 @@ const responseJson = await wallet.sign(quicksignRequestJson);
 
 | Subpath | Exports | Purpose |
 |---|---|---|
-| `@pact-toolbox/dev-wallet` | `DevWallet`, `TESTNET`, `inlineBackend`, `workerBackend`, `indexedDbStore`, `memoryStore`, `loadNative` | Wallet controller, backends, record stores, and WASM loader |
-| `@pact-toolbox/dev-wallet/worker` | Worker entrypoint | Dedicated Web Worker script isolating Argon2id key derivation and unlocked secret keys |
+| `@pactbox/dev-wallet` | `DevWallet`, `TESTNET`, `inlineBackend`, `workerBackend`, `indexedDbStore`, `memoryStore`, `loadNative` | Wallet controller, backends, record stores, and WASM loader |
+| `@pactbox/dev-wallet/worker` | Worker entrypoint | Dedicated Web Worker script isolating Argon2id key derivation and unlocked secret keys |
 
 ### `DevWalletOptions`
 
@@ -59,5 +59,5 @@ const responseJson = await wallet.sign(quicksignRequestJson);
 
 - **Root README:** [`../../README.md`](../../README.md)
 - **SDK Docs:** [`../../site/docs/sdk/wallets.md`](../../site/docs/sdk/wallets.md)
-- **Related:** [`@pact-toolbox/wallet-dev`](../wallet-dev/README.md), [`@pact-toolbox/wallet-ui`](../wallet-ui/README.md), [`@pact-toolbox/unplugin`](../unplugin/README.md)
+- **Related:** [`@pactbox/wallet-dev`](../wallet-dev/README.md), [`@pactbox/wallet-ui`](../wallet-ui/README.md), [`@pactbox/unplugin`](../unplugin/README.md)
 - **License:** `BSD-3-Clause`

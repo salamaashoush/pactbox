@@ -31,9 +31,9 @@ export interface DevWalletOptions {
   readonly store?: RecordStore;
   /** Key-value store for settings (testnet opt-in) and persisted log; defaults to `localStorage` when available. */
   readonly settingsStorage?: SettingsStorage | null;
-  /** Storage key for settings; defaults to `"pact-toolbox-dev-wallet-settings"`. */
+  /** Storage key for settings; defaults to `"pactbox-dev-wallet-settings"`. */
   readonly settingsKey?: string;
-  /** Storage key for persisted signing log; defaults to `"pact-toolbox-dev-wallet-log"`. */
+  /** Storage key for persisted signing log; defaults to `"pactbox-dev-wallet-log"`. */
   readonly logKey?: string;
   /** Rust wallet transport; defaults to a dedicated Web Worker when `Worker` exists, inline otherwise. */
   readonly backend?: WalletBackend;
@@ -45,8 +45,8 @@ interface Settings {
   readonly testnet: boolean;
 }
 
-const DEFAULT_SETTINGS_KEY = "pact-toolbox-dev-wallet-settings";
-const DEFAULT_LOG_KEY = "pact-toolbox-dev-wallet-log";
+const DEFAULT_SETTINGS_KEY = "pactbox-dev-wallet-settings";
+const DEFAULT_LOG_KEY = "pactbox-dev-wallet-log";
 const MAX_PERSISTED_LOG = 100;
 
 function defaultSettingsStorage(): SettingsStorage | null {

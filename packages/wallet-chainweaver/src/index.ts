@@ -9,7 +9,7 @@ import {
   applyQuicksignResponse,
   makeWalletError,
   resolveRuntime,
-} from "@pact-toolbox/wallet";
+} from "@pactbox/wallet";
 
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 

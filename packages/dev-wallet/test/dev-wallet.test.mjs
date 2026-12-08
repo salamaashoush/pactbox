@@ -3,14 +3,14 @@ import { describe, it } from "node:test";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { DevWallet, TESTNET, inlineBackend, memoryStore, workerBackend } from "@pact-toolbox/dev-wallet";
-import { WalletRegistry } from "@pact-toolbox/wallet";
+import { DevWallet, TESTNET, inlineBackend, memoryStore, workerBackend } from "@pactbox/dev-wallet";
+import { WalletRegistry } from "@pactbox/wallet";
 import {
   createDevWalletProvider,
   devWalletAdapter,
   injectDevWalletProvider,
-} from "@pact-toolbox/wallet-dev";
-import { eckoWallet } from "@pact-toolbox/wallet-ecko";
+} from "@pactbox/wallet-dev";
+import { eckoWallet } from "@pactbox/wallet-ecko";
 
 const runtimePath = process.env.PACT_RUNTIME;
 if (!runtimePath) throw new Error("PACT_RUNTIME must point at dist/wasm or dist/node");
@@ -28,7 +28,7 @@ function cmdFor(pubKey, net, code = "(+ 1 2)") {
     .build(net);
 }
 
-describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
+describe("@pactbox/dev-wallet & @pactbox/wallet-dev", () => {
   it("creates, seals and signs with an SLH-DSA key in the wallet, under its q: account", async () => {
     const vectors = JSON.parse(
       await import("node:fs").then((fs) => fs.readFileSync(new URL("../../runtime/test/vectors.json", import.meta.url), "utf8")),

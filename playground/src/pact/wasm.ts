@@ -5,7 +5,7 @@
  */
 export {
   LanguageServer,
-  PactToolboxError,
+  PactboxError,
   Playground,
   ToolchainError,
   ValueError,
@@ -23,10 +23,10 @@ export {
   sumDecimals,
   takePanic,
   version,
-} from "@pact-toolbox/toolchain-wasm";
+} from "@pactbox/toolchain-wasm";
 export type {
   CallRequest as ToolchainCallRequest,
   CodegenOptions as ToolchainCodegenOptions,
   CodegenResult as ToolchainCodegenResult,
   ScaffoldOptions as ToolchainScaffoldOptions,
-} from "@pact-toolbox/toolchain-wasm";
+} from "@pactbox/toolchain-wasm";

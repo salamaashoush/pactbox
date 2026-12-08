@@ -1,9 +1,9 @@
-import { type WorkerSession, createWorkerSession, getActiveWorkerSession } from "@pact-toolbox/test";
+import { type WorkerSession, createWorkerSession, getActiveWorkerSession } from "@pactbox/test";
 import { inject } from "vitest";
 
-import type { PactToolboxProvided } from "./types.js";
+import type { PactboxProvided } from "./types.js";
 
-const SESSION_PROMISE_KEY = Symbol.for("@pact-toolbox/vitest/workerSessionPromise");
+const SESSION_PROMISE_KEY = Symbol.for("@pactbox/vitest/workerSessionPromise");
 
 interface GlobalState {
   [SESSION_PROMISE_KEY]?: Promise<WorkerSession> | undefined;
@@ -25,10 +25,10 @@ function resolveWorkerId(): string {
  * existing worker lease when `isolation` is `"none"`.
  */
 export async function ensureWorkerSession(resetIfIsolated = false): Promise<WorkerSession> {
-  const provided = inject("pactToolbox") as PactToolboxProvided | undefined;
+  const provided = inject("pactbox") as PactboxProvided | undefined;
   if (provided === undefined) {
     throw new Error(
-      "No active @pact-toolbox/vitest worker session. Add pactToolbox() to plugins in vitest.config.ts.",
+      "No active @pactbox/vitest worker session. Add pactbox() to plugins in vitest.config.ts.",
     );
   }
   const state = globalThis as GlobalState;

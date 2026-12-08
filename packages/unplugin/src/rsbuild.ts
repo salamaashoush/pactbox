@@ -1,7 +1,7 @@
-import { type ProjectInfo, projectInfo } from "@pact-toolbox/toolchain";
+import { type ProjectInfo, projectInfo } from "@pactbox/toolchain";
 
 import { type DevSession, ensureDevSession } from "./session.js";
-import type { PactToolboxPluginOptions } from "./types.js";
+import type { PactboxPluginOptions } from "./types.js";
 import {
   type BundlerNamespace,
   canResolveNodeRuntime,
@@ -41,18 +41,18 @@ interface RsbuildPluginApiLike {
 }
 
 /**
- * Rsbuild plugin (`@pact-toolbox/unplugin/rsbuild`).
+ * Rsbuild plugin (`@pactbox/unplugin/rsbuild`).
  *
  * - Uses `api.context.action === "dev"` (never `NODE_ENV`) to decide dev vs prod.
  * - Starts or attaches to `pact dev` in `onBeforeStartDevServer` (before first
  *   compile) and shuts down cleanly in `onCloseDevServer` / `onExit`.
- * - Aliases `@pact-toolbox/wasm` -> `@pact-toolbox/node` for `node` environments.
+ * - Aliases `@pactbox/wasm` -> `@pactbox/node` for `node` environments.
  * - Injects the dev wallet script tag in dev mode only, and scans every emitted
  *   production asset in `processAssets`.
  */
-export function pluginPactToolbox(options: PactToolboxPluginOptions = {}): RsbuildPluginLike {
+export function pluginPactbox(options: PactboxPluginOptions = {}): RsbuildPluginLike {
   return {
-    name: "pact-toolbox:rsbuild",
+    name: "pactbox:rsbuild",
 
     setup(api) {
       // `rsbuild preview` only serves an already-built `dist/` folder: do not
@@ -116,7 +116,7 @@ export function pluginPactToolbox(options: PactToolboxPluginOptions = {}): Rsbui
             existingAlias !== null && typeof existingAlias === "object" && !Array.isArray(existingAlias)
               ? { ...(existingAlias as Record<string, string>) }
               : {};
-          alias["@pact-toolbox/wasm"] = "@pact-toolbox/node";
+          alias["@pactbox/wasm"] = "@pactbox/node";
           config.resolve = { ...resolve, alias };
         }
 
@@ -140,14 +140,14 @@ export function pluginPactToolbox(options: PactToolboxPluginOptions = {}): Rsbui
             existingAlias !== null && typeof existingAlias === "object" && !Array.isArray(existingAlias)
               ? { ...(existingAlias as Record<string, string>) }
               : {};
-          alias["@pact-toolbox/wasm"] = "@pact-toolbox/node";
+          alias["@pactbox/wasm"] = "@pactbox/node";
           config.resolve = { ...resolve, alias };
         }
 
         const plugins: unknown[] = Array.isArray(config.plugins) ? [...config.plugins] : [];
         plugins.push(...virtualModulePlugins(utils.rspack, virtuals));
         if (!isDevMode()) {
-          plugins.push(createSecretScanPlugin("pact-toolbox:rsbuild:scan", project.devSecrets));
+          plugins.push(createSecretScanPlugin("pactbox:rsbuild:scan", project.devSecrets));
         }
         config.plugins = plugins;
         return config;

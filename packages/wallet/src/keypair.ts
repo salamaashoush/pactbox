@@ -40,7 +40,7 @@ interface ResolvedKey {
 /**
  * In-memory keypair wallet for Node scripts and tests, of Ed25519 and SLH-DSA
  * keys alike. All key derivation and signing run in Rust (`keyPair`,
- * `signWithKey`); SLH-DSA signing needs `@pact-toolbox/node`.
+ * `signWithKey`); SLH-DSA signing needs `@pactbox/node`.
  */
 export function keypairWallet(options: KeypairWalletOptions): Wallet {
   const events = new WalletEvents();

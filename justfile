@@ -41,10 +41,10 @@ fix:
 test *args:
   cargo test --workspace {{args}}
 
-revolution := "crates/kda-chainweb-fixtures/revolution"
+revolution := "crates/pactbox-chainweb-fixtures/revolution"
 
 # Re-records the Chainweb Revolution fixtures from the pinned chainweb-node
-# and kadena-reth images (`kda-chainweb-fixtures/README.md`), and from a
+# and kadena-reth images (`pactbox-chainweb-fixtures/README.md`), and from a
 # running chainweb-node 3.2.1 development node at `devnet`. Needs Docker.
 revolution-record devnet="http://127.0.0.1:18490":
   python3 {{revolution}}/record.py evm-development
@@ -65,21 +65,21 @@ revolution-live devnet="http://127.0.0.1:18490":
   python3 {{revolution}}/record.py evm-development --out "$out"
   python3 {{revolution}}/record.py development --out "$out"
   python3 {{revolution}}/record.py devnet-3.2.1 --url {{devnet}} --out "$out"
-  KDA_CHAINWEB_FIXTURES="$out" cargo test --locked -p kda-chainweb-fixtures --test revolution
+  PACTBOX_CHAINWEB_FIXTURES="$out" cargo test --locked -p pactbox-chainweb-fixtures --test revolution
 
 corpus := env_var_or_default("PACT_CORPUS", justfile_directory() / "../kadena-refs/pact-corpus")
 
 # Differential tests against the reference pact binary.
 conformance cases="20000" seed="0":
-  cargo build --release -p kda-pact-conformance
-  ./target/release/kda-pact-conformance lex-fuzz --oracle {{oracle}} --cases {{cases}} --seed {{seed}}
-  ./target/release/kda-pact-conformance parse-fuzz --oracle {{oracle}} --cases {{cases}} --seed {{seed}}
-  ./target/release/kda-pact-conformance corpus --oracle {{oracle}} --dir {{corpus}}
-  ./target/release/kda-pact-conformance num-fuzz --oracle {{oracle}} --cases {{cases}} --seed {{seed}}
+  cargo build --release -p pactbox-conformance
+  ./target/release/pactbox-conformance lex-fuzz --oracle {{oracle}} --cases {{cases}} --seed {{seed}}
+  ./target/release/pactbox-conformance parse-fuzz --oracle {{oracle}} --cases {{cases}} --seed {{seed}}
+  ./target/release/pactbox-conformance corpus --oracle {{oracle}} --dir {{corpus}}
+  ./target/release/pactbox-conformance num-fuzz --oracle {{oracle}} --cases {{cases}} --seed {{seed}}
 
 profdata := `rustc --print sysroot` + "/lib/rustlib/" + `rustc -vV | sed -n 's/^host: //p'` + "/bin/llvm-profdata"
 
-# Built instrumented, trained on every `kda-pact-bench` workload with and
+# Built instrumented, trained on every `pactbox-bench` workload with and
 # without gas and through the server, then rebuilt with the profile. Both
 # builds take the same packages, so features unify the same way and every
 # function's profile still matches its code. Needs the `llvm-tools` rustup
@@ -87,62 +87,62 @@ profdata := `rustc --print sysroot` + "/lib/rustlib/" + `rustc -vV | sed -n 's/^
 # A profile-guided `pact` and bench in target/pgo/production.
 pgo:
   rm -rf target/pgo-data target/pgo
-  RUSTFLAGS="-Cprofile-generate=$PWD/target/pgo-data" CARGO_TARGET_DIR=target/pgo-gen cargo build --profile production -p kda-pact-cli -p kda-pact-bench
-  target/pgo-gen/production/kda-pact-bench ours --ops 300
-  target/pgo-gen/production/kda-pact-bench ours --gas table --ops 300
-  target/pgo-gen/production/kda-pact-bench ours-server --ops 300
+  RUSTFLAGS="-Cprofile-generate=$PWD/target/pgo-data" CARGO_TARGET_DIR=target/pgo-gen cargo build --profile production -p pactbox-cli -p pactbox-bench
+  target/pgo-gen/production/pactbox-bench ours --ops 300
+  target/pgo-gen/production/pactbox-bench ours --gas table --ops 300
+  target/pgo-gen/production/pactbox-bench ours-server --ops 300
   {{profdata}} merge -o target/pgo-data/merged.profdata target/pgo-data
   # Named by content, so a compiler cache keyed on the flags cannot hand
   # back objects built with an older profile.
   cp target/pgo-data/merged.profdata target/pgo-data/merged-$(cksum < target/pgo-data/merged.profdata | cut -d' ' -f1).profdata
-  RUSTFLAGS="-Cprofile-use=$(ls $PWD/target/pgo-data/merged-*.profdata)" CARGO_TARGET_DIR=target/pgo cargo build --profile production -p kda-pact-cli -p kda-pact-bench
+  RUSTFLAGS="-Cprofile-use=$(ls $PWD/target/pgo-data/merged-*.profdata)" CARGO_TARGET_DIR=target/pgo cargo build --profile production -p pactbox-cli -p pactbox-bench
 
-# The browser build: `kda-pact-toolchain-wasm` assembled into
-# `@pact-toolbox/toolchain-wasm` (`packages/toolchain/dist/wasm`),
+# The browser build: `pactbox-toolchain-wasm` assembled into
+# `@pactbox/toolchain-wasm` (`packages/toolchain/dist/wasm`),
 # optimised with `wasm-opt -Oz`. Needs `wasm-pack`.
 wasm:
-  wasm-pack build crates/kda-pact-toolchain-wasm --target web --weak-refs --out-dir ../../packages/toolchain/src/wasm --profile wasm --no-pack
+  wasm-pack build crates/pactbox-toolchain-wasm --target web --weak-refs --out-dir ../../packages/toolchain/src/wasm --profile wasm --no-pack
   node packages/toolchain/build.mjs --tsc {{tsc}}
-  @ls -l packages/toolchain/dist/wasm/wasm/kda_pact_toolchain_wasm_bg.wasm | awk '{print "kda_pact_toolchain_wasm_bg.wasm: " $5 " bytes"}'
+  @ls -l packages/toolchain/dist/wasm/wasm/pactbox_toolchain_wasm_bg.wasm | awk '{print "pactbox_toolchain_wasm_bg.wasm: " $5 " bytes"}'
 
 # Cross-compile static Linux aarch64 binaries for the playground's unkernel VM.
 # Needs `rustup target add aarch64-unknown-linux-musl` and `cargo-zigbuild`.
 linux-bins:
-  cargo zigbuild --release --target aarch64-unknown-linux-musl -p kda-pact-cli -p kda-pactup -p kda-chainweb-node
+  cargo zigbuild --release --target aarch64-unknown-linux-musl -p pactbox-cli -p pactbox-up -p pactbox-chainweb-node
 
 # The toolchain, dev-wallet, zk, and evm wasm modules build for wasm32 and pass in Node.
 wasm-check:
-  cargo build --locked --target wasm32-unknown-unknown -p kda-pact-toolchain-wasm -p kda-pact-dev-wallet-wasm -p kda-pact-zk-wasm -p kda-pact-evm-wasm
-  cargo clippy --locked --target wasm32-unknown-unknown -p kda-pact-toolchain-wasm -p kda-pact-dev-wallet-wasm -p kda-pact-zk-wasm -p kda-pact-evm-wasm -- -D warnings
-  wasm-pack test --node crates/kda-pact-toolchain-wasm
-  wasm-pack test --node crates/kda-pact-dev-wallet-wasm
-  wasm-pack test --node crates/kda-pact-zk-wasm
-  wasm-pack test --node crates/kda-pact-evm-wasm
+  cargo build --locked --target wasm32-unknown-unknown -p pactbox-toolchain-wasm -p pactbox-dev-wallet-wasm -p pactbox-zk-wasm -p pactbox-evm-wasm
+  cargo clippy --locked --target wasm32-unknown-unknown -p pactbox-toolchain-wasm -p pactbox-dev-wallet-wasm -p pactbox-zk-wasm -p pactbox-evm-wasm -- -D warnings
+  wasm-pack test --node crates/pactbox-toolchain-wasm
+  wasm-pack test --node crates/pactbox-dev-wallet-wasm
+  wasm-pack test --node crates/pactbox-zk-wasm
+  wasm-pack test --node crates/pactbox-evm-wasm
 
 tsc := env_var_or_default("TSC", "playground/node_modules/.bin/tsc")
-dylib := if os() == "macos" { "libkda_pact_runtime_node.dylib" } else if os() == "windows" { "kda_pact_runtime_node.dll" } else { "libkda_pact_runtime_node.so" }
-toolchain_dylib := if os() == "macos" { "libkda_pact_toolchain_node.dylib" } else if os() == "windows" { "kda_pact_toolchain_node.dll" } else { "libkda_pact_toolchain_node.so" }
+dylib := if os() == "macos" { "libpactbox_runtime_node.dylib" } else if os() == "windows" { "pactbox_runtime_node.dll" } else { "libpactbox_runtime_node.so" }
+toolchain_dylib := if os() == "macos" { "libpactbox_toolchain_node.dylib" } else if os() == "windows" { "pactbox_toolchain_node.dll" } else { "libpactbox_toolchain_node.so" }
 
-# The toolchain pair, `@pact-toolbox/toolchain-wasm` and
-# `@pact-toolbox/toolchain`, built into packages/toolchain/dist from one
+# The toolchain pair, `@pactbox/toolchain-wasm` and
+# `@pactbox/toolchain`, built into packages/toolchain/dist from one
 # TypeScript source. Needs `wasm-pack`.
 toolchain:
-  wasm-pack build crates/kda-pact-toolchain-wasm --target web --weak-refs --out-dir ../../packages/toolchain/src/wasm --profile wasm --no-pack
-  cargo build --locked --release -p kda-pact-toolchain-node
+  wasm-pack build crates/pactbox-toolchain-wasm --target web --weak-refs --out-dir ../../packages/toolchain/src/wasm --profile wasm --no-pack
+  cargo build --locked --release -p pactbox-toolchain-node
   node packages/toolchain/build.mjs --tsc {{tsc}} --addon target/release/{{toolchain_dylib}}
 
-# The standalone development wallet (`@pact-toolbox/dev-wallet`), zero compiler.
+# The standalone development wallet (`@pactbox/dev-wallet`), zero compiler.
 dev-wallet:
-  wasm-pack build crates/kda-pact-dev-wallet-wasm --target web --weak-refs --out-dir ../../packages/dev-wallet/src/wasm --profile wasm --no-pack
+  wasm-pack build crates/pactbox-dev-wallet-wasm --target web --weak-refs --out-dir ../../packages/dev-wallet/src/wasm --profile wasm --no-pack
   node packages/dev-wallet/build.mjs --tsc {{tsc}}
 
 # Wallet core, adapters, and standalone dev-wallet built and tested against both runtimes.
 wallets-check: runtime dev-wallet
   #!/usr/bin/env bash
   set -euo pipefail
-  toolchain='^(kda-pact-(vm|repl|repl-targets|typecheck|codegen|network|project|lsp|fmt|verify|packages|server|wasm|toolchain|target|zk-ir|zk-kadena|target-midnight|zk-wasm|evm-wasm)|kda-chainweb-evm) '
-  if cargo tree --locked -p kda-pact-dev-wallet-wasm -e normal --prefix none --target all | grep -E "$toolchain"; then
-    echo "kda-pact-dev-wallet-wasm depends on the toolchain"; exit 1
+  toolchain='^(pactbox-(vm|repl|repl-targets|typecheck|codegen|network|project|lsp|fmt|verify|packages|server|wasm|toolchain|target|zk-ir|zk-kadena|target-midnight|zk-wasm|evm-wasm)|pactbox-chainweb-evm) '
+  if cargo tree --locked -p pactbox-dev-wallet-wasm -e normal --prefix none --target all | grep -E "$toolchain"; then
+    echo "pactbox-dev-wallet-wasm depends on the toolchain"; exit 1
   fi
   for pkg in wallet wallet-ecko wallet-chainweaver wallet-walletconnect wallet-magic wallet-dev; do
     node "packages/$pkg/build.mjs" --tsc {{tsc}}
@@ -155,7 +155,7 @@ wallets-check: runtime dev-wallet
   node --import ./packages/wallet/test/resolve-workspace.mjs --test packages/wallet-ui/test/wallet-ui.test.mjs packages/react/test/react.test.mjs
 
 # The toolchain pair's gate: one contract suite passing against both
-# `@pact-toolbox/toolchain-wasm` and `@pact-toolbox/toolchain`.
+# `@pactbox/toolchain-wasm` and `@pactbox/toolchain`.
 toolchain-check: toolchain dev-wallet
   #!/usr/bin/env bash
   set -euo pipefail
@@ -163,7 +163,7 @@ toolchain-check: toolchain dev-wallet
     PACT_TOOLCHAIN=packages/toolchain/dist/$package node --test packages/toolchain/test/contract.test.mjs
   done
 
-# The test runner core (`@pact-toolbox/test`) and adapters (`@pact-toolbox/vitest`, `@pact-toolbox/rstest`).
+# The test runner core (`@pactbox/test`) and adapters (`@pactbox/vitest`, `@pactbox/rstest`).
 test-packages-check: runtime toolchain
   #!/usr/bin/env bash
   set -euo pipefail
@@ -172,13 +172,13 @@ test-packages-check: runtime toolchain
   node packages/rstest/build.mjs --tsc {{tsc}}
   node --test packages/test/test/core.test.mjs
 
-# Bundler plugins (`@pact-toolbox/unplugin` for Vite, Rsbuild, Rspack, webpack, Next) and `create-pact-toolbox-app`.
+# Bundler plugins (`@pactbox/unplugin` for Vite, Rsbuild, Rspack, webpack, Next) and `create-pactbox-app`.
 unplugin-check: runtime toolchain
   #!/usr/bin/env bash
   set -euo pipefail
   node packages/unplugin/build.mjs --tsc {{tsc}}
-  node packages/create-pact-toolbox-app/build.mjs
-  node --test packages/unplugin/test/unplugin.test.mjs packages/create-pact-toolbox-app/test/cli.test.mjs
+  node packages/create-pactbox-app/build.mjs
+  node --test packages/unplugin/test/unplugin.test.mjs packages/create-pactbox-app/test/cli.test.mjs
 
 # No development secret key, as hex text or raw bytes, in the runtime pair
 # or in any other built output given; `--project DIR` adds a project's
@@ -191,7 +191,7 @@ secrets-check *args: runtime toolchain
 # packages, built for production by its own bundler (the vanilla one by
 # Rspack and webpack too), and scanned for development secrets. Needs npm
 # registry access, and barq beside the repository for
-# `@pact-toolbox/wallet-ui`, as wallets-check does.
+# `@pactbox/wallet-ui`, as wallets-check does.
 templates-check *templates: runtime toolchain dev-wallet
   #!/usr/bin/env bash
   set -euo pipefail
@@ -203,11 +203,11 @@ templates-check *templates: runtime toolchain dev-wallet
   node packages/unplugin/build.mjs --tsc {{tsc}}
   node packages/unplugin/test/templates-check.mjs {{templates}}
 
-# The runtime pair, `@pact-toolbox/wasm` and `@pact-toolbox/node`, built
+# The runtime pair, `@pactbox/wasm` and `@pactbox/node`, built
 # into packages/runtime/dist from one TypeScript source. Needs `wasm-pack`.
 runtime:
-  wasm-pack build crates/kda-pact-runtime-wasm --target web --weak-refs --out-dir ../../packages/runtime/src/wasm --profile wasm --no-pack
-  cargo build --locked --release -p kda-pact-runtime-node
+  wasm-pack build crates/pactbox-runtime-wasm --target web --weak-refs --out-dir ../../packages/runtime/src/wasm --profile wasm --no-pack
+  cargo build --locked --release -p pactbox-runtime-node
   node packages/runtime/build.mjs --tsc {{tsc}} --addon target/release/{{dylib}}
 
 # The runtime pair's gates: the wasm under its 300 KB gzip budget, no
@@ -216,15 +216,15 @@ runtime:
 runtime-check: runtime
   #!/usr/bin/env bash
   set -euo pipefail
-  size=$(gzip -9c packages/runtime/dist/wasm/wasm/kda_pact_runtime_wasm_bg.wasm | wc -c | tr -d ' ')
-  echo "kda_pact_runtime_wasm_bg.wasm: $size bytes gzipped, budget 307200"
-  toolchain='^(kda-pact-(vm|repl|repl-targets|typecheck|codegen|network|project|lsp|fmt|verify|packages|server|wasm|toolchain|target|zk-ir|zk-kadena|target-midnight|zk-wasm|evm-wasm)|kda-chainweb-evm) '
-  for crate in kda-pact-runtime-wasm kda-pact-runtime-node; do
+  size=$(gzip -9c packages/runtime/dist/wasm/wasm/pactbox_runtime_wasm_bg.wasm | wc -c | tr -d ' ')
+  echo "pactbox_runtime_wasm_bg.wasm: $size bytes gzipped, budget 307200"
+  toolchain='^(pactbox-(vm|repl|repl-targets|typecheck|codegen|network|project|lsp|fmt|verify|packages|server|wasm|toolchain|target|zk-ir|zk-kadena|target-midnight|zk-wasm|evm-wasm)|pactbox-chainweb-evm) '
+  for crate in pactbox-runtime-wasm pactbox-runtime-node; do
     if cargo tree --locked -p "$crate" -e normal --prefix none --target all | grep -E "$toolchain"; then
       echo "$crate depends on the toolchain"; exit 1
     fi
   done
-  cargo build --locked -p kda-pact-cli
+  cargo build --locked -p pactbox-cli
   for package in wasm node; do
     PACT_RUNTIME=packages/runtime/dist/$package PACT_BIN=target/debug/pact node --test packages/runtime/test/contract.test.mjs
   done

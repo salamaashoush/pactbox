@@ -1,13 +1,13 @@
 /**
- * Worker-local active network registry so `virtual:pact-toolbox/network`
+ * Worker-local active network registry so `virtual:pactbox/network`
  * resolves to the leased worker network inside component and app tests without
  * mocking.
  */
 
 import type { NetworkLike, WorkerSession } from "./fixtures.js";
 
-const KEY = Symbol.for("@pact-toolbox/test/activeSession");
-const LISTENERS_KEY = Symbol.for("@pact-toolbox/test/sessionListeners");
+const KEY = Symbol.for("@pactbox/test/activeSession");
+const LISTENERS_KEY = Symbol.for("@pactbox/test/sessionListeners");
 
 type SessionListener = (session: WorkerSession | undefined) => void;
 
@@ -45,7 +45,7 @@ export function getActiveNetwork(): NetworkLike {
   const session = getActiveWorkerSession();
   if (session === undefined) {
     throw new Error(
-      "No active @pact-toolbox/test worker lease. Make sure the test runner plugin (@pact-toolbox/vitest or @pact-toolbox/rstest) is configured.",
+      "No active @pactbox/test worker lease. Make sure the test runner plugin (@pactbox/vitest or @pactbox/rstest) is configured.",
     );
   }
   return session.network;

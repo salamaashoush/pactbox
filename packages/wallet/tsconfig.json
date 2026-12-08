@@ -14,7 +14,7 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": false,
     "paths": {
-      "@pact-toolbox/wasm": ["../runtime/dist/wasm/index.d.ts"]
+      "@pactbox/wasm": ["../runtime/dist/wasm/index.d.ts"]
     }
   },
   "include": ["src/**/*.ts"]

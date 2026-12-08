@@ -1,21 +1,21 @@
-# `@pact-toolbox/wallet-dev`
+# `@pactbox/wallet-dev`
 
-`@pact-toolbox/wallet` adapter and EIP-6963 / `window.kadena` provider wrapper around the standalone `@pact-toolbox/dev-wallet`. Lets local dApps connect and sign with development accounts or encrypted keystore records while verifying every returned signature in Rust.
+`@pactbox/wallet` adapter and EIP-6963 / `window.kadena` provider wrapper around the standalone `@pactbox/dev-wallet`. Lets local dApps connect and sign with development accounts or encrypted keystore records while verifying every returned signature in Rust.
 
 ## Installation
 
 ```bash
-npm install -D @pact-toolbox/wallet-dev @pact-toolbox/dev-wallet @pact-toolbox/wallet
-# or: bun add -D @pact-toolbox/wallet-dev @pact-toolbox/dev-wallet @pact-toolbox/wallet
-# or: pnpm add -D @pact-toolbox/wallet-dev @pact-toolbox/dev-wallet @pact-toolbox/wallet
+npm install -D @pactbox/wallet-dev @pactbox/dev-wallet @pactbox/wallet
+# or: bun add -D @pactbox/wallet-dev @pactbox/dev-wallet @pactbox/wallet
+# or: pnpm add -D @pactbox/wallet-dev @pactbox/dev-wallet @pactbox/wallet
 ```
 
 ## Quick Start
 
 ```ts
-import { DevWallet } from "@pact-toolbox/dev-wallet";
-import { WalletRegistry } from "@pact-toolbox/wallet";
-import { devWalletAdapter, injectDevWalletProvider } from "@pact-toolbox/wallet-dev";
+import { DevWallet } from "@pactbox/dev-wallet";
+import { WalletRegistry } from "@pactbox/wallet";
+import { devWalletAdapter, injectDevWalletProvider } from "@pactbox/wallet-dev";
 
 const devWallet = new DevWallet({ local: "development" });
 await devWallet.holdDevAccounts(devAccounts);
@@ -38,14 +38,14 @@ const detach = injectDevWalletProvider(devWallet, {
 
 | Export | Purpose |
 |---|---|
-| `devWalletAdapter(devWallet, options?)` | Wraps a `DevWallet` instance as a `@pact-toolbox/wallet` `Wallet` (`id: "dev"`, `kind: "embedded"`) |
+| `devWalletAdapter(devWallet, options?)` | Wraps a `DevWallet` instance as a `@pactbox/wallet` `Wallet` (`id: "dev"`, `kind: "embedded"`) |
 | `createDevWalletProvider(devWallet, options?)` | Builds a `DevWalletProvider` (`KadenaProvider` with `isPactDevWallet: true`, connection approval, and per-origin account grants) |
 | `injectDevWalletProvider(devWallet, options?)` | Announces the dev wallet provider via `announceKadenaProvider`, attaches it to a target window, and returns a cleanup function (`() => void`) |
-| `accountsForDevWallet`, `prioritizeAccount` | Converts `DevWallet` accounts to `@pact-toolbox/wallet` `Account` descriptors |
+| `accountsForDevWallet`, `prioritizeAccount` | Converts `DevWallet` accounts to `@pactbox/wallet` `Account` descriptors |
 
 ## Related Packages & Docs
 
 - **Root README:** [`../../README.md`](../../README.md)
 - **SDK Docs:** [`../../site/docs/sdk/wallets.md`](../../site/docs/sdk/wallets.md)
-- **Related:** [`@pact-toolbox/dev-wallet`](../dev-wallet/README.md), [`@pact-toolbox/wallet`](../wallet/README.md), [`@pact-toolbox/wallet-ui`](../wallet-ui/README.md)
+- **Related:** [`@pactbox/dev-wallet`](../dev-wallet/README.md), [`@pactbox/wallet`](../wallet/README.md), [`@pactbox/wallet-ui`](../wallet-ui/README.md)
 - **License:** `BSD-3-Clause`

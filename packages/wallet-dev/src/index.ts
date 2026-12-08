@@ -1,4 +1,4 @@
-import type { DevWallet } from "@pact-toolbox/dev-wallet";
+import type { DevWallet } from "@pactbox/dev-wallet";
 import {
   type Account,
   type NetworkInfo,
@@ -10,7 +10,7 @@ import {
   applyQuicksignResponse,
   makeWalletError,
   resolveRuntime,
-} from "@pact-toolbox/wallet";
+} from "@pactbox/wallet";
 import { accountsForDevWallet } from "./accounts.js";
 
 export interface DevWalletAdapterOptions {
@@ -21,7 +21,7 @@ export interface DevWalletAdapterOptions {
 }
 
 /**
- * Wraps a `@pact-toolbox/dev-wallet` instance as a standard `@pact-toolbox/wallet`
+ * Wraps a `@pactbox/dev-wallet` instance as a standard `@pactbox/wallet`
  * `Wallet` adapter. Every returned signature is still verified in Rust through
  * the runtime's `quicksignResponse`.
  */

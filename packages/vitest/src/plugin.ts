@@ -2,17 +2,17 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { testTarget, testTimeouts } from "@pact-toolbox/toolchain";
+import { testTarget, testTimeouts } from "@pactbox/toolchain";
 import {
   VIRTUAL_DEV_WALLET_ID,
   VIRTUAL_NETWORK_ID,
   renderTestVirtualDevWallet,
   renderTestVirtualNetwork,
-} from "@pact-toolbox/test";
+} from "@pactbox/test";
 
-import { HOST_REGISTRY_KEY, OPTIONS_ENV, type PactToolboxOptions, type PactToolboxProvided } from "./types.js";
+import { HOST_REGISTRY_KEY, OPTIONS_ENV, type PactboxOptions, type PactboxProvided } from "./types.js";
 
-export type { IsolationMode, PactToolboxOptions } from "./types.js";
+export type { IsolationMode, PactboxOptions } from "./types.js";
 
 const RESOLVED_VIRTUAL_NETWORK_ID = `\0${VIRTUAL_NETWORK_ID}`;
 const RESOLVED_VIRTUAL_DEV_WALLET_ID = `\0${VIRTUAL_DEV_WALLET_ID}`;
@@ -20,14 +20,14 @@ const RESOLVED_VIRTUAL_DEV_WALLET_ID = `\0${VIRTUAL_DEV_WALLET_ID}`;
 function hasNodeRuntime(root?: string): boolean {
   if (root !== undefined) {
     try {
-      createRequire(join(root, "package.json")).resolve("@pact-toolbox/node");
+      createRequire(join(root, "package.json")).resolve("@pactbox/node");
       return true;
     } catch {
       // fall through to loader resolution
     }
   }
   try {
-    import.meta.resolve("@pact-toolbox/node");
+    import.meta.resolve("@pactbox/node");
     return true;
   } catch {
     return false;
@@ -37,10 +37,10 @@ function hasNodeRuntime(root?: string): boolean {
 interface HostBox {
   [HOST_REGISTRY_KEY]?: {
     readonly host: {
-      readonly handle: PactToolboxProvided["handle"];
+      readonly handle: PactboxProvided["handle"];
       redeploy(): Promise<{ readonly changedFiles: readonly string[] }>;
     };
-    readonly isolation: PactToolboxProvided["isolation"];
+    readonly isolation: PactboxProvided["isolation"];
     readonly homeNamespace?: string;
     pendingRedeploy?: Promise<unknown>;
   };
@@ -78,19 +78,19 @@ interface ConfigureVitestContext {
  * Vitest / Vite plugin that starts one test-network host in global setup
  * for the target network, leases a network per worker, reverts state
  * between tests where the network takes snapshots, aliases
- * `@pact-toolbox/wasm` to `@pact-toolbox/node` in Node runs, and resolves
- * `virtual:pact-toolbox/network` to the worker's live network. A devnet
+ * `@pactbox/wasm` to `@pactbox/node` in Node runs, and resolves
+ * `virtual:pactbox/network` to the worker's live network. A devnet
  * target is one network every file shares, so files run one at a time.
  */
-export function pactToolbox(options: PactToolboxOptions = {}) {
+export function pactbox(options: PactboxOptions = {}) {
   const globalSetupPath = fileURLToPath(new URL("./global-setup.js", import.meta.url));
   const setupPath = fileURLToPath(new URL("./setup.js", import.meta.url));
 
   return {
-    name: "pact-toolbox-vitest",
+    name: "pactbox-vitest",
     config(userConfig: ViteUserConfig) {
       const root = options.root ?? userConfig.root;
-      const merged: PactToolboxOptions = {
+      const merged: PactboxOptions = {
         ...options,
         ...(root !== undefined && { root }),
         ...testTarget(root ?? process.cwd(), options, process.env),
@@ -104,7 +104,7 @@ export function pactToolbox(options: PactToolboxOptions = {}) {
           ? {
               resolve: {
                 alias: {
-                  "@pact-toolbox/wasm": "@pact-toolbox/node",
+                  "@pactbox/wasm": "@pactbox/node",
                 },
               },
             }
@@ -146,13 +146,13 @@ export function pactToolbox(options: PactToolboxOptions = {}) {
           const prev = current.pendingRedeploy ?? Promise.resolve();
           const provide = (redeployError?: string) => {
             const homeNamespace = current.homeNamespace ?? options.homeNamespace;
-            const provided: PactToolboxProvided = {
+            const provided: PactboxProvided = {
               handle: current.host.handle,
               isolation: current.isolation,
               ...(homeNamespace !== undefined && { homeNamespace }),
               ...(redeployError !== undefined && { redeployError }),
             };
-            ctx.project.provide?.("pactToolbox", provided);
+            ctx.project.provide?.("pactbox", provided);
           };
           const deployed = prev
             .catch(() => {})

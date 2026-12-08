@@ -9,7 +9,7 @@ import {
   applyQuicksignResponse,
   makeWalletError,
   resolveRuntime,
-} from "@pact-toolbox/wallet";
+} from "@pactbox/wallet";
 
 export interface WalletConnectMetadata {
   readonly name: string;

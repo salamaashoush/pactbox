@@ -190,11 +190,11 @@ describe("in-process network, deploy, codegen and dev wallet", () => {
 
     const generated = p.codegen();
     assert.deepEqual(generated.errors, []);
-    assert.ok(generated.files["todos.ts"].includes("@pact-toolbox/wasm"));
+    assert.ok(generated.files["todos.ts"].includes("@pactbox/wasm"));
     assert.ok(generated.files["index.ts"].includes("export { todos }"));
 
     const nodeGen = p.codegen({ runtime: "node" });
-    assert.ok(nodeGen.files["todos.ts"].includes("@pact-toolbox/node"));
+    assert.ok(nodeGen.files["todos.ts"].includes("@pactbox/node"));
 
     p.resetNetwork();
     assert.equal(p.describe(0, "todos.todos"), null);

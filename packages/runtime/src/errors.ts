@@ -1,8 +1,8 @@
 // The errors the runtime throws, one class per tag the Rust side gives
-// (`kda-pact-bindings`' `ErrorTag`), each keeping the node's or wallet's own
+// (`pactbox-bindings`' `ErrorTag`), each keeping the node's or wallet's own
 // text.
 
-export class PactToolboxError extends Error {
+export class PactboxError extends Error {
   /** The HTTP status, URL and body of a node's answer, where there was one. */
   declare readonly status?: number;
   declare readonly url?: string;
@@ -18,23 +18,23 @@ export class PactToolboxError extends Error {
 }
 
 /** The node refused the command before running it. */
-export class CommandRefused extends PactToolboxError {}
+export class CommandRefused extends PactboxError {}
 /** A node answered with another status. */
-export class HttpError extends PactToolboxError {}
+export class HttpError extends PactboxError {}
 /** Still refused for rate after every attempt. */
-export class Throttled extends PactToolboxError {}
+export class Throttled extends PactboxError {}
 /** The request could not be sent or answered. */
-export class NetworkError extends PactToolboxError {}
+export class NetworkError extends PactboxError {}
 /** No result before the deadline. */
-export class Timeout extends PactToolboxError {}
+export class Timeout extends PactboxError {}
 /** A signature that does not verify, naming its key. */
-export class SignatureError extends PactToolboxError {}
+export class SignatureError extends PactboxError {}
 /** A wallet's refusal or failure, with its text. */
-export class WalletError extends PactToolboxError {}
+export class WalletError extends PactboxError {}
 /** An argument that is not what the call takes. */
-export class ValueError extends PactToolboxError {}
+export class ValueError extends PactboxError {}
 /** The command ran and failed; thrown only by helpers that return a value, with its `result`. */
-export class PactFailure extends PactToolboxError {
+export class PactFailure extends PactboxError {
   declare readonly result?: unknown;
 }
 
@@ -54,7 +54,7 @@ const classes = {
 export function translate(e: unknown): unknown {
   if (!(e instanceof Error) || !("tag" in e)) return e;
   const { tag, message, stack: _stack, ...fields } = e as Error & { tag: keyof typeof classes };
-  const Class = classes[tag] ?? PactToolboxError;
+  const Class = classes[tag] ?? PactboxError;
   return new Class(message, fields, { cause: e });
 }
 

@@ -1,12 +1,12 @@
-import { pactMatchers } from "@pact-toolbox/test";
+import { pactMatchers } from "@pactbox/test";
 import { beforeAll, beforeEach, expect, inject } from "vitest";
 
 import { ensureWorkerSession } from "./session.js";
-import type { PactToolboxProvided } from "./types.js";
+import type { PactboxProvided } from "./types.js";
 
 expect.extend(pactMatchers as Record<string, (...args: unknown[]) => { pass: boolean; message: () => string }>);
 
-const provided = inject("pactToolbox") as PactToolboxProvided | undefined;
+const provided = inject("pactbox") as PactboxProvided | undefined;
 
 if (provided?.redeployError !== undefined) {
   const why = provided.redeployError;
@@ -32,7 +32,7 @@ if (provided?.redeployError !== undefined) {
     beforeEach(async ({ task }) => {
       if (task.concurrent) {
         throw new Error(
-          `test.concurrent is not allowed with isolation: "test" (test "${task.name}"); set isolation: "file" or "none" in pactToolbox() to run tests concurrently against one worker network.`,
+          `test.concurrent is not allowed with isolation: "test" (test "${task.name}"); set isolation: "file" or "none" in pactbox() to run tests concurrently against one worker network.`,
         );
       }
       const session = await ensureWorkerSession(false);

@@ -78,16 +78,16 @@ import {
   targetOf,
 } from "../views/NetworkPicker.tsx";
 import { CONSOLE_URI } from "./console.ts";
-import { DevWallet, type HeldKey } from "@pact-toolbox/dev-wallet";
+import { DevWallet, type HeldKey } from "@pactbox/dev-wallet";
 import {
   type DevWalletConnection,
   type DevWalletProvider,
   type DevWalletSignRequest,
   createDevWalletProvider,
   devWalletAdapter,
-} from "@pact-toolbox/wallet-dev";
-import type { Wallet } from "@pact-toolbox/wallet";
-import * as wasmRuntime from "@pact-toolbox/wasm";
+} from "@pactbox/wallet-dev";
+import type { Wallet } from "@pactbox/wallet";
+import * as wasmRuntime from "@pactbox/wasm";
 import {
   FUND_AMOUNT,
   type WalletFundRequest,
@@ -96,7 +96,7 @@ import {
   approveSigning,
   requestConnection,
   requestUnlock,
-} from "@pact-toolbox/wallet-ui/dev";
+} from "@pactbox/wallet-ui/dev";
 import {
   type ExternalWalletId,
   type ExternalWalletSession,
@@ -344,7 +344,7 @@ export function pactDomain(
       } catch {
         // A package.json mid-edit names no runner; the build reports it.
       }
-      return "@pact-toolbox/rstest" in named && !("@pact-toolbox/vitest" in named) ? "rstest" : "vitest";
+      return "@pactbox/rstest" in named && !("@pactbox/vitest" in named) ? "rstest" : "vitest";
     },
     wallet: () => ({
       network: walletNetworkOf(target(), chain()),

@@ -1,4 +1,4 @@
-import { pactMatchers } from "@pact-toolbox/test";
+import { pactMatchers } from "@pactbox/test";
 import { beforeAll, beforeEach, expect } from "@rstest/core";
 
 import { ensureWorkerSession, readProvidedHostEnv } from "./session.js";
@@ -26,7 +26,7 @@ if (provided !== undefined) {
     beforeEach(async ({ task }) => {
       if (task?.concurrent) {
         throw new Error(
-          `test.concurrent is not allowed with isolation: "test" (test "${task.name ?? "<unnamed>"}"); set isolation: "file" or "none" in withPactToolbox() to share one worker network concurrently.`,
+          `test.concurrent is not allowed with isolation: "test" (test "${task.name ?? "<unnamed>"}"); set isolation: "file" or "none" in withPactbox() to share one worker network concurrently.`,
         );
       }
       const session = await ensureWorkerSession(false);

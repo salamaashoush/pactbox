@@ -42,8 +42,8 @@ import { NetworkPicker, targetTone } from "./views/NetworkPicker.tsx";
 import { PACT_PAIRS, PACT_STARTERS, isPactComplete } from "./pact/console.ts";
 import { WalletPicker } from "./views/WalletPicker.tsx";
 import { pactPreviewAdapter } from "./preview/adapter.ts";
-import { pactToolboxPackages } from "./preview/packages.ts";
-import { WalletView } from "@pact-toolbox/wallet-ui/dev";
+import { pactboxPackages } from "./preview/packages.ts";
+import { WalletView } from "@pactbox/wallet-ui/dev";
 import { remoteCall } from "./pact/remote.ts";
 import { TransactionDetail } from "./views/TransactionDetail.tsx";
 import { ModulesView } from "./views/ModulesView.tsx";
@@ -214,7 +214,7 @@ function Playground() {
         },
         PREVIEW_ORIGIN,
       ),
-      npm: async () => ({ packages: await pactToolboxPackages() }),
+      npm: async () => ({ packages: await pactboxPackages() }),
     },
     settings,
     onOpen: (project) => pact.opened(project),
@@ -521,8 +521,8 @@ function Playground() {
 
   return (
     <playground.App
-      brand={{ mark: <PactMark />, title: "Pact" }}
-      aria-label="Pact playground"
+      brand={{ mark: <PactMark />, title: "PactBox" }}
+      aria-label="PactBox playground"
       views={views}
       panels={panels()}
       editors={editors}

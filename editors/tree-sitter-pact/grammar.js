@@ -1,6 +1,6 @@
 /**
  * Tree-sitter grammar for Pact, used only by editors for highlighting,
- * indentation and outline. The compiler's parser is crates/kda-pact-syntax.
+ * indentation and outline. The compiler's parser is crates/pactbox-syntax.
  *
  * The grammar is deliberately permissive: everything is an s-expression,
  * and only the forms an outline or highlighter needs to name (definitions,

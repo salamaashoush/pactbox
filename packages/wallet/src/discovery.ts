@@ -117,7 +117,7 @@ interface ProviderNetworkResult {
 
 /**
  * Wraps any standard `KadenaProviderDetail` (announced via
- * `kadena:announceProvider`) as a `@pact-toolbox/wallet` `Wallet` adapter with
+ * `kadena:announceProvider`) as a `@pactbox/wallet` `Wallet` adapter with
  * Rust KIP-15 signature verification.
  */
 export function providerToWallet(

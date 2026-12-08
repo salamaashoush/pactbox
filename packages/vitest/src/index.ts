@@ -10,4 +10,4 @@ export {
   pactMatchers,
   test,
 } from "./test.js";
-export type { IsolationMode, PactToolboxOptions, PactToolboxProvided } from "./types.js";
+export type { IsolationMode, PactboxOptions, PactboxProvided } from "./types.js";

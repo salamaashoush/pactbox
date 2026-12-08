@@ -1,4 +1,4 @@
-// Builds `@pact-toolbox/rstest` into `packages/rstest/dist` at the workspace version.
+// Builds `@pactbox/rstest` into `packages/rstest/dist` at the workspace version.
 //
 //   node build.mjs --tsc <tsc>
 
@@ -32,7 +32,7 @@ writeFileSync(
   join(dist, "package.json"),
   `${JSON.stringify(
     {
-      name: "@pact-toolbox/rstest",
+      name: "@pactbox/rstest",
       description: "Rstest preset, fixtures and matchers for Kadena Pact contracts and apps",
       version,
       type: "module",
@@ -40,12 +40,12 @@ writeFileSync(
       license: "BSD-3-Clause",
       repository: {
         type: "git",
-        url: "git+https://github.com/salamaashoush/kadena-rs.git",
+        url: "git+https://github.com/salamaashoush/pactbox.git",
         directory: "packages/rstest",
       },
-      homepage: "https://salamaashoush.github.io/kadena-rs/",
+      homepage: "https://salamaashoush.github.io/pactbox/",
       bugs: {
-        url: "https://github.com/salamaashoush/kadena-rs/issues",
+        url: "https://github.com/salamaashoush/pactbox/issues",
       },
       exports: {
         ".": { types: "./index.d.ts", default: "./index.js" },
@@ -56,10 +56,10 @@ writeFileSync(
         "./package.json": "./package.json",
       },
       dependencies: {
-        "@pact-toolbox/test": `^${version}`,
+        "@pactbox/test": `^${version}`,
       },
       peerDependencies: {
-        "@pact-toolbox/toolchain": `^${version}`,
+        "@pactbox/toolchain": `^${version}`,
         "@rstest/core": ">=0.12.0 || >=1.0.0-beta.1",
       },
     },

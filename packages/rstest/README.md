@@ -1,16 +1,16 @@
-# `@pact-toolbox/rstest`
+# `@pactbox/rstest`
 
-Rstest config preset (`withPactToolbox`), isolated per-worker Pact fixtures (`network`, `client`, `accounts`, `time`, `snapshot`), virtual module resolution, and Pact command result matchers (`toSucceed`, `toFail`, `toEmit`) for `@rstest/core`.
+Rstest config preset (`withPactbox`), isolated per-worker Pact fixtures (`network`, `client`, `accounts`, `time`, `snapshot`), virtual module resolution, and Pact command result matchers (`toSucceed`, `toFail`, `toEmit`) for `@rstest/core`.
 
 ## Installation
 
 ```bash
-npm install -D @pact-toolbox/rstest @pact-toolbox/toolchain @pact-toolbox/node @rstest/core
-# or: bun add -D @pact-toolbox/rstest @pact-toolbox/toolchain @pact-toolbox/node @rstest/core
-# or: pnpm add -D @pact-toolbox/rstest @pact-toolbox/toolchain @pact-toolbox/node @rstest/core
+npm install -D @pactbox/rstest @pactbox/toolchain @pactbox/node @rstest/core
+# or: bun add -D @pactbox/rstest @pactbox/toolchain @pactbox/node @rstest/core
+# or: pnpm add -D @pactbox/rstest @pactbox/toolchain @pactbox/node @rstest/core
 ```
 
-Requires peer dependencies `@pact-toolbox/toolchain` and `@rstest/core >= 0.12.0 || >= 1.0.0-beta.1`.
+Requires peer dependencies `@pactbox/toolchain` and `@rstest/core >= 0.12.0 || >= 1.0.0-beta.1`.
 
 ## Quick Start
 
@@ -18,18 +18,18 @@ Requires peer dependencies `@pact-toolbox/toolchain` and `@rstest/core >= 0.12.0
 
 ```ts
 import { defineConfig } from "@rstest/core";
-import { withPactToolbox } from "@pact-toolbox/rstest/preset";
+import { withPactbox } from "@pactbox/rstest/preset";
 
 export default defineConfig({
-  extends: withPactToolbox(),
+  extends: withPactbox(),
 });
 ```
 
 ### 2. Write Contract Tests
 
 ```ts
-import { describe, expect, test } from "@pact-toolbox/rstest";
-import { exec } from "@pact-toolbox/node";
+import { describe, expect, test } from "@pactbox/rstest";
+import { exec } from "@pactbox/node";
 
 describe("coin", () => {
   test("reads dev account balance", async ({ client, network, accounts }) => {
@@ -48,12 +48,12 @@ describe("coin", () => {
 
 | Subpath | Export(s) | Purpose |
 |---|---|---|
-| `@pact-toolbox/rstest` | `test`, `it`, `describe`, `expect`, `beforeAll`, `afterAll`, `beforeEach`, `afterEach`, `defineFixture`, `pactMatchers` | Extended Rstest `test` with Pact fixtures & matchers (`toSucceed`, `toFail`, `toEmit`) |
-| `@pact-toolbox/rstest/preset` | `withPactToolbox(options?)` | Rstest config preset wiring `globalSetup`, `setupFiles`, `@pact-toolbox/wasm` → `@pact-toolbox/node` aliasing, and `virtual:pact-toolbox/network` |
-| `@pact-toolbox/rstest/client` | Ambient `.d.ts` | Virtual module types for tests |
-| `@pact-toolbox/rstest/global-setup` / `./setup` | Runner hooks | Automatically wired by `withPactToolbox()` |
+| `@pactbox/rstest` | `test`, `it`, `describe`, `expect`, `beforeAll`, `afterAll`, `beforeEach`, `afterEach`, `defineFixture`, `pactMatchers` | Extended Rstest `test` with Pact fixtures & matchers (`toSucceed`, `toFail`, `toEmit`) |
+| `@pactbox/rstest/preset` | `withPactbox(options?)` | Rstest config preset wiring `globalSetup`, `setupFiles`, `@pactbox/wasm` → `@pactbox/node` aliasing, and `virtual:pactbox/network` |
+| `@pactbox/rstest/client` | Ambient `.d.ts` | Virtual module types for tests |
+| `@pactbox/rstest/global-setup` / `./setup` | Runner hooks | Automatically wired by `withPactbox()` |
 
-### `PactToolboxRstestOptions`
+### `PactboxRstestOptions`
 
 | Option | Default | Description |
 |---|---|---|
@@ -68,5 +68,5 @@ describe("coin", () => {
 
 - **Root README:** [`../../README.md`](../../README.md)
 - **SDK Docs:** [`../../site/docs/sdk/testing-sdk.md`](../../site/docs/sdk/testing-sdk.md)
-- **Related:** [`@pact-toolbox/test`](../test/README.md), [`@pact-toolbox/vitest`](../vitest/README.md), [`@pact-toolbox/unplugin`](../unplugin/README.md)
+- **Related:** [`@pactbox/test`](../test/README.md), [`@pactbox/vitest`](../vitest/README.md), [`@pactbox/unplugin`](../unplugin/README.md)
 - **License:** `BSD-3-Clause`

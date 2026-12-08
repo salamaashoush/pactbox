@@ -1,5 +1,5 @@
 import type { InspectedValue } from "@barqjs/arc";
-import type { RawInspected } from "@pact-toolbox/dev-wallet";
+import type { RawInspected } from "@pactbox/dev-wallet";
 
 /** Converts Rust's `RawInspected` payload description into `@barqjs/arc`'s `InspectedValue` (`bigint` integers). */
 export function inspectedOf(raw: RawInspected): InspectedValue {

@@ -15,10 +15,10 @@
     "skipLibCheck": true,
     "paths": {
       "react": ["./types/react.d.ts"],
-      "@pact-toolbox/wasm": ["../runtime/dist/wasm/index.d.ts"],
-      "@pact-toolbox/dev-wallet": ["../dev-wallet/dist/index.d.ts"],
-      "@pact-toolbox/wallet": ["../wallet/dist/index.d.ts"],
-      "@pact-toolbox/wallet-ui": ["../wallet-ui/dist/index.d.ts"]
+      "@pactbox/wasm": ["../runtime/dist/wasm/index.d.ts"],
+      "@pactbox/dev-wallet": ["../dev-wallet/dist/index.d.ts"],
+      "@pactbox/wallet": ["../wallet/dist/index.d.ts"],
+      "@pactbox/wallet-ui": ["../wallet-ui/dist/index.d.ts"]
     }
   },
   "include": ["src/**/*.ts"]

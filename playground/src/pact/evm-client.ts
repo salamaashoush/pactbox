@@ -2,7 +2,7 @@
  * Lazy browser & HTTP EIP-1193 client for Kadena Chainweb Revolution EVM chains
  * (`evm-development` / `evm-testnet`, Chainweb chains 20..24).
  *
- * Browser simulation loads the isolated optional `kda-pact-evm-wasm` bundle on
+ * Browser simulation loads the isolated optional `pactbox-evm-wasm` bundle on
  * demand so Pact-only sessions never fetch EVM/alloy WASM bytes (Decision D7/D10).
  * Compatible with viem's `custom(provider)` transport and EIP-1193 wallets.
  */
@@ -77,7 +77,7 @@ interface OptionalEvmWasmModule {
   EvmSimulator?: new (network: string, chainId: number) => EvmWasmSimulatorHandle;
 }
 
-const EVM_WASM_SPECIFIERS = ["/evm-wasm/kda_pact_evm_wasm.js", "@pact-toolbox/evm-wasm"] as const;
+const EVM_WASM_SPECIFIERS = ["/evm-wasm/pactbox_evm_wasm.js", "@pactbox/evm-wasm"] as const;
 
 let wasmProbePromise: Promise<OptionalEvmWasmModule | null> | undefined;
 
@@ -95,7 +95,7 @@ export function evmChainMeta(network: EvmNetworkName, chainwebChainId: number): 
 }
 
 /**
- * Wraps an `EvmWasmSimulatorHandle` (from `kda-pact-evm-wasm`) as an EIP-1193
+ * Wraps an `EvmWasmSimulatorHandle` (from `pactbox-evm-wasm`) as an EIP-1193
  * provider compatible with viem's `custom(provider)` transport.
  */
 export function wrapEvmSimulator(
@@ -145,7 +145,7 @@ export function wrapEvmSimulator(
 }
 
 /**
- * Lazily loads the optional isolated `kda-pact-evm-wasm` bundle if present.
+ * Lazily loads the optional isolated `pactbox-evm-wasm` bundle if present.
  */
 export async function probeEvmWasm(): Promise<OptionalEvmWasmModule | null> {
   if (wasmProbePromise !== undefined) return wasmProbePromise;
@@ -170,7 +170,7 @@ export async function probeEvmWasm(): Promise<OptionalEvmWasmModule | null> {
 
 /**
  * Creates a lazy-loaded in-browser EVM simulator provider for `network` and
- * `chainwebChainId` (20..24), or `null` if `kda-pact-evm-wasm` is not built.
+ * `chainwebChainId` (20..24), or `null` if `pactbox-evm-wasm` is not built.
  */
 export async function createEvmWasmProvider(
   network: EvmNetworkName,

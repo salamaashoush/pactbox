@@ -2,7 +2,7 @@ import { type Page, expect } from "@ferridriver/test";
 
 import { BUDGET, type Census, census } from "../../../barq/packages/arc-gallery/visual/census.ts";
 
-const ROOT = "[aria-label='Pact playground']";
+const ROOT = "[aria-label='PactBox playground']";
 
 /**
  * Until two readings of every element's place and size, a quarter second

@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const distDir = join(here, "../dist");
 
-describe("@pact-toolbox/wallet-ui framework-agnostic bundle", () => {
+describe("@pactbox/wallet-ui framework-agnostic bundle", () => {
   it("emits index.js, dev.js, their declarations, and package.json", () => {
     for (const file of ["index.js", "index.d.ts", "dev.js", "dev.d.ts", "package.json"]) {
       const full = join(distDir, file);
@@ -42,7 +42,7 @@ describe("@pact-toolbox/wallet-ui framework-agnostic bundle", () => {
   });
 
   it("exports the Shadow DOM mounters and Custom Elements registrar from the production entry", async () => {
-    const mod = await import("@pact-toolbox/wallet-ui");
+    const mod = await import("@pactbox/wallet-ui");
     assert.equal(typeof mod.mountConnectDialog, "function");
     assert.equal(typeof mod.mountConnectButton, "function");
     assert.equal(mod.mountAccountPicker, undefined);
@@ -51,16 +51,16 @@ describe("@pact-toolbox/wallet-ui framework-agnostic bundle", () => {
   });
 
   it("keeps the development wallet out of the production entry", async () => {
-    const mod = await import("@pact-toolbox/wallet-ui");
+    const mod = await import("@pactbox/wallet-ui");
     assert.equal(mod.mountDevWallet, undefined);
     assert.equal(mod.approveSigning, undefined);
     const source = readFileSync(join(distDir, "index.js"), "utf8");
-    assert.doesNotMatch(source, /@pact-toolbox\/dev-wallet/);
+    assert.doesNotMatch(source, /@pactbox\/dev-wallet/);
     assert.doesNotMatch(readFileSync(join(distDir, "index.d.ts"), "utf8"), /dev-wallet|@barqjs/);
   });
 
   it("exports the dev wallet panel, approval and unlock helpers from ./dev", async () => {
-    const mod = await import("@pact-toolbox/wallet-ui/dev");
+    const mod = await import("@pactbox/wallet-ui/dev");
     assert.equal(typeof mod.mountDevWallet, "function");
     assert.equal(typeof mod.registerDevWalletElement, "function");
     assert.equal(typeof mod.approveSigning, "function");
@@ -71,7 +71,7 @@ describe("@pact-toolbox/wallet-ui framework-agnostic bundle", () => {
   });
 
   it("resolves theme presets and a preset with overrides", async () => {
-    const mod = await import("@pact-toolbox/wallet-ui");
+    const mod = await import("@pactbox/wallet-ui");
     for (const name of ["default", "midnight", "kadena", "emerald", "violet", "minimal"]) {
       assert.ok(mod.WALLET_THEME_PRESETS[name], `missing preset ${name}`);
       assert.equal(mod.createWalletTheme(name).preset, name);

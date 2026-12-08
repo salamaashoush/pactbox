@@ -7,7 +7,7 @@ import {
   defineFixture,
   pactMatchers,
   unavailableFixture,
-} from "@pact-toolbox/test";
+} from "@pactbox/test";
 import {
   type TestAPIs,
   afterAll,

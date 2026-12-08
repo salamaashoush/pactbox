@@ -1,13 +1,13 @@
 /**
- * External Kadena wallets (`@pact-toolbox/wallet-ecko`,
- * `@pact-toolbox/wallet-chainweaver`) for Deploy, Module Send, and Transfer
+ * External Kadena wallets (`@pactbox/wallet-ecko`,
+ * `@pactbox/wallet-chainweaver`) for Deploy, Module Send, and Transfer
  * on `testnet06`, `mainnet01`, and custom Chainweb networks.
  */
 
-import type { Account, Wallet } from "@pact-toolbox/wallet";
-import { chainweaverWallet } from "@pact-toolbox/wallet-chainweaver";
-import { eckoWallet } from "@pact-toolbox/wallet-ecko";
-import * as wasmRuntime from "@pact-toolbox/wasm";
+import type { Account, Wallet } from "@pactbox/wallet";
+import { chainweaverWallet } from "@pactbox/wallet-chainweaver";
+import { eckoWallet } from "@pactbox/wallet-ecko";
+import * as wasmRuntime from "@pactbox/wasm";
 
 export type ExternalWalletId = "ecko" | "chainweaver";
 
@@ -19,7 +19,7 @@ export interface ExternalWalletSession {
   readonly accounts: readonly Account[];
 }
 
-/** Creates an external wallet adapter wired to `@pact-toolbox/wasm`'s Rust runtime. */
+/** Creates an external wallet adapter wired to `@pactbox/wasm`'s Rust runtime. */
 export function createExternalWallet(id: ExternalWalletId): Wallet {
   if (id === "ecko") {
     return eckoWallet({ runtime: wasmRuntime });

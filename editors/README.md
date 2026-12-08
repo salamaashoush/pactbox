@@ -6,7 +6,7 @@ formatting, inlay hints and code lenses. Install it first, from the
 repository root:
 
 ```sh
-cargo install --path crates/kda-pact-cli
+cargo install --path crates/pactbox-cli
 ```
 
 ## VS Code
@@ -64,12 +64,12 @@ tree-sitter grammar only cover what is there before the server answers.
 
 [tree-sitter-pact](tree-sitter-pact/README.md) is the grammar Zed uses for
 highlighting, indentation, outline, text objects and run buttons. It is
-editor integration only; the compiler's parser is `crates/kda-pact-syntax`.
+editor integration only; the compiler's parser is `crates/pactbox-syntax`.
 
 ## Release assets
 
 The Zed extension downloads `pact` from the latest non-prerelease GitHub
-release of `salamaashoush/kadena-rs` when it is neither configured nor on
+release of `salamaashoush/pactbox` when it is neither configured nor on
 `PATH`. A release must carry one archive per platform, named
 `pact-<target>.<ext>`, with the binary at the archive's root:
 

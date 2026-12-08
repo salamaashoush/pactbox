@@ -2,12 +2,12 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 
-import { type ProjectInfo, projectInfo } from "@pact-toolbox/toolchain";
+import { type ProjectInfo, projectInfo } from "@pactbox/toolchain";
 
 import { type OutputFile, scanOutputsForDevSecrets } from "./scan.js";
 import { type DevSession, ensureDevSession } from "./session.js";
 import {
-  type PactToolboxPluginOptions,
+  type PactboxPluginOptions,
   VIRTUAL_DEV_WALLET_ID,
   VIRTUAL_NETWORK_ID,
 } from "./types.js";
@@ -57,18 +57,18 @@ export interface CompilerPlugin {
   apply(compiler: CompilerLike): void;
 }
 
-/** Returns true when `@pact-toolbox/node` is resolvable from `root` or the current process. */
+/** Returns true when `@pactbox/node` is resolvable from `root` or the current process. */
 export function canResolveNodeRuntime(root?: string): boolean {
   if (root !== undefined) {
     try {
-      createRequire(join(root, "package.json")).resolve("@pact-toolbox/node");
+      createRequire(join(root, "package.json")).resolve("@pactbox/node");
       return true;
     } catch {
       // fall through to loader resolution
     }
   }
   try {
-    import.meta.resolve("@pact-toolbox/node");
+    import.meta.resolve("@pactbox/node");
     return true;
   } catch {
     return false;
@@ -102,7 +102,7 @@ export function writeGeneratedVirtuals(
   project: ProjectInfo,
   subdir: string,
   mode: "dev" | "prod",
-  options: PactToolboxPluginOptions,
+  options: PactboxPluginOptions,
   devJson = mode === "dev" ? readDevJson(project.root) : null,
 ): { networkPath: string; devWalletPath: string } {
   const dir = join(project.root, ".pact", subdir);
@@ -187,22 +187,22 @@ function injectEntry(entry: unknown, devWalletPath: string): unknown {
 }
 
 /**
- * Shared compiler plugin used by `@pact-toolbox/unplugin/rspack` and
- * `@pact-toolbox/unplugin/webpack`.
+ * Shared compiler plugin used by `@pactbox/unplugin/rspack` and
+ * `@pactbox/unplugin/webpack`.
  *
  * Decides dev vs prod strictly from `compiler.options.mode === "development"`,
  * never from `NODE_ENV`.
  */
 export function createCompilerPlugin(
   bundler: "rspack" | "webpack",
-  options: PactToolboxPluginOptions = {},
+  options: PactboxPluginOptions = {},
 ): CompilerPlugin {
   let session: DevSession | null = null;
   let startedWatch = false;
   let unsubDeployed: (() => void) | null = null;
 
   return {
-    name: `pact-toolbox:${bundler}`,
+    name: `pactbox:${bundler}`,
 
     apply(compiler) {
       const root = options.root ?? compiler.context ?? process.cwd();
@@ -225,7 +225,7 @@ export function createCompilerPlugin(
         ) {
           compiler.options.resolve.alias = {};
         }
-        compiler.options.resolve.alias["@pact-toolbox/wasm"] = "@pact-toolbox/node";
+        compiler.options.resolve.alias["@pactbox/wasm"] = "@pactbox/node";
       }
 
       // Prepend dev wallet to browser entries (string, array, descriptor map, or dynamic function).
@@ -233,7 +233,7 @@ export function createCompilerPlugin(
         compiler.options.entry = injectEntry(compiler.options.entry, devWalletPath);
       }
 
-      compiler.hooks.watchRun?.tapPromise(`pact-toolbox:${bundler}`, async () => {
+      compiler.hooks.watchRun?.tapPromise(`pactbox:${bundler}`, async () => {
         if (!isDev) return;
         if (!startedWatch) {
           startedWatch = true;
@@ -250,11 +250,11 @@ export function createCompilerPlugin(
         }
       });
 
-      compiler.hooks.beforeRun?.tapPromise(`pact-toolbox:${bundler}`, async () => {
+      compiler.hooks.beforeRun?.tapPromise(`pactbox:${bundler}`, async () => {
         writeGeneratedVirtuals(project, bundler, mode, options);
       });
 
-      compiler.hooks.watchClose?.tap(`pact-toolbox:${bundler}`, () => {
+      compiler.hooks.watchClose?.tap(`pactbox:${bundler}`, () => {
         unsubDeployed?.();
         unsubDeployed = null;
         startedWatch = false;
@@ -264,7 +264,7 @@ export function createCompilerPlugin(
         }
       });
 
-      compiler.hooks.shutdown?.tapPromise(`pact-toolbox:${bundler}`, async () => {
+      compiler.hooks.shutdown?.tapPromise(`pactbox:${bundler}`, async () => {
         unsubDeployed?.();
         unsubDeployed = null;
         startedWatch = false;
@@ -276,7 +276,7 @@ export function createCompilerPlugin(
 
       // Production secret scan over every emitted asset (PROCESS_ASSETS_STAGE_REPORT = 5000).
       if (!isDev) {
-        createSecretScanPlugin(`pact-toolbox:${bundler}:scan`, project.devSecrets).apply(compiler);
+        createSecretScanPlugin(`pactbox:${bundler}:scan`, project.devSecrets).apply(compiler);
       }
     },
   };

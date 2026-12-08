@@ -36,4 +36,4 @@ export async function findPact(configured: string): Promise<string | undefined> 
   return undefined;
 }
 
-export const INSTALL_COMMAND = 'cargo install --locked --git https://github.com/salamaashoush/kadena-rs kda-pact-cli';
+export const INSTALL_COMMAND = 'cargo install --locked --git https://github.com/salamaashoush/pactbox pactbox-cli';

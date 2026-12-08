@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { Account, Wallet } from "@pact-toolbox/wallet";
+import type { Account, Wallet } from "@pactbox/wallet";
 import type {
   ConnectButtonProps as WalletButtonProps,
   ConnectDialogProps,
@@ -17,16 +17,16 @@ import type {
   WalletThemePresetName,
   WalletUiBranding,
   WalletUiTheme,
-} from "@pact-toolbox/wallet-ui";
+} from "@pactbox/wallet-ui";
 
 import { usePact } from "./context.js";
 import { useAccount, useBalance } from "./hooks.js";
 
-let walletUiPromise: Promise<typeof import("@pact-toolbox/wallet-ui")> | null = null;
+let walletUiPromise: Promise<typeof import("@pactbox/wallet-ui")> | null = null;
 
-function loadWalletUi(): Promise<typeof import("@pact-toolbox/wallet-ui")> {
+function loadWalletUi(): Promise<typeof import("@pactbox/wallet-ui")> {
   if (walletUiPromise === null) {
-    walletUiPromise = import("@pact-toolbox/wallet-ui");
+    walletUiPromise = import("@pactbox/wallet-ui");
   }
   return walletUiPromise;
 }
@@ -42,7 +42,7 @@ export interface ConnectModalProps {
 }
 
 /**
- * Declarative React wrapper around `@pact-toolbox/wallet-ui`'s themed
+ * Declarative React wrapper around `@pactbox/wallet-ui`'s themed
  * `ConnectDialog` (Shadow DOM isolated, inherits `registry`, `network`, `theme`,
  * and `branding` from `<PactProvider>`).
  */
@@ -147,7 +147,7 @@ export interface ConnectButtonProps {
 /**
  * Drop-in declarative React wallet connect & account switcher button.
  *
- * - Without `children`: renders `@pact-toolbox/wallet-ui`'s themed Shadow DOM
+ * - Without `children`: renders `@pactbox/wallet-ui`'s themed Shadow DOM
  *   `ConnectButton` + `ConnectDialog` with live balance automatically fetched
  *   via `useBalance()`.
  * - With a `children` render prop: lets you render any custom React button UI

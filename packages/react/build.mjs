@@ -1,4 +1,4 @@
-// Builds `@pact-toolbox/react` into `packages/react/dist` at the workspace version.
+// Builds `@pactbox/react` into `packages/react/dist` at the workspace version.
 
 import { execFileSync } from "node:child_process";
 import { cpSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -24,7 +24,7 @@ writeFileSync(
   join(dist, "package.json"),
   `${JSON.stringify(
     {
-      name: "@pact-toolbox/react",
+      name: "@pactbox/react",
       description: "Declarative React provider, hooks, and wallet UI components for Kadena & Pact 5",
       version,
       type: "module",
@@ -32,21 +32,21 @@ writeFileSync(
       license: "BSD-3-Clause",
       repository: {
         type: "git",
-        url: "git+https://github.com/salamaashoush/kadena-rs.git",
+        url: "git+https://github.com/salamaashoush/pactbox.git",
         directory: "packages/react",
       },
-      homepage: "https://salamaashoush.github.io/kadena-rs/",
+      homepage: "https://salamaashoush.github.io/pactbox/",
       bugs: {
-        url: "https://github.com/salamaashoush/kadena-rs/issues",
+        url: "https://github.com/salamaashoush/pactbox/issues",
       },
       exports: { ".": { types: "./index.d.ts", default: "./index.js" } },
       peerDependencies: {
         react: ">=18.0.0",
       },
       dependencies: {
-        "@pact-toolbox/wallet": `^${version}`,
-        "@pact-toolbox/wallet-ui": `^${version}`,
-        "@pact-toolbox/wasm": `^${version}`,
+        "@pactbox/wallet": `^${version}`,
+        "@pactbox/wallet-ui": `^${version}`,
+        "@pactbox/wasm": `^${version}`,
       },
     },
     null,

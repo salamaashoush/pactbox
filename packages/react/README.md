@@ -1,16 +1,16 @@
-# `@pact-toolbox/react`
+# `@pactbox/react`
 
 Declarative React provider, reactive hooks, and Shadow DOM wallet UI components for Kadena & Pact 5 applications (React 18+).
 
 ## Installation
 
 ```bash
-npm install @pact-toolbox/react @pact-toolbox/wallet-ecko
-# or: bun add @pact-toolbox/react @pact-toolbox/wallet-ecko
-# or: pnpm add @pact-toolbox/react @pact-toolbox/wallet-ecko
+npm install @pactbox/react @pactbox/wallet-ecko
+# or: bun add @pactbox/react @pactbox/wallet-ecko
+# or: pnpm add @pactbox/react @pactbox/wallet-ecko
 ```
 
-`@pact-toolbox/react` brings `@pact-toolbox/wasm`, `@pact-toolbox/wallet`, and `@pact-toolbox/wallet-ui` as dependencies and requires `react >= 18.0.0`.
+`@pactbox/react` brings `@pactbox/wasm`, `@pactbox/wallet`, and `@pactbox/wallet-ui` as dependencies and requires `react >= 18.0.0`.
 
 ## Quick Start
 
@@ -22,10 +22,10 @@ import {
   useBalance,
   useLocalRead,
   useSendTransaction,
-} from "@pact-toolbox/react";
-import { eckoWallet } from "@pact-toolbox/wallet-ecko";
-import { exec } from "@pact-toolbox/wasm";
-import { chains, network, onDeployed } from "virtual:pact-toolbox/network";
+} from "@pactbox/react";
+import { eckoWallet } from "@pactbox/wallet-ecko";
+import { exec } from "@pactbox/wasm";
+import { chains, network, onDeployed } from "virtual:pactbox/network";
 
 const wallets = [eckoWallet()];
 
@@ -69,16 +69,16 @@ export function App() {
 
 | Prop | Purpose |
 |---|---|
-| `network` | Target `Network` (from `virtual:pact-toolbox/network` or `network(...)`) |
+| `network` | Target `Network` (from `virtual:pactbox/network` or `network(...)`) |
 | `wallets` / `registry` | Explicit wallet adapters or pre-built `WalletRegistry` (auto-discovers announced Kadena providers by default) |
 | `chainId` / `chains` | Default chain ID (`"0"`) and available chains for multi-chain apps |
 | `autoReconnect` | Reconnect the last chosen wallet on mount (default `true`) |
-| `theme` / `branding` | Default `@pact-toolbox/wallet-ui` theme preset/tokens and branding inherited by `ConnectButton` & `ConnectModal` |
-| `onDeployed` | Hot-redeploy subscription from `virtual:pact-toolbox/network` to auto-refresh read hooks after contract edits |
+| `theme` / `branding` | Default `@pactbox/wallet-ui` theme preset/tokens and branding inherited by `ConnectButton` & `ConnectModal` |
+| `onDeployed` | Hot-redeploy subscription from `virtual:pactbox/network` to auto-refresh read hooks after contract edits |
 
 ## Related Packages & Docs
 
 - **Root README:** [`../../README.md`](../../README.md)
 - **SDK Docs:** [`../../site/docs/sdk/react.md`](../../site/docs/sdk/react.md)
-- **Related:** [`@pact-toolbox/wallet-ui`](../wallet-ui/README.md), [`@pact-toolbox/wallet`](../wallet/README.md), [`@pact-toolbox/unplugin`](../unplugin/README.md)
+- **Related:** [`@pactbox/wallet-ui`](../wallet-ui/README.md), [`@pactbox/wallet`](../wallet/README.md), [`@pactbox/unplugin`](../unplugin/README.md)
 - **License:** `BSD-3-Clause`

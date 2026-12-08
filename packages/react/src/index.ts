@@ -48,11 +48,11 @@ export type {
   Wallet,
   WalletRegistry,
   WalletRegistryOptions,
-} from "@pact-toolbox/wallet";
+} from "@pactbox/wallet";
 export type {
   WalletRadiusPreset,
   WalletThemeMode,
   WalletThemePresetName,
   WalletUiBranding,
   WalletUiTheme,
-} from "@pact-toolbox/wallet-ui";
+} from "@pactbox/wallet-ui";

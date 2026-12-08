@@ -8,10 +8,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const rootRepo = join(here, "../../..");
-const cliBin = join(here, "../dist/bin/create-pact-toolbox-app.mjs");
+const cliBin = join(here, "../dist/bin/create-pactbox-app.mjs");
 const toolchainEntry = pathToFileURL(join(rootRepo, "packages/toolchain/dist/node/index.js")).href;
 
-// Create a small loader hook script so the spawned CLI resolves `@pact-toolbox/toolchain`
+// Create a small loader hook script so the spawned CLI resolves `@pactbox/toolchain`
 // directly to the workspace `dist/node` without needing npm install.
 function runCliBin(args, cwd) {
   const hookDir = mkdtempSync(join(tmpdir(), "pact-cli-hook-"));
@@ -21,7 +21,7 @@ function runCliBin(args, cwd) {
     `import { registerHooks } from "node:module";
 registerHooks({
   resolve(specifier, ctx, next) {
-    if (specifier === "@pact-toolbox/toolchain") {
+    if (specifier === "@pactbox/toolchain") {
       return { url: ${JSON.stringify(toolchainEntry)}, shortCircuit: true };
     }
     return next(specifier, ctx);
@@ -39,17 +39,17 @@ registerHooks({
   }
 }
 
-describe("create-pact-toolbox-app CLI", () => {
+describe("create-pactbox-app CLI", () => {
   it("prints version and help cleanly, and exits 2 with usage when name is missing", () => {
     const dir = mkdtempSync(join(tmpdir(), "pact-cpta-flags-"));
     try {
       const ver = runCliBin(["--version"], dir);
       assert.equal(ver.status, 0);
-      assert.match(ver.stdout, /create-pact-toolbox-app \d+\.\d+\.\d+/);
+      assert.match(ver.stdout, /create-pactbox-app \d+\.\d+\.\d+/);
 
       const help = runCliBin(["--help"], dir);
       assert.equal(help.status, 0);
-      assert.match(help.stdout, /Usage: create-pact-toolbox-app <name>/);
+      assert.match(help.stdout, /Usage: create-pactbox-app <name>/);
 
       const missing = runCliBin([], dir);
       assert.equal(missing.status, 2);

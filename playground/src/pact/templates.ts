@@ -73,7 +73,7 @@ export const PROJECT_TEMPLATES: readonly PactTemplate[] = [
   {
     id: "vanilla-vite",
     label: "Todo List (Vanilla TypeScript)",
-    description: "Todo list: Pact 5 module and a zero-framework TypeScript UI on @pact-toolbox/wasm and WalletRegistry, with Vitest tests. Previewed live.",
+    description: "Todo list: Pact 5 module and a zero-framework TypeScript UI on @pactbox/wasm and WalletRegistry, with Vitest tests. Previewed live.",
     options: { kind: "app", template: "todo", framework: "vanilla", bundler: "vite", testRunner: "vitest" },
   },
   {

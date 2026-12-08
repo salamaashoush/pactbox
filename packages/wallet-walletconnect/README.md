@@ -1,13 +1,13 @@
-# `@pact-toolbox/wallet-walletconnect`
+# `@pactbox/wallet-walletconnect`
 
-WalletConnect v2 Kadena adapter for `@pact-toolbox/wallet`. Uses the `kadena` CAIP namespace with `kadena_quicksign_v1` (`commandSigDatas`) and KIP-38 `kadena_getAccounts_v2` (with automatic fallback to `kadena_getAccounts_v1` and session accounts), verifying every returned signature in Rust.
+WalletConnect v2 Kadena adapter for `@pactbox/wallet`. Uses the `kadena` CAIP namespace with `kadena_quicksign_v1` (`commandSigDatas`) and KIP-38 `kadena_getAccounts_v2` (with automatic fallback to `kadena_getAccounts_v1` and session accounts), verifying every returned signature in Rust.
 
 ## Installation
 
 ```bash
-npm install @pact-toolbox/wallet-walletconnect @walletconnect/sign-client @pact-toolbox/wallet @pact-toolbox/wasm
-# or: bun add @pact-toolbox/wallet-walletconnect @walletconnect/sign-client @pact-toolbox/wallet @pact-toolbox/wasm
-# or: pnpm add @pact-toolbox/wallet-walletconnect @walletconnect/sign-client @pact-toolbox/wallet @pact-toolbox/wasm
+npm install @pactbox/wallet-walletconnect @walletconnect/sign-client @pactbox/wallet @pactbox/wasm
+# or: bun add @pactbox/wallet-walletconnect @walletconnect/sign-client @pactbox/wallet @pactbox/wasm
+# or: pnpm add @pactbox/wallet-walletconnect @walletconnect/sign-client @pactbox/wallet @pactbox/wasm
 ```
 
 Requires peer dependency `@walletconnect/sign-client ^2.0.0`.
@@ -15,8 +15,8 @@ Requires peer dependency `@walletconnect/sign-client ^2.0.0`.
 ## Quick Start
 
 ```ts
-import { WalletRegistry } from "@pact-toolbox/wallet";
-import { walletConnectWallet } from "@pact-toolbox/wallet-walletconnect";
+import { WalletRegistry } from "@pactbox/wallet";
+import { walletConnectWallet } from "@pactbox/wallet-walletconnect";
 
 const registry = new WalletRegistry([
   walletConnectWallet({
@@ -53,11 +53,11 @@ await registry.connect("walletconnect", "mainnet01");
 | `pairingTopic` | — | Existing pairing topic to reuse |
 | `onDisplayUri` | — | Callback receiving the pairing URI for QR display |
 | `client` | lazy `SignClient.init(...)` | Pre-initialized `SignClientLike` or async factory |
-| `runtime` | auto-resolved | Explicit `WalletRuntime` (`@pact-toolbox/wasm` or `@pact-toolbox/node`) |
+| `runtime` | auto-resolved | Explicit `WalletRuntime` (`@pactbox/wasm` or `@pactbox/node`) |
 
 ## Related Packages & Docs
 
 - **Root README:** [`../../README.md`](../../README.md)
 - **SDK Docs:** [`../../site/docs/sdk/wallets.md`](../../site/docs/sdk/wallets.md)
-- **Related:** [`@pact-toolbox/wallet`](../wallet/README.md), [`@pact-toolbox/wallet-ui`](../wallet-ui/README.md), [`@pact-toolbox/react`](../react/README.md)
+- **Related:** [`@pactbox/wallet`](../wallet/README.md), [`@pactbox/wallet-ui`](../wallet-ui/README.md), [`@pactbox/react`](../react/README.md)
 - **License:** `BSD-3-Clause`

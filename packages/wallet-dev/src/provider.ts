@@ -1,4 +1,4 @@
-import { type DevWallet, type Review, TESTNET } from "@pact-toolbox/dev-wallet";
+import { type DevWallet, type Review, TESTNET } from "@pactbox/dev-wallet";
 import {
   type Account,
   type KadenaProvider,
@@ -6,7 +6,7 @@ import {
   type NetworkInfo,
   type WalletKind,
   announceKadenaProvider,
-} from "@pact-toolbox/wallet";
+} from "@pactbox/wallet";
 import { accountsForDevWallet, prioritizeAccount } from "./accounts.js";
 
 export interface DevWalletNetwork {
@@ -411,7 +411,7 @@ export function injectDevWalletProvider(
     id,
     name: options.name ?? "Development wallet",
     ...(options.icon !== undefined ? { icon: options.icon } : {}),
-    rdns: options.rdns ?? `io.kadena.pact-toolbox.${id}`,
+    rdns: options.rdns ?? `dev.pactbox.${id}`,
     kind: options.kind ?? "embedded",
   };
   const detach = announceKadenaProvider(

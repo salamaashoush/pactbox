@@ -1,9 +1,9 @@
-import { type ProjectInfo, projectInfo } from "@pact-toolbox/toolchain";
+import { type ProjectInfo, projectInfo } from "@pactbox/toolchain";
 
 import { type OutputFile, scanOutputsForDevSecrets } from "./scan.js";
 import { type DevSession, ensureDevSession } from "./session.js";
 import {
-  type PactToolboxPluginOptions,
+  type PactboxPluginOptions,
   RESOLVED_DEV_WALLET_ID,
   RESOLVED_NETWORK_ID,
   VIRTUAL_DEV_WALLET_ID,
@@ -41,8 +41,8 @@ interface ResolveContextLike {
   resolve(source: string, importer?: string, options?: { skipSelf?: boolean }): Promise<ResolvedIdLike | null>;
 }
 
-const WASM_RUNTIME = "@pact-toolbox/wasm";
-const NODE_RUNTIME = "@pact-toolbox/node";
+const WASM_RUNTIME = "@pactbox/wasm";
+const NODE_RUNTIME = "@pactbox/node";
 
 export interface VitePluginLike {
   readonly name: string;
@@ -103,18 +103,18 @@ interface HtmlTagDescriptor {
 }
 
 /**
- * Vite plugin for Pact projects (`@pact-toolbox/unplugin/vite`).
+ * Vite plugin for Pact projects (`@pactbox/unplugin/vite`).
  *
- * - Inert under Vitest (`process.env.VITEST`), where `@pact-toolbox/vitest`
- *   provides `virtual:pact-toolbox/network` against each worker's isolated fork.
+ * - Inert under Vitest (`process.env.VITEST`), where `@pactbox/vitest`
+ *   provides `virtual:pactbox/network` against each worker's isolated fork.
  * - Starts or attaches to `pact dev` in `configureServer`, forwards deploy
  *   failures to Vite's error overlay, and injects the dev wallet in serve mode.
- * - Resolves `@pact-toolbox/wasm` to `@pact-toolbox/node` in server environments.
+ * - Resolves `@pactbox/wasm` to `@pactbox/node` in server environments.
  * - Scans every emitted production asset for leaked development secret keys.
  */
-export function pactToolbox(options: PactToolboxPluginOptions = {}): VitePluginLike {
+export function pactbox(options: PactboxPluginOptions = {}): VitePluginLike {
   if (process.env.VITEST) {
-    return { name: "pact-toolbox:inert-under-vitest" };
+    return { name: "pactbox:inert-under-vitest" };
   }
 
   let root = options.root ?? process.cwd();
@@ -132,7 +132,7 @@ export function pactToolbox(options: PactToolboxPluginOptions = {}): VitePluginL
   };
 
   return {
-    name: "pact-toolbox",
+    name: "pactbox",
     enforce: "pre",
 
     config(userConfig, env) {
@@ -140,18 +140,18 @@ export function pactToolbox(options: PactToolboxPluginOptions = {}): VitePluginL
       if (userConfig.root !== undefined && options.root === undefined) {
         root = userConfig.root;
       }
-      // `@pact-toolbox/wasm` instantiates its module with a top-level await,
+      // `@pactbox/wasm` instantiates its module with a top-level await,
       // which Vite's default build targets refuse. It and the dev wallet
       // fetch their wasm from beside their own modules, which pre-bundling
       // would move away from them.
       return {
         ...(userConfig.build?.target === undefined && { build: { target: "es2022" } }),
-        optimizeDeps: { exclude: [WASM_RUNTIME, "@pact-toolbox/dev-wallet"] },
+        optimizeDeps: { exclude: [WASM_RUNTIME, "@pactbox/dev-wallet"] },
       };
     },
 
     // Vite externalizes a server environment's dependencies before any
-    // plugin resolves them; `resolveId` sees `@pact-toolbox/wasm` there only
+    // plugin resolves them; `resolveId` sees `@pactbox/wasm` there only
     // once it is not external.
     configEnvironment(name, config) {
       if ((config.consumer ?? (name === "client" ? "client" : "server")) !== "server" || !serverRuntime()) {
@@ -201,7 +201,7 @@ export function pactToolbox(options: PactToolboxPluginOptions = {}): VitePluginL
         server.hot?.send({
           type: "error",
           err: {
-            plugin: "pact-toolbox",
+            plugin: "pactbox",
             message: ev.message,
             stack: ev.file ? `${ev.file}:${ev.line ?? 1}:${ev.column ?? 1}` : "",
             ...(ev.file && {

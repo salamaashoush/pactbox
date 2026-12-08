@@ -37,7 +37,7 @@ import {
   type StoredRecord,
   TESTNET,
   type WalletLogEntry,
-} from "@pact-toolbox/dev-wallet";
+} from "@pactbox/dev-wallet";
 
 
 /** What the faucet gives a request, as Kadena's own wallet asks for. */
@@ -422,7 +422,7 @@ export function WalletView(props: WalletViewProps) {
       }
       const bundle = JSON.stringify(
         {
-          format: "pact-toolbox-wallet-bundle",
+          format: "pactbox-wallet-bundle",
           version: 1,
           exportedAt: new Date().toISOString(),
           keys: all.map((r) => JSON.parse(r.record) as unknown),

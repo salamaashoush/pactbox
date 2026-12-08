@@ -1,11 +1,11 @@
 import { join, relative } from "node:path";
 
-import { projectInfo } from "@pact-toolbox/toolchain";
+import { projectInfo } from "@pactbox/toolchain";
 
 import { scanDirectoryForDevSecrets } from "./scan.js";
 import { ensureDevSession } from "./session.js";
 import {
-  type PactToolboxPluginOptions,
+  type PactboxPluginOptions,
   VIRTUAL_DEV_WALLET_ID,
   VIRTUAL_NETWORK_ID,
 } from "./types.js";
@@ -38,7 +38,7 @@ export type NextConfigInput =
   | ((phase: string, context: { defaultConfig?: NextConfigLike }) => NextConfigLike | Promise<NextConfigLike>);
 
 /**
- * Next.js wrapper (`@pact-toolbox/unplugin/next`).
+ * Next.js wrapper (`@pactbox/unplugin/next`).
  *
  * - Returns Next's phase function and resolves function-valued `nextConfig`.
  * - Decides dev vs prod from Next's `phase === "phase-development-server"`,
@@ -51,9 +51,9 @@ export type NextConfigInput =
  *   modules, and scans `.next` output (via both `runAfterProductionCompile`
  *   and webpack `processAssets`) for leaked development secret keys.
  */
-export function withPactToolbox(
+export function withPactbox(
   nextConfig: NextConfigInput = {},
-  options: PactToolboxPluginOptions = {},
+  options: PactboxPluginOptions = {},
 ): (phase: string, context?: { defaultConfig?: NextConfigLike }) => Promise<NextConfigLike> {
   return async (phase, context = {}) => {
     const resolved: NextConfigLike =
@@ -107,12 +107,12 @@ export function withPactToolbox(
       ...existingTurbopackAlias,
       [VIRTUAL_NETWORK_ID]: relNetwork,
       [VIRTUAL_DEV_WALLET_ID]: relDevWallet,
-      "@pact-toolbox/unplugin/next/dev-wallet": relDevWallet,
+      "@pactbox/unplugin/next/dev-wallet": relDevWallet,
       ...(project.codegenRuntime === "wasm" && hasNode
         ? {
-            "@pact-toolbox/wasm": {
-              node: "@pact-toolbox/node",
-              default: "@pact-toolbox/wasm",
+            "@pactbox/wasm": {
+              node: "@pactbox/node",
+              default: "@pactbox/wasm",
             },
           }
         : {}),
@@ -127,9 +127,9 @@ export function withPactToolbox(
         existingAlias !== null && typeof existingAlias === "object" && !Array.isArray(existingAlias)
           ? { ...(existingAlias as Record<string, string>) }
           : {};
-      alias["@pact-toolbox/unplugin/next/dev-wallet"] = devWalletPath;
+      alias["@pactbox/unplugin/next/dev-wallet"] = devWalletPath;
       if (ctx.isServer && project.codegenRuntime === "wasm" && hasNode) {
-        alias["@pact-toolbox/wasm"] = "@pact-toolbox/node";
+        alias["@pactbox/wasm"] = "@pactbox/node";
       }
       // Generated code and the files importing it name TypeScript modules
       // by their emitted `.js` path, which Next's webpack does not map back.
@@ -140,7 +140,7 @@ export function withPactToolbox(
       const plugins: unknown[] = Array.isArray(nextCfg.plugins) ? [...nextCfg.plugins] : [];
       plugins.push(...virtualModulePlugins(ctx.webpack, { networkPath, devWalletPath }));
       if (!isDev) {
-        plugins.push(createSecretScanPlugin("pact-toolbox:next:scan", project.devSecrets));
+        plugins.push(createSecretScanPlugin("pactbox:next:scan", project.devSecrets));
       }
       nextCfg.plugins = plugins;
       return nextCfg;

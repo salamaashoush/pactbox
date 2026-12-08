@@ -1,4 +1,4 @@
-// Builds `@pact-toolbox/wallet-dev` into `packages/wallet-dev/dist` at the workspace version.
+// Builds `@pactbox/wallet-dev` into `packages/wallet-dev/dist` at the workspace version.
 
 import { execFileSync } from "node:child_process";
 import { cpSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -24,25 +24,25 @@ writeFileSync(
   join(dist, "package.json"),
   `${JSON.stringify(
     {
-      name: "@pact-toolbox/wallet-dev",
-      description: "@pact-toolbox/wallet adapter wrapping the standalone @pact-toolbox/dev-wallet",
+      name: "@pactbox/wallet-dev",
+      description: "@pactbox/wallet adapter wrapping the standalone @pactbox/dev-wallet",
       version,
       type: "module",
       sideEffects: false,
       license: "BSD-3-Clause",
       repository: {
         type: "git",
-        url: "git+https://github.com/salamaashoush/kadena-rs.git",
+        url: "git+https://github.com/salamaashoush/pactbox.git",
         directory: "packages/wallet-dev",
       },
-      homepage: "https://salamaashoush.github.io/kadena-rs/",
+      homepage: "https://salamaashoush.github.io/pactbox/",
       bugs: {
-        url: "https://github.com/salamaashoush/kadena-rs/issues",
+        url: "https://github.com/salamaashoush/pactbox/issues",
       },
       exports: { ".": { types: "./index.d.ts", default: "./index.js" } },
       dependencies: {
-        "@pact-toolbox/dev-wallet": `^${version}`,
-        "@pact-toolbox/wallet": `^${version}`,
+        "@pactbox/dev-wallet": `^${version}`,
+        "@pactbox/wallet": `^${version}`,
       },
     },
     null,

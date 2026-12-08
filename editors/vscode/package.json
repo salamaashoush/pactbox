@@ -3,7 +3,7 @@
   "displayName": "Pact",
   "description": "Pact smart-contract language support, backed by the `pact lsp` language server",
   "version": "0.1.0",
-  "publisher": "kadena-rs",
+  "publisher": "pactbox",
   "license": "BSD-3-Clause",
   "private": true,
   "engines": {

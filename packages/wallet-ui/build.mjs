@@ -1,4 +1,4 @@
-// Builds `@pact-toolbox/wallet-ui` into `packages/wallet-ui/dist` for apps
+// Builds `@pactbox/wallet-ui` into `packages/wallet-ui/dist` for apps
 // without a barq compiler: `index.js`, the connect dialog and wallet button,
 // and `dev.js`, the development wallet panel and its dialogs. Each carries its
 // own stylesheet, so a production app that never imports `./dev` holds none of
@@ -38,7 +38,7 @@ function resolveFromPlayground() {
       if (!importer || source.startsWith(".") || source.startsWith("/") || source.startsWith("\0")) {
         return null;
       }
-      if (source === "@pact-toolbox/dev-wallet" || source === "@pact-toolbox/wallet") {
+      if (source === "@pactbox/dev-wallet" || source === "@pactbox/wallet") {
         return null;
       }
       const direct = await this.resolve(source, importer, { ...opts, skipSelf: true });
@@ -96,7 +96,7 @@ for (const entry of ["index", "dev"]) {
         cssFileName: entry,
       },
       rollupOptions: {
-        external: ["@pact-toolbox/dev-wallet", "@pact-toolbox/wallet"],
+        external: ["@pactbox/dev-wallet", "@pactbox/wallet"],
       },
     },
   });
@@ -139,7 +139,7 @@ writeFileSync(
   join(dist, "package.json"),
   `${JSON.stringify(
     {
-      name: "@pact-toolbox/wallet-ui",
+      name: "@pactbox/wallet-ui",
       description:
         "Kadena wallet UI in an isolated shadow root: the connect dialog, the wallet button and its account menu, and under ./dev the development wallet panel",
       version,
@@ -147,20 +147,20 @@ writeFileSync(
       license: "BSD-3-Clause",
       repository: {
         type: "git",
-        url: "git+https://github.com/salamaashoush/kadena-rs.git",
+        url: "git+https://github.com/salamaashoush/pactbox.git",
         directory: "packages/wallet-ui",
       },
-      homepage: "https://salamaashoush.github.io/kadena-rs/",
+      homepage: "https://salamaashoush.github.io/pactbox/",
       bugs: {
-        url: "https://github.com/salamaashoush/kadena-rs/issues",
+        url: "https://github.com/salamaashoush/pactbox/issues",
       },
       exports: {
         ".": { types: "./index.d.ts", default: "./index.js" },
         "./dev": { types: "./dev.d.ts", default: "./dev.js" },
       },
       dependencies: {
-        "@pact-toolbox/dev-wallet": `^${version}`,
-        "@pact-toolbox/wallet": `^${version}`,
+        "@pactbox/dev-wallet": `^${version}`,
+        "@pactbox/wallet": `^${version}`,
       },
     },
     null,

@@ -18,7 +18,7 @@ import {
   takeSnapshot,
 } from "./protocol.js";
 
-/** Minimal structural surface required from `@pact-toolbox/node` or `@pact-toolbox/wasm`. */
+/** Minimal structural surface required from `@pactbox/node` or `@pactbox/wasm`. */
 export interface NetworkLike {
   readonly id: string;
   readonly url: string;
@@ -161,15 +161,15 @@ export interface TestRuntime {
 
 let cachedRuntime: Promise<TestRuntime> | undefined;
 
-/** Resolves `@pact-toolbox/node` (preferred in Node) or `@pact-toolbox/wasm` unless explicitly passed. */
+/** Resolves `@pactbox/node` (preferred in Node) or `@pactbox/wasm` unless explicitly passed. */
 export function resolveTestRuntime(runtime?: TestRuntime): Promise<TestRuntime> {
   if (runtime !== undefined) return Promise.resolve(runtime);
-  cachedRuntime ??= (import("@pact-toolbox/node" as string) as Promise<TestRuntime>)
-    .catch(() => import("@pact-toolbox/wasm" as string) as Promise<TestRuntime>)
+  cachedRuntime ??= (import("@pactbox/node" as string) as Promise<TestRuntime>)
+    .catch(() => import("@pactbox/wasm" as string) as Promise<TestRuntime>)
     .catch((error: unknown) => {
       cachedRuntime = undefined;
       throw new Error(
-        `No Pact runtime available for @pact-toolbox/test: install @pact-toolbox/node or @pact-toolbox/wasm (${String(error)})`,
+        `No Pact runtime available for @pactbox/test: install @pactbox/node or @pactbox/wasm (${String(error)})`,
       );
     });
   return cachedRuntime;

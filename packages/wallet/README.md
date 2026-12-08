@@ -1,24 +1,24 @@
-# `@pact-toolbox/wallet`
+# `@pactbox/wallet`
 
 Wallet-agnostic Kadena signing interface, headless `WalletRegistry`, EIP-6963-style provider discovery (`kadena:announceProvider`), in-memory `keypairWallet`, and Rust-backed signature verification.
 
 ## Installation
 
 ```bash
-npm install @pact-toolbox/wallet @pact-toolbox/wasm
-# or: bun add @pact-toolbox/wallet @pact-toolbox/wasm
-# or: pnpm add @pact-toolbox/wallet @pact-toolbox/wasm
+npm install @pactbox/wallet @pactbox/wasm
+# or: bun add @pactbox/wallet @pactbox/wasm
+# or: pnpm add @pactbox/wallet @pactbox/wasm
 ```
 
-Uses `@pact-toolbox/wasm` (browser/worker) or `@pact-toolbox/node` (Node/Bun) as an optional peer dependency for Rust signature verification and key derivation.
+Uses `@pactbox/wasm` (browser/worker) or `@pactbox/node` (Node/Bun) as an optional peer dependency for Rust signature verification and key derivation.
 
 ## Quick Start
 
 ```ts
-import { WalletRegistry, keypairWallet } from "@pact-toolbox/wallet";
-import { eckoWallet } from "@pact-toolbox/wallet-ecko";
-import { chainweaverWallet } from "@pact-toolbox/wallet-chainweaver";
-import { exec, network } from "@pact-toolbox/wasm";
+import { WalletRegistry, keypairWallet } from "@pactbox/wallet";
+import { eckoWallet } from "@pactbox/wallet-ecko";
+import { chainweaverWallet } from "@pactbox/wallet-chainweaver";
+import { exec, network } from "@pactbox/wasm";
 
 const registry = new WalletRegistry([eckoWallet(), chainweaverWallet()]);
 
@@ -35,7 +35,7 @@ const unsigned = exec(`(coin.get-balance "${registry.account?.accountName}")`)
 
 const [signed] = await registry.sign([unsigned]);
 
-// For Node scripts or tests, use keypairWallet (Ed25519 or SLH-DSA with @pact-toolbox/node)
+// For Node scripts or tests, use keypairWallet (Ed25519 or SLH-DSA with @pactbox/node)
 const bot = keypairWallet({
   networkId: "development",
   keys: [{ secret: process.env.PACT_SECRET_KEY! }],
@@ -47,7 +47,7 @@ const bot = keypairWallet({
 | Export | Purpose |
 |---|---|
 | `WalletRegistry` | Headless registry: `register`, `unregister`, `detect`, `connect`, `reconnect`, `disconnect`, `selectAccount`, `sign`, `onChange`, `dispose` |
-| `keypairWallet` | In-memory Ed25519 / SLH-DSA wallet for scripts and tests (SLH-DSA signing requires `@pact-toolbox/node`) |
+| `keypairWallet` | In-memory Ed25519 / SLH-DSA wallet for scripts and tests (SLH-DSA signing requires `@pactbox/node`) |
 | `discoverKadenaProviders`, `announceKadenaProvider`, `providerToWallet` | EIP-6963-style `kadena:announceProvider` / `kadena:requestProvider` provider discovery |
 | `applyQuicksignResponse`, `verifySignedCommands`, `batchNetwork` | Rust-backed quicksign response application and signature verification shared by all adapters |
 | `WalletEvents`, `WalletError`, `resolveRuntime` | Adapter event emitter, typed error helper, and runtime resolver |
@@ -57,14 +57,14 @@ const bot = keypairWallet({
 | Option | Default | Description |
 |---|---|---|
 | `storage` | `globalThis.localStorage` | Storage for persisting the last connected wallet ID (`null` to disable) |
-| `storageKey` | `"pact-toolbox:wallet"` | Storage key for persisted wallet ID |
+| `storageKey` | `"pactbox:wallet"` | Storage key for persisted wallet ID |
 | `discover` | `true` | Automatically listen for `kadena:announceProvider` wallets |
-| `runtime` | auto-resolved | Explicit `@pact-toolbox/wasm` or `@pact-toolbox/node` runtime |
+| `runtime` | auto-resolved | Explicit `@pactbox/wasm` or `@pactbox/node` runtime |
 | `targetWindow` | `globalThis.window` | Target window for provider discovery events |
 
 ## Related Packages & Docs
 
 - **Root README:** [`../../README.md`](../../README.md)
 - **SDK Docs:** [`../../site/docs/sdk/wallets.md`](../../site/docs/sdk/wallets.md)
-- **Adapters & UI:** [`@pact-toolbox/wallet-ecko`](../wallet-ecko/README.md), [`@pact-toolbox/wallet-chainweaver`](../wallet-chainweaver/README.md), [`@pact-toolbox/wallet-walletconnect`](../wallet-walletconnect/README.md), [`@pact-toolbox/wallet-magic`](../wallet-magic/README.md), [`@pact-toolbox/wallet-dev`](../wallet-dev/README.md), [`@pact-toolbox/wallet-ui`](../wallet-ui/README.md)
+- **Adapters & UI:** [`@pactbox/wallet-ecko`](../wallet-ecko/README.md), [`@pactbox/wallet-chainweaver`](../wallet-chainweaver/README.md), [`@pactbox/wallet-walletconnect`](../wallet-walletconnect/README.md), [`@pactbox/wallet-magic`](../wallet-magic/README.md), [`@pactbox/wallet-dev`](../wallet-dev/README.md), [`@pactbox/wallet-ui`](../wallet-ui/README.md)
 - **License:** `BSD-3-Clause`

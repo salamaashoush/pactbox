@@ -9,7 +9,7 @@ import {
 } from "@barqjs/arc-wallet";
 import { Inline } from "@barqjs/arc";
 import { Show, createEffect, createSignal } from "@barqjs/core";
-import type { DetectedWallet, Wallet, WalletKind, WalletRegistry } from "@pact-toolbox/wallet";
+import type { DetectedWallet, Wallet, WalletKind, WalletRegistry } from "@pactbox/wallet";
 
 import type { WalletThemePresetName, WalletUiBranding, WalletUiTheme } from "./theme.ts";
 import { WalletBrandIcon } from "./wallet-icons.tsx";

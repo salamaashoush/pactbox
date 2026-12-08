@@ -1,4 +1,4 @@
-// Builds `@pact-toolbox/unplugin` into `packages/unplugin/dist` at the workspace version.
+// Builds `@pactbox/unplugin` into `packages/unplugin/dist` at the workspace version.
 //
 //   node build.mjs --tsc <tsc>
 
@@ -32,7 +32,7 @@ writeFileSync(
   join(dist, "package.json"),
   `${JSON.stringify(
     {
-      name: "@pact-toolbox/unplugin",
+      name: "@pactbox/unplugin",
       description:
         "Bundler plugins for Pact projects: Vite, Rsbuild, Rspack, webpack, and Next.js adapters over `pact dev` with virtual modules and production key scanning",
       version,
@@ -41,12 +41,12 @@ writeFileSync(
       license: "BSD-3-Clause",
       repository: {
         type: "git",
-        url: "git+https://github.com/salamaashoush/kadena-rs.git",
+        url: "git+https://github.com/salamaashoush/pactbox.git",
         directory: "packages/unplugin",
       },
-      homepage: "https://salamaashoush.github.io/kadena-rs/",
+      homepage: "https://salamaashoush.github.io/pactbox/",
       bugs: {
-        url: "https://github.com/salamaashoush/kadena-rs/issues",
+        url: "https://github.com/salamaashoush/pactbox/issues",
       },
       exports: {
         ".": { types: "./index.d.ts", default: "./index.js" },
@@ -60,7 +60,7 @@ writeFileSync(
         "./package.json": "./package.json",
       },
       dependencies: {
-        "@pact-toolbox/toolchain": `^${version}`,
+        "@pactbox/toolchain": `^${version}`,
       },
     },
     null,

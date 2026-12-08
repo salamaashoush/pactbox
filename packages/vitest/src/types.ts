@@ -1,8 +1,8 @@
-import type { HostHandle } from "@pact-toolbox/test";
+import type { HostHandle } from "@pactbox/test";
 
 export type IsolationMode = "test" | "file" | "none";
 
-export interface PactToolboxOptions {
+export interface PactboxOptions {
   /**
    * The `pact.toml` network the tests run on: `[test] network`, else the
    * first local network. `pact test --network` overrides it.
@@ -25,7 +25,7 @@ export interface PactToolboxOptions {
   readonly homeNamespace?: string;
 }
 
-export interface PactToolboxProvided {
+export interface PactboxProvided {
   readonly handle: HostHandle;
   readonly isolation: IsolationMode;
   readonly homeNamespace?: string;
@@ -33,5 +33,5 @@ export interface PactToolboxProvided {
   readonly redeployError?: string;
 }
 
-export const OPTIONS_ENV = "PACT_TOOLBOX_VITEST_OPTIONS";
-export const HOST_REGISTRY_KEY = Symbol.for("@pact-toolbox/vitest/activeHost");
+export const OPTIONS_ENV = "PACTBOX_VITEST_OPTIONS";
+export const HOST_REGISTRY_KEY = Symbol.for("@pactbox/vitest/activeHost");

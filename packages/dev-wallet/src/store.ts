@@ -21,7 +21,7 @@ export interface RecordStore {
   delete(name: string): Promise<void>;
 }
 
-const DEFAULT_DB = "pact-toolbox-dev-wallet";
+const DEFAULT_DB = "pactbox-dev-wallet";
 const STORE = "keys";
 
 function openDb(dbName: string): Promise<IDBDatabase> {

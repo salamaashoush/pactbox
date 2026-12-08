@@ -1,16 +1,16 @@
-# `@pact-toolbox/vitest`
+# `@pactbox/vitest`
 
 Vitest plugin, isolated per-worker Pact fixtures (`network`, `client`, `accounts`, `time`, `snapshot`), watch-mode contract redeploy, and Pact command result matchers (`toSucceed`, `toFail`, `toEmit`) for Vitest 3.1+.
 
 ## Installation
 
 ```bash
-npm install -D @pact-toolbox/vitest @pact-toolbox/toolchain @pact-toolbox/node vitest
-# or: bun add -D @pact-toolbox/vitest @pact-toolbox/toolchain @pact-toolbox/node vitest
-# or: pnpm add -D @pact-toolbox/vitest @pact-toolbox/toolchain @pact-toolbox/node vitest
+npm install -D @pactbox/vitest @pactbox/toolchain @pactbox/node vitest
+# or: bun add -D @pactbox/vitest @pactbox/toolchain @pactbox/node vitest
+# or: pnpm add -D @pactbox/vitest @pactbox/toolchain @pactbox/node vitest
 ```
 
-Requires peer dependencies `@pact-toolbox/toolchain` and `vitest >= 3.1.0`.
+Requires peer dependencies `@pactbox/toolchain` and `vitest >= 3.1.0`.
 
 ## Quick Start
 
@@ -18,18 +18,18 @@ Requires peer dependencies `@pact-toolbox/toolchain` and `vitest >= 3.1.0`.
 
 ```ts
 import { defineConfig } from "vitest/config";
-import { pactToolbox } from "@pact-toolbox/vitest/plugin";
+import { pactbox } from "@pactbox/vitest/plugin";
 
 export default defineConfig({
-  plugins: [pactToolbox()],
+  plugins: [pactbox()],
 });
 ```
 
 ### 2. Write Contract Tests
 
 ```ts
-import { describe, expect, test } from "@pact-toolbox/vitest";
-import { capability, exec } from "@pact-toolbox/node";
+import { describe, expect, test } from "@pactbox/vitest";
+import { capability, exec } from "@pactbox/node";
 
 describe("coin", () => {
   test("transfers KDA between funded dev accounts", async ({ client, network, accounts }) => {
@@ -60,12 +60,12 @@ State is snapshotted and reverted automatically between tests (`isolation: "test
 
 | Subpath | Export(s) | Purpose |
 |---|---|---|
-| `@pact-toolbox/vitest` | `test`, `it`, `describe`, `expect`, `beforeAll`, `afterAll`, `beforeEach`, `afterEach`, `defineFixture`, `pactMatchers` | Extended Vitest `test` with Pact fixtures & matchers (`toSucceed`, `toFail`, `toEmit`) |
-| `@pact-toolbox/vitest/plugin` | `pactToolbox(options?)` | Vite/Vitest plugin configuring global setup, worker leases, `@pact-toolbox/wasm` → `@pact-toolbox/node` aliasing, `virtual:pact-toolbox/network`, and watch-mode `.pact` redeploy |
-| `@pact-toolbox/vitest/client` | Ambient `.d.ts` | Virtual module types for tests |
-| `@pact-toolbox/vitest/global-setup` / `./setup` | Runner hooks | Automatically wired by `pactToolbox()` |
+| `@pactbox/vitest` | `test`, `it`, `describe`, `expect`, `beforeAll`, `afterAll`, `beforeEach`, `afterEach`, `defineFixture`, `pactMatchers` | Extended Vitest `test` with Pact fixtures & matchers (`toSucceed`, `toFail`, `toEmit`) |
+| `@pactbox/vitest/plugin` | `pactbox(options?)` | Vite/Vitest plugin configuring global setup, worker leases, `@pactbox/wasm` → `@pactbox/node` aliasing, `virtual:pactbox/network`, and watch-mode `.pact` redeploy |
+| `@pactbox/vitest/client` | Ambient `.d.ts` | Virtual module types for tests |
+| `@pactbox/vitest/global-setup` / `./setup` | Runner hooks | Automatically wired by `pactbox()` |
 
-### `PactToolboxOptions`
+### `PactboxOptions`
 
 | Option | Default | Description |
 |---|---|---|
@@ -80,5 +80,5 @@ State is snapshotted and reverted automatically between tests (`isolation: "test
 
 - **Root README:** [`../../README.md`](../../README.md)
 - **SDK Docs:** [`../../site/docs/sdk/testing-sdk.md`](../../site/docs/sdk/testing-sdk.md)
-- **Related:** [`@pact-toolbox/test`](../test/README.md), [`@pact-toolbox/rstest`](../rstest/README.md), [`@pact-toolbox/unplugin`](../unplugin/README.md)
+- **Related:** [`@pactbox/test`](../test/README.md), [`@pactbox/rstest`](../rstest/README.md), [`@pactbox/unplugin`](../unplugin/README.md)
 - **License:** `BSD-3-Clause`

@@ -1,4 +1,4 @@
-import type { UnsignedCommand, Wallet } from "@pact-toolbox/wallet";
+import type { UnsignedCommand, Wallet } from "@pactbox/wallet";
 
 import type { CallAnswer, CallRequest, DeployReport, SignAnswer, StepProgress } from "./protocol.ts";
 import type { Session } from "./session.ts";

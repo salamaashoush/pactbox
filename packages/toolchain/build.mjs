@@ -38,12 +38,12 @@ const common = {
   license: "BSD-3-Clause",
   repository: {
     type: "git",
-    url: "git+https://github.com/salamaashoush/kadena-rs.git",
+    url: "git+https://github.com/salamaashoush/pactbox.git",
     directory: "packages/toolchain",
   },
-  homepage: "https://salamaashoush.github.io/kadena-rs/",
+  homepage: "https://salamaashoush.github.io/pactbox/",
   bugs: {
-    url: "https://github.com/salamaashoush/kadena-rs/issues",
+    url: "https://github.com/salamaashoush/pactbox/issues",
   },
   exports: {
     ".": { types: "./index.d.ts", default: "./index.js" },
@@ -70,13 +70,13 @@ function assemble(dir, pkgName, description, imports, keep, extra, extraPkg = {}
 
 assemble(
   "wasm",
-  "@pact-toolbox/toolchain-wasm",
+  "@pactbox/toolchain-wasm",
   "The Pact compiler, type checker, REPL, LSP, formatter, codegen and in-process network over wasm",
   { node: "./load-wasm-file.js", default: "./load-wasm.js" },
   ["load-wasm", "load-wasm-file"],
   (out) => {
     mkdirSync(join(out, "wasm"), { recursive: true });
-    for (const file of ["kda_pact_toolchain_wasm.js", "kda_pact_toolchain_wasm_bg.wasm"]) {
+    for (const file of ["pactbox_toolchain_wasm.js", "pactbox_toolchain_wasm_bg.wasm"]) {
       cpSync(join(here, "src/wasm", file), join(out, "wasm", file));
     }
   },
@@ -86,7 +86,7 @@ assemble(
 if (addon !== undefined) {
   assemble(
     "node",
-    "@pact-toolbox/toolchain",
+    "@pactbox/toolchain",
     "The Pact compiler, type checker, REPL, LSP, formatter, codegen, CLI and in-process network as a native addon",
     "./load-node.js",
     ["load-node"],

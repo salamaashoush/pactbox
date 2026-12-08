@@ -1,4 +1,4 @@
-// Builds `@pact-toolbox/wallet-magic` into `packages/wallet-magic/dist` at the workspace version.
+// Builds `@pactbox/wallet-magic` into `packages/wallet-magic/dist` at the workspace version.
 
 import { execFileSync } from "node:child_process";
 import { cpSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -24,24 +24,24 @@ writeFileSync(
   join(dist, "package.json"),
   `${JSON.stringify(
     {
-      name: "@pact-toolbox/wallet-magic",
-      description: "Magic Kadena adapter for @pact-toolbox/wallet",
+      name: "@pactbox/wallet-magic",
+      description: "Magic Kadena adapter for @pactbox/wallet",
       version,
       type: "module",
       sideEffects: false,
       license: "BSD-3-Clause",
       repository: {
         type: "git",
-        url: "git+https://github.com/salamaashoush/kadena-rs.git",
+        url: "git+https://github.com/salamaashoush/pactbox.git",
         directory: "packages/wallet-magic",
       },
-      homepage: "https://salamaashoush.github.io/kadena-rs/",
+      homepage: "https://salamaashoush.github.io/pactbox/",
       bugs: {
-        url: "https://github.com/salamaashoush/kadena-rs/issues",
+        url: "https://github.com/salamaashoush/pactbox/issues",
       },
       exports: { ".": { types: "./index.d.ts", default: "./index.js" } },
       dependencies: {
-        "@pact-toolbox/wallet": `^${version}`,
+        "@pactbox/wallet": `^${version}`,
       },
       peerDependencies: {
         "magic-sdk": "^33.14.0",

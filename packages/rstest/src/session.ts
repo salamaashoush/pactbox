@@ -1,17 +1,17 @@
-import { type WorkerSession, createWorkerSession, getActiveWorkerSession } from "@pact-toolbox/test";
+import { type WorkerSession, createWorkerSession, getActiveWorkerSession } from "@pactbox/test";
 
-import { HOST_ENV, type PactToolboxHostEnv } from "./types.js";
+import { HOST_ENV, type PactboxHostEnv } from "./types.js";
 
-const SESSION_PROMISE_KEY = Symbol.for("@pact-toolbox/rstest/workerSessionPromise");
+const SESSION_PROMISE_KEY = Symbol.for("@pactbox/rstest/workerSessionPromise");
 
 interface GlobalState {
   [SESSION_PROMISE_KEY]?: Promise<WorkerSession> | undefined;
 }
 
-export function readProvidedHostEnv(): PactToolboxHostEnv | undefined {
+export function readProvidedHostEnv(): PactboxHostEnv | undefined {
   if (typeof process === "undefined" || process.env === undefined) return undefined;
   const raw = process.env[HOST_ENV];
-  return raw ? (JSON.parse(raw) as PactToolboxHostEnv) : undefined;
+  return raw ? (JSON.parse(raw) as PactboxHostEnv) : undefined;
 }
 
 function resolveWorkerId(): string {
@@ -29,7 +29,7 @@ export async function ensureWorkerSession(resetIfIsolated = false): Promise<Work
   const provided = readProvidedHostEnv();
   if (provided === undefined) {
     throw new Error(
-      "No active @pact-toolbox/rstest worker session. Add `extends: withPactToolbox()` in rstest.config.ts.",
+      "No active @pactbox/rstest worker session. Add `extends: withPactbox()` in rstest.config.ts.",
     );
   }
   const state = globalThis as GlobalState;

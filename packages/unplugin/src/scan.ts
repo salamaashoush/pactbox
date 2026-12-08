@@ -48,7 +48,7 @@ function needles(devSecrets: readonly string[]): { readonly hex: RegExp | null; 
     // An Ed25519 seed is 32 bytes; an SLH-DSA secret key 64, 96 or 128.
     if (!/^(?:[0-9a-f]{64}){1,4}$/.test(s)) {
       throw new Error(
-        `[pact-toolbox] a development secret to scan for is not 64 hex digits, nor an SLH-DSA secret key's 128, 192 or 256 (prefix ${s.slice(0, 8)}...)`,
+        `[pactbox] a development secret to scan for is not 64 hex digits, nor an SLH-DSA secret key's 128, 192 or 256 (prefix ${s.slice(0, 8)}...)`,
       );
     }
   }
@@ -63,7 +63,7 @@ function needles(devSecrets: readonly string[]): { readonly hex: RegExp | null; 
 
 function leaked(file: string, prefix: string, form: string): Error {
   return new Error(
-    `[pact-toolbox] Production build leaked a development secret key (prefix ${prefix}..., as ${form}) in "${file}". Development keys must never ship in production bundles.`,
+    `[pactbox] Production build leaked a development secret key (prefix ${prefix}..., as ${form}) in "${file}". Development keys must never ship in production bundles.`,
   );
 }
 

@@ -1,7 +1,7 @@
 # Packages
 
 Pact sources this repository ships as packages. Local networks install
-`kip` and `util` right after genesis (the prelude, `kda_pact_network::prelude`),
+`kip` and `util` right after genesis (the prelude, `pactbox_network::prelude`),
 so a local network has the well-known modules mainnet has, and testnet06's
 coin faucet (`faucet`), so funding an account works locally as it does on
 testnet06. Real networks already have them and never receive them from
@@ -67,3 +67,9 @@ account on every chain.
 Whether testnet06 stores exactly this text is not yet checked against the
 chain: compare `(at 'code (describe-module "faucet.coin-faucet-v1"))` on
 testnet06 with this file once a testnet06 service node answers.
+
+---
+
+PactBox is an independent open-source project and is not affiliated with
+Kadena LLC. It targets the community-maintained Pact and Chainweb ecosystem
+(`kda-community`).

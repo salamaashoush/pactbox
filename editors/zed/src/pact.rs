@@ -8,7 +8,7 @@ use zed_extension_api::{
 };
 
 const SERVER: &str = "pact";
-const RELEASES: &str = "salamaashoush/kadena-rs";
+const RELEASES: &str = "salamaashoush/pactbox";
 
 #[derive(Default)]
 struct PactExtension {
@@ -87,7 +87,7 @@ impl PactExtension {
     }
     let path = download(id).map_err(|e| {
       format!(
-        "`pact` is not on PATH and could not be downloaded ({e}). Install it with `cargo install --git https://github.com/{RELEASES} kda-pact-cli`, or set lsp.pact.binary.path."
+        "`pact` is not on PATH and could not be downloaded ({e}). Install it with `cargo install --git https://github.com/{RELEASES} pactbox-cli`, or set lsp.pact.binary.path."
       )
     })?;
     self.downloaded = Some(path.clone());

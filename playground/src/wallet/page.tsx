@@ -2,8 +2,8 @@
  * Standalone entry for `wallet.html`: mounts the development wallet in a
  * shadow root with signing approval and inline unlock prompts.
  */
-import { DevWallet } from "@pact-toolbox/dev-wallet";
-import { approveSigning, mountDevWallet, requestUnlock } from "@pact-toolbox/wallet-ui/dev";
+import { DevWallet } from "@pactbox/dev-wallet";
+import { approveSigning, mountDevWallet, requestUnlock } from "@pactbox/wallet-ui/dev";
 
 const host = document.getElementById("root") ?? undefined;
 const wallet = new DevWallet();

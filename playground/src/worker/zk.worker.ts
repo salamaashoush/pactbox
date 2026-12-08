@@ -3,7 +3,7 @@
  * Lazy ZK / Midnight compiler & inspector worker.
  *
  * Only instantiated when `compileTarget !== "kadena"`. Attempts to dynamically
- * load the optional `@pact-toolbox/zk-wasm` package if built in this workspace;
+ * load the optional `@pactbox/zk-wasm` package if built in this workspace;
  * otherwise performs honest static inspection and reports the exact CLI
  * commands (`pact build --target ...`, `pact zk setup`, `pact zk audit`)
  * without fabricating proofs or mock artifacts.
@@ -32,7 +32,7 @@ interface OptionalZkWasmModule {
   compile?: (target: string, path: string, source: string) => unknown;
 }
 
-const ZK_WASM_SPECIFIERS = ["/zk-wasm/kda_pact_zk_wasm.js", "@pact-toolbox/zk-wasm"] as const;
+const ZK_WASM_SPECIFIERS = ["/zk-wasm/pactbox_zk_wasm.js", "@pactbox/zk-wasm"] as const;
 
 let wasmProbePromise:
   | Promise<{ mod: OptionalZkWasmModule | null; reason?: string }>
@@ -62,7 +62,7 @@ async function probeZkWasm(): Promise<{ mod: OptionalZkWasmModule | null; reason
     return {
       mod: null,
       reason:
-        "Optional kda-pact-zk-wasm browser bundle is not built in this workspace. Run the CLI commands below to compile real artifacts locally.",
+        "Optional pactbox-zk-wasm browser bundle is not built in this workspace. Run the CLI commands below to compile real artifacts locally.",
     };
   })();
   return wasmProbePromise;

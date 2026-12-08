@@ -11,13 +11,13 @@ const nodeRuntimeEntry = pathToFileURL(join(dirname(fileURLToPath(import.meta.ur
 const toolchainEntry = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "../../toolchain/dist/node/index.js")).href;
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier === "@pact-toolbox/test") {
+    if (specifier === "@pactbox/test") {
       return { url: testEntry, shortCircuit: true };
     }
-    if (specifier === "@pact-toolbox/node") {
+    if (specifier === "@pactbox/node") {
       return { url: nodeRuntimeEntry, shortCircuit: true };
     }
-    if (specifier === "@pact-toolbox/toolchain") {
+    if (specifier === "@pactbox/toolchain") {
       return { url: toolchainEntry, shortCircuit: true };
     }
     return nextResolve(specifier, context);
@@ -40,8 +40,8 @@ const {
   unavailableFixture,
 } = await import("../dist/index.js");
 const { TEST_TARGET_ENV, startHost, testTarget } = await import("../../toolchain/dist/node/index.js");
-const { withPactToolbox } = await import("../../rstest/dist/preset.js");
-const { pactToolbox } = await import("../../vitest/dist/plugin.js");
+const { withPactbox } = await import("../../rstest/dist/preset.js");
+const { pactbox } = await import("../../vitest/dist/plugin.js");
 
 const COUNTER_V1 = `(namespace "home")
 
@@ -83,7 +83,7 @@ const COUNTER_V2 = COUNTER_V1.replace(
 );
 
 function makeProject(local = 'accounts = ["alice", "bob"]', deployer = "alice", namespace = '{ principal = "admin" }') {
-  const dir = mkdtempSync(join(tmpdir(), "pact-toolbox-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "pactbox-test-"));
   mkdirSync(join(dir, "pact"), { recursive: true });
   writeFileSync(
     join(dir, "pact.toml"),
@@ -133,7 +133,7 @@ async function readLocal(ctx, code) {
   return ctx.client.local(cmd, { preflight: false });
 }
 
-describe("@pact-toolbox/test + @pact-toolbox/toolchain startHost", () => {
+describe("@pactbox/test + @pactbox/toolchain startHost", () => {
   it("deploys once, runs codegen, isolates 4 workers, supports snapshots/loadFixture/time/matchers and redeploy", async () => {
     const dir = makeProject();
     let host;
@@ -322,7 +322,7 @@ describe("@pact-toolbox/test + @pact-toolbox/toolchain startHost", () => {
   it("matchers handle generated EventMatchers, qualified names, deepEqual edge cases, circular refs and stateful regexes", () => {
     const coinDesc = JSON.parse(
       /}>\((".*")\);\n$/s.exec(
-        readFileSync(new URL("../../../crates/kda-pact-codegen/tests/golden/coin.ts", import.meta.url), "utf8"),
+        readFileSync(new URL("../../../crates/pactbox-codegen/tests/golden/coin.ts", import.meta.url), "utf8"),
       )[1],
     );
     const coin = runtime.defineModule(coinDesc);
@@ -448,27 +448,27 @@ node = "http://127.0.0.1:1848"
         network: "local",
         node: "http://127.0.0.1:1",
       });
-      const plugin = pactToolbox({ root: dir });
+      const plugin = pactbox({ root: dir });
       assert.equal(plugin.config({}).test.fileParallelism, false, "a devnet target runs files one at a time");
-      const preset = withPactToolbox({ root: dir });
+      const preset = withPactbox({ root: dir });
       assert.deepEqual(preset.pool, { maxWorkers: 1 });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it("vitest plugin wires globalSetup, setupFiles, Node alias and full virtual:pact-toolbox/network", () => {
+  it("vitest plugin wires globalSetup, setupFiles, Node alias and full virtual:pactbox/network", () => {
     const dir = makeProject();
-    const plugin = pactToolbox({ isolation: "test", chains: "pair", root: dir });
-    assert.equal(plugin.name, "pact-toolbox-vitest");
+    const plugin = pactbox({ isolation: "test", chains: "pair", root: dir });
+    assert.equal(plugin.name, "pactbox-vitest");
     const cfg = plugin.config({});
     rmSync(dir, { recursive: true, force: true });
     assert.equal(cfg.test.fileParallelism, undefined, "forked local networks run files in parallel");
     assert.equal(cfg.test.globalSetup.length, 1);
     assert.equal(cfg.test.setupFiles.length, 1);
-    assert.equal(cfg.resolve?.alias["@pact-toolbox/wasm"], "@pact-toolbox/node");
-    const resolved = plugin.resolveId("virtual:pact-toolbox/network");
-    assert.equal(resolved, "\0virtual:pact-toolbox/network");
+    assert.equal(cfg.resolve?.alias["@pactbox/wasm"], "@pactbox/node");
+    const resolved = plugin.resolveId("virtual:pactbox/network");
+    assert.equal(resolved, "\0virtual:pactbox/network");
     const code = plugin.load(resolved);
     assert.ok(code && code.includes("getActiveNetwork"));
     assert.ok(code.includes("export const chains"));
@@ -480,11 +480,11 @@ node = "http://127.0.0.1:1848"
   it("rstest preset writes real .pact/rstest/network.mjs file and wires Node alias", () => {
     const dir = makeProject();
     try {
-      const preset = withPactToolbox({ root: dir, isolation: "test", chains: "pair" });
+      const preset = withPactbox({ root: dir, isolation: "test", chains: "pair" });
       assert.equal(preset.globalSetup.length, 1);
       assert.equal(preset.setupFiles.length, 1);
       assert.equal(preset.plugins.length, 1);
-      const aliasTarget = preset.tools.rspack.resolve.alias["virtual:pact-toolbox/network"];
+      const aliasTarget = preset.tools.rspack.resolve.alias["virtual:pactbox/network"];
       assert.ok(!aliasTarget.startsWith("data:"), "rstest must write a real file, not a data: URI");
       assert.ok(existsSync(aliasTarget));
       const contents = readFileSync(aliasTarget, "utf8");

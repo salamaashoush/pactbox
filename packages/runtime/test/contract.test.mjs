@@ -31,21 +31,21 @@ const signWith =
     return secrets.reduce((c, secret) => (signers.has(rt.publicKey(secret)) ? rt.signWithKey(c, secret) : c), command);
   };
 
-// coin's descriptor as `pact codegen` writes it (crates/kda-pact-codegen/tests/golden/coin.ts).
+// coin's descriptor as `pact codegen` writes it (crates/pactbox-codegen/tests/golden/coin.ts).
 const COIN = JSON.parse(
   /}>\((".*")\);\n$/s.exec(
-    readFileSync(new URL("../../../crates/kda-pact-codegen/tests/golden/coin.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../../../crates/pactbox-codegen/tests/golden/coin.ts", import.meta.url), "utf8"),
   )[1],
 );
 const coin = rt.defineModule(COIN);
 
-describe("vectors shared with kda-pact-api", () => {
+describe("vectors shared with pactbox-api", () => {
   test("hashes and keys", () => {
     for (const [text, hash] of vectors.hashes) assert.equal(rt.hash(text), hash);
     assert.equal(rt.publicKey(vectors.secret), vectors.public);
   });
 
-  test("a command is built as kda-pact-api encodes it, and signed as it signs", () => {
+  test("a command is built as pactbox-api encodes it, and signed as it signs", () => {
     const testnet = rt.network("testnet06");
     const tx = rt
       .exec('(coin.transfer "a" "b" (read-decimal "amount"))')
@@ -72,7 +72,7 @@ describe("SLH-DSA keys", () => {
   const local = rt.network("development", { url: "http://x" });
   const command = { cmd: pq.cmd, hash: rt.hash(pq.cmd), sigs: [{ pubKey: publicKey, sig: null }] };
 
-  test("a signature kda-pact-api made verifies, and a forged one names its key", () => {
+  test("a signature pactbox-api made verifies, and a forged one names its key", () => {
     const signed = rt.addSignatures(command, [{ pubKey: publicKey, sig: pq.sig }]);
     assert.equal(rt.isSigned(signed), true);
     assert.equal(rt.decodePayload(pq.cmd).signers[0].scheme, "SLH-DSA-SHA2-128s");
@@ -91,7 +91,7 @@ describe("SLH-DSA keys", () => {
   });
 
   if (dir.endsWith("wasm")) {
-    test("@pact-toolbox/wasm verifies SLH-DSA but refuses SLH-DSA keys", () => {
+    test("@pactbox/wasm verifies SLH-DSA but refuses SLH-DSA keys", () => {
       const refused = (e) => e instanceof rt.SignatureError && /does not make them/.test(e.message);
       assert.throws(() => rt.signWithKey(command, pq.secret), refused);
       assert.throws(() => rt.keyPair({ secretKey: pq.secret, scheme: "SLH-DSA-SHA2-128s" }), refused);
@@ -107,7 +107,7 @@ describe("SLH-DSA keys", () => {
       assert.throws(() => rt.keyPair({ secretKey: pq.secret, scheme: "SLH-DSA-SHA2-192s" }), rt.ValueError);
     });
 
-    test("signs with SLH-DSA as kda-pact-api does, and refuses a key of the wrong scheme for its signer", () => {
+    test("signs with SLH-DSA as pactbox-api does, and refuses a key of the wrong scheme for its signer", () => {
       assert.deepEqual(rt.signWithKey(command, pq.secret).sigs, [{ pubKey: publicKey, sig: pq.sig }]);
       const fresh = rt.keygen("SLH-DSA-SHA2-128s");
       assert.equal(fresh.account, `q:${fresh.publicKey}`);
@@ -264,7 +264,7 @@ describe("values", () => {
     const readDescriptor = (file) =>
       JSON.parse(
         /}>\((".*")\);\n$/s.exec(
-          readFileSync(new URL(`../../../crates/kda-pact-codegen/tests/golden/${file}`, import.meta.url), "utf8"),
+          readFileSync(new URL(`../../../crates/pactbox-codegen/tests/golden/${file}`, import.meta.url), "utf8"),
         )[1],
       );
     const escrow = rt.defineModule(readDescriptor("escrow.ts"));

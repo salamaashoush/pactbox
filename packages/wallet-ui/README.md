@@ -1,21 +1,21 @@
-# `@pact-toolbox/wallet-ui`
+# `@pactbox/wallet-ui`
 
 Framework-agnostic Kadena wallet UI rendered inside an isolated Shadow DOM: the connect dialog, wallet button & account menu, custom elements (`<pact-connect-button>`, `<pact-connect-dialog>`), 6 built-in theme presets, and an optional `./dev` entrypoint for the development wallet panel so production bundles carry zero dev-wallet UI.
 
 ## Installation
 
 ```bash
-npm install @pact-toolbox/wallet-ui @pact-toolbox/wallet @pact-toolbox/wasm
-# or: bun add @pact-toolbox/wallet-ui @pact-toolbox/wallet @pact-toolbox/wasm
-# or: pnpm add @pact-toolbox/wallet-ui @pact-toolbox/wallet @pact-toolbox/wasm
+npm install @pactbox/wallet-ui @pactbox/wallet @pactbox/wasm
+# or: bun add @pactbox/wallet-ui @pactbox/wallet @pactbox/wasm
+# or: pnpm add @pactbox/wallet-ui @pactbox/wallet @pactbox/wasm
 ```
 
 ## Quick Start
 
 ```ts
-import { WalletRegistry } from "@pact-toolbox/wallet";
-import { eckoWallet } from "@pact-toolbox/wallet-ecko";
-import { mountConnectButton, mountConnectDialog } from "@pact-toolbox/wallet-ui";
+import { WalletRegistry } from "@pactbox/wallet";
+import { eckoWallet } from "@pactbox/wallet-ecko";
+import { mountConnectButton, mountConnectDialog } from "@pactbox/wallet-ui";
 
 const registry = new WalletRegistry([eckoWallet()]);
 const host = document.getElementById("wallet-button")!;
@@ -42,18 +42,18 @@ const dialog = mountConnectDialog(document.body, {
 });
 ```
 
-For development environments only, mount the isolated dev-wallet panel from `@pact-toolbox/wallet-ui/dev`:
+For development environments only, mount the isolated dev-wallet panel from `@pactbox/wallet-ui/dev`:
 
 ```ts
-import { mountDevWallet } from "@pact-toolbox/wallet-ui/dev";
+import { mountDevWallet } from "@pactbox/wallet-ui/dev";
 ```
 
 ## Entrypoints & Key Exports
 
 | Subpath | Exports | Purpose |
 |---|---|---|
-| `@pact-toolbox/wallet-ui` | `mountConnectButton`, `mountConnectDialog`, `registerWalletElements`, `createWalletTheme`, `WALLET_THEME_PRESETS` | Production connect dialog, wallet button, custom elements (`<pact-connect-button>`, `<pact-connect-dialog>`), and theming |
-| `@pact-toolbox/wallet-ui/dev` | `mountDevWallet`, `registerDevWalletElement`, `WalletView`, `approveSigning`, `approveExternalSigning`, `requestConnection`, `requestUnlock`, `inspectedOf`, `FUND_AMOUNT` | Development wallet panel and interactive signing / connection / unlock approval dialogs |
+| `@pactbox/wallet-ui` | `mountConnectButton`, `mountConnectDialog`, `registerWalletElements`, `createWalletTheme`, `WALLET_THEME_PRESETS` | Production connect dialog, wallet button, custom elements (`<pact-connect-button>`, `<pact-connect-dialog>`), and theming |
+| `@pactbox/wallet-ui/dev` | `mountDevWallet`, `registerDevWalletElement`, `WalletView`, `approveSigning`, `approveExternalSigning`, `requestConnection`, `requestUnlock`, `inspectedOf`, `FUND_AMOUNT` | Development wallet panel and interactive signing / connection / unlock approval dialogs |
 
 ### Theme Presets & Options (`WalletUiTheme`)
 
@@ -64,5 +64,5 @@ import { mountDevWallet } from "@pact-toolbox/wallet-ui/dev";
 
 - **Root README:** [`../../README.md`](../../README.md)
 - **SDK Docs:** [`../../site/docs/sdk/wallets.md`](../../site/docs/sdk/wallets.md)
-- **Related:** [`@pact-toolbox/react`](../react/README.md), [`@pact-toolbox/wallet`](../wallet/README.md), [`@pact-toolbox/dev-wallet`](../dev-wallet/README.md)
+- **Related:** [`@pactbox/react`](../react/README.md), [`@pactbox/wallet`](../wallet/README.md), [`@pactbox/dev-wallet`](../dev-wallet/README.md)
 - **License:** `BSD-3-Clause`

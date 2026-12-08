@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { ProjectInfo, ProjectNetworkInfo } from "@pact-toolbox/toolchain";
+import type { ProjectInfo, ProjectNetworkInfo } from "@pactbox/toolchain";
 
 import type { DevJson } from "./types.js";
 
@@ -11,7 +11,7 @@ export interface RenderNetworkOptions {
   readonly devJson?: DevJson | null;
   readonly network?: string;
   readonly allowLocal?: boolean;
-  /** Runtime package to import `network` / `onDeployed` from. Defaults to `"@pact-toolbox/wasm"`. */
+  /** Runtime package to import `network` / `onDeployed` from. Defaults to `"@pactbox/wasm"`. */
   readonly runtimePkg?: string;
 }
 
@@ -34,25 +34,25 @@ export function resolveProductionNetwork(
   const chosen = networkOption ?? process.env.PACT_NETWORK;
   if (!chosen) {
     throw new Error(
-      `[pact-toolbox] Production build requires a target network. Pass { network } to the plugin or set PACT_NETWORK. Available networks in pact.toml: ${names.join(", ") || "(none)"}`,
+      `[pactbox] Production build requires a target network. Pass { network } to the plugin or set PACT_NETWORK. Available networks in pact.toml: ${names.join(", ") || "(none)"}`,
     );
   }
   const info = project.networks[chosen];
   if (!info) {
     throw new Error(
-      `[pact-toolbox] Unknown network "${chosen}" in pact.toml. Available networks: ${names.join(", ") || "(none)"}`,
+      `[pactbox] Unknown network "${chosen}" in pact.toml. Available networks: ${names.join(", ") || "(none)"}`,
     );
   }
   if (info.local && !allowLocal) {
     throw new Error(
-      `[pact-toolbox] Refusing to build a production bundle against local network "${chosen}". Pass { allowLocal: true } only for local preview or E2E builds.`,
+      `[pactbox] Refusing to build a production bundle against local network "${chosen}". Pass { allowLocal: true } only for local preview or E2E builds.`,
     );
   }
   return info;
 }
 
 /**
- * Generates ESM source for `virtual:pact-toolbox/network`.
+ * Generates ESM source for `virtual:pactbox/network`.
  *
  * - In development (`mode: "dev"`): uses `.pact/dev.json` for the active local
  *   network endpoint, chains, and namespace binding, and exposes ONLY the
@@ -63,8 +63,8 @@ export function resolveProductionNetwork(
  */
 export function renderNetworkModule(opts: RenderNetworkOptions): string {
   // Default to the browser-safe WASM runtime; server/SSR environments explicitly
-  // pass `runtimePkg: "@pact-toolbox/node"` or alias `@pact-toolbox/wasm`.
-  const runtimePkg = opts.runtimePkg ?? "@pact-toolbox/wasm";
+  // pass `runtimePkg: "@pactbox/node"` or alias `@pactbox/wasm`.
+  const runtimePkg = opts.runtimePkg ?? "@pactbox/wasm";
 
   if (opts.mode === "dev") {
     const dev = opts.devJson ?? readDevJson(opts.project.root);
@@ -85,7 +85,7 @@ export function renderNetworkModule(opts: RenderNetworkOptions): string {
       bindings[opts.project.homeNamespace] = namespace;
     }
 
-    // Public half only: never embed development secret keys in virtual:pact-toolbox/network.
+    // Public half only: never embed development secret keys in virtual:pactbox/network.
     const publicAccounts = (dev?.accounts ?? []).map((a) => {
       const scheme = a.scheme ?? "ED25519";
       const keysetKey = a.keysetKey ?? (scheme.startsWith("SLH-DSA") ? `q${a.public}` : a.public);
@@ -158,7 +158,7 @@ export function renderNetworkModule(opts: RenderNetworkOptions): string {
 }
 
 /**
- * Generates ESM source for `virtual:pact-toolbox/dev-wallet`.
+ * Generates ESM source for `virtual:pactbox/dev-wallet`.
  *
  * - In development: holds the local network's development accounts in a
  *   `DevWallet`, announces it as a Kadena provider, and connects to `pact
@@ -197,8 +197,8 @@ export function renderDevWalletModule(mode: "dev" | "prod", devJson?: DevJson | 
 
   return [
     `"use client";`,
-    `import { DevWallet } from "@pact-toolbox/dev-wallet";`,
-    `import { injectDevWalletProvider } from "@pact-toolbox/wallet-dev";`,
+    `import { DevWallet } from "@pactbox/dev-wallet";`,
+    `import { injectDevWalletProvider } from "@pactbox/wallet-dev";`,
     `export const devAccounts = ${accountsPayload};`,
     `export const devEndpoint = ${endpointJson};`,
     `export const devNetworkId = ${networkIdJson};`,
@@ -215,15 +215,15 @@ export function renderDevWalletModule(mode: "dev" | "prod", devJson?: DevJson | 
     `      if (disposed) return;`,
     `      detachProvider = injectDevWalletProvider(wallet, { urls: [devEndpoint] });`,
     `    } catch (error) {`,
-    `      console.error("[pact-toolbox] development wallet:", error);`,
+    `      console.error("[pactbox] development wallet:", error);`,
     `    }`,
     `  })();`,
     `  if (import.meta.hot) {`,
     `    import.meta.hot.dispose(() => { disposed = true; detachProvider?.(); });`,
     `  }`,
     `  if (typeof EventSource === "undefined") return;`,
-    `  if (window.__PACT_TOOLBOX_DEV_ES__) {`,
-    `    try { window.__PACT_TOOLBOX_DEV_ES__.close(); } catch {}`,
+    `  if (window.__PACTBOX_DEV_ES__) {`,
+    `    try { window.__PACTBOX_DEV_ES__.close(); } catch {}`,
     `  }`,
     `  let banner = null;`,
     `  const appendBanner = (el) => {`,
@@ -235,8 +235,8 @@ export function renderDevWalletModule(mode: "dev" | "prod", devJson?: DevJson | 
     `  };`,
     `  const showBanner = (text) => {`,
     `    if (!banner) {`,
-    `      banner = document.getElementById("pact-toolbox-dev-banner") || document.createElement("div");`,
-    `      banner.id = "pact-toolbox-dev-banner";`,
+    `      banner = document.getElementById("pactbox-dev-banner") || document.createElement("div");`,
+    `      banner.id = "pactbox-dev-banner";`,
     `      banner.style.cssText = "position:fixed;left:12px;right:12px;bottom:12px;z-index:2147483647;background:#7f1d1d;color:#fef2f2;padding:12px 16px;border-radius:8px;font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;box-shadow:0 8px 24px rgba(0,0,0,0.35)";`,
     `      if (!banner.parentNode) appendBanner(banner);`,
     `    }`,
@@ -244,7 +244,7 @@ export function renderDevWalletModule(mode: "dev" | "prod", devJson?: DevJson | 
     `  };`,
     `  const clearBanner = () => { if (banner) { banner.remove(); banner = null; } };`,
     `  const es = new EventSource(devEndpoint + "/dev/events");`,
-    `  window.__PACT_TOOLBOX_DEV_ES__ = es;`,
+    `  window.__PACTBOX_DEV_ES__ = es;`,
     `  es.addEventListener("deployed", () => clearBanner());`,
     `  es.addEventListener("failed", (ev) => {`,
     `    try {`,

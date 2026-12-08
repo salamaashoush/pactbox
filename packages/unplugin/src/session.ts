@@ -3,9 +3,9 @@ import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { type ProjectInfo, projectInfo } from "@pact-toolbox/toolchain";
+import { type ProjectInfo, projectInfo } from "@pactbox/toolchain";
 
-import type { DevDeployedEvent, DevFailedEvent, DevJson, DevLock, PactToolboxPluginOptions } from "./types.js";
+import type { DevDeployedEvent, DevFailedEvent, DevJson, DevLock, PactboxPluginOptions } from "./types.js";
 import { readDevJson } from "./virtual.js";
 
 export interface DevSession {
@@ -19,7 +19,7 @@ export interface DevSession {
   killSync(): void;
 }
 
-const SESSION_KEY = Symbol.for("@pact-toolbox/unplugin/sessions");
+const SESSION_KEY = Symbol.for("@pactbox/unplugin/sessions");
 
 function sessionRegistry(): Map<string, Promise<DevSession>> {
   const g = globalThis as Record<symbol, Map<string, Promise<DevSession>> | undefined>;
@@ -85,7 +85,7 @@ function resolveDefaultPactBin(): { command: string; prefixArgs: string[] } {
       : { command: envBin, prefixArgs: [] };
   }
   try {
-    const resolved = import.meta.resolve("@pact-toolbox/toolchain");
+    const resolved = import.meta.resolve("@pactbox/toolchain");
     const entry = fileURLToPath(resolved);
     const candidate = join(dirname(entry), "bin", "pact.mjs");
     if (existsSync(candidate)) {
@@ -194,7 +194,7 @@ function startEventStream(
  * `.pact/dev.lock` + `/health-check`) or spawns one with `--parent-pid` and
  * waits for its initial deploy and codegen to finish before resolving.
  */
-export async function ensureDevSession(options: PactToolboxPluginOptions = {}): Promise<DevSession> {
+export async function ensureDevSession(options: PactboxPluginOptions = {}): Promise<DevSession> {
   const startDir = options.root ?? process.cwd();
   const project = projectInfo(startDir);
   const key = canonicalRoot(project.root);
@@ -234,7 +234,7 @@ export async function ensureDevSession(options: PactToolboxPluginOptions = {}): 
 async function startOrAttach(
   project: ProjectInfo,
   canonRoot: string,
-  options: PactToolboxPluginOptions,
+  options: PactboxPluginOptions,
 ): Promise<DevSession> {
   const log = options.log ?? ((line: string) => console.log(`[pact] ${line}`));
   const lockPath = join(project.root, ".pact", "dev.lock");
@@ -314,12 +314,12 @@ async function startOrAttach(
     const currentSpawnError = getSpawnError();
     if (currentSpawnError !== null) {
       throw new Error(
-        `[pact-toolbox] Failed to spawn \`${command}\`: ${currentSpawnError.message}`,
+        `[pactbox] Failed to spawn \`${command}\`: ${currentSpawnError.message}`,
       );
     }
     if (exitedCode !== null) {
       throw new Error(
-        `[pact-toolbox] \`pact dev\` exited early with code ${exitedCode}:\n${stderrTail}`,
+        `[pactbox] \`pact dev\` exited early with code ${exitedCode}:\n${stderrTail}`,
       );
     }
     const dev = readDevJson(project.root);
@@ -341,7 +341,7 @@ async function startOrAttach(
     } catch {
       // ignore
     }
-    throw new Error(`[pact-toolbox] Timed out waiting for \`pact dev\` to deploy:\n${stderrTail}`);
+    throw new Error(`[pactbox] Timed out waiting for \`pact dev\` to deploy:\n${stderrTail}`);
   }
 
   return createSessionHandle(project, endpoint, child, canonRoot);

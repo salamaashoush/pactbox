@@ -11,7 +11,7 @@ import {
 } from "@barqjs/arc";
 import { TraceView } from "@barqjs/arc-workbench";
 import { For, Show } from "@barqjs/core";
-import { inspectedOf } from "@pact-toolbox/wallet-ui/dev";
+import { inspectedOf } from "@pactbox/wallet-ui/dev";
 
 import type { DevAccount } from "../pact/protocol.ts";
 import type { Transaction, TransactionData } from "../pact/transactions.ts";

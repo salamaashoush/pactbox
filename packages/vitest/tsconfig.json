@@ -14,8 +14,8 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": false,
     "paths": {
-      "@pact-toolbox/test": ["../test/dist/index.d.ts"],
-      "@pact-toolbox/toolchain": ["../toolchain/dist/node/index.d.ts"]
+      "@pactbox/test": ["../test/dist/index.d.ts"],
+      "@pactbox/toolchain": ["../toolchain/dist/node/index.d.ts"]
     }
   },
   "include": ["src/**/*.ts"]

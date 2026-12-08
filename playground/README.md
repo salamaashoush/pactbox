@@ -1,11 +1,11 @@
-# Pact playground
+# PactBox Playground
 
-The Pact toolchain in the browser: `@pact-toolbox/toolchain-wasm` runs REPL
+The PactBox toolchain in the browser: `@pactbox/toolchain-wasm` runs REPL
 scripts, the check, the formatter and the language server in Web Workers, and
 the page is a barq app on `@barqjs/arc`.
 
 ```bash
-just wasm          # from the repository root: builds @pact-toolbox/toolchain-wasm (needs wasm-pack)
+just wasm          # from the repository root: builds @pactbox/toolchain-wasm (needs wasm-pack)
 bun install
 bun run dev
 bun run build      # into dist/
@@ -52,7 +52,7 @@ bun run check      # barq check
   tab row's end, module sources to a read-only one, and module pages to
   `ModulePage`. The Tests view runs `.repl` scripts in the session and
   TypeScript tests (`*.test.ts`) in a worker of the preview origin with
-  the real `@pact-toolbox/vitest` or `@pact-toolbox/rstest`: each file
+  the real `@pactbox/vitest` or `@pactbox/rstest`: each file
   leases a fork of the project deployed apart from the node, and each
   test reverts to it, as `pact test` isolates tests, so the node, its
   saved chain and its transaction log never see a test. A
@@ -67,11 +67,11 @@ bun run check      # barq check
   `PreviewFrame` on an origin of its own (`src/preview/`). The dev server
   starts that origin beside itself; a build takes it from
   `PLAYGROUND_PREVIEW_ORIGIN`, where `@barqjs/arc-playground/origin`'s files
-  are served. The app runs the `@pact-toolbox/*` packages as built in this
+  are served. The app runs the `@pactbox/*` packages as built in this
   repository (`host-packages/`, `npm.packages`) and npm's for the rest; its
   local network is the preview origin, whose `/chainweb/` the page's session
   worker answers and whose `/dev/events` streams deploys as `pact dev` does;
-  `virtual:pact-toolbox/network` is the network the title bar has chosen;
+  `virtual:pactbox/network` is the network the title bar has chosen;
   and the dev wallet is a provider on the page whose requests the playground
   answers, its connection and signing approvals drawn here. The bottom panel
   holds the preview's Console, the REPL (arc-workbench's `Repl` with the playground's `:commands`,
@@ -138,10 +138,10 @@ bun run check      # barq check
   Fund opens one dialog for any account, key, chain and amount, and asks
   testnet06's coin faucet for it; the local network has the
   same faucet module at the same principal (`packages/faucet`), so it
-  funds the same way locally, run by `kda-pact-accounts`' funding flow
+  funds the same way locally, run by `pactbox-accounts`' funding flow
   with its node requests answered by the in-browser network.
 - The status bar's network picks where the playground reads and calls: the
-  local network, testnet06, mainnet01 (from `kda-chainweb-version`) or a
+  local network, testnet06, mainnet01 (from `pactbox-chainweb-version`) or a
   node by its URL. A real network is read through the shared Rust client's
   fetch transport, which the playground does not have yet; until then a
   real network shows what it waits for.

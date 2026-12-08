@@ -1,7 +1,7 @@
-import type { PactToolboxPluginOptions } from "./types.js";
+import type { PactboxPluginOptions } from "./types.js";
 import { type CompilerPlugin, createCompilerPlugin } from "./webpack-core.js";
 
-/** Plain webpack plugin (`@pact-toolbox/unplugin/webpack`). */
-export function pactToolbox(options: PactToolboxPluginOptions = {}): CompilerPlugin {
+/** Plain webpack plugin (`@pactbox/unplugin/webpack`). */
+export function pactbox(options: PactboxPluginOptions = {}): CompilerPlugin {
   return createCompilerPlugin("webpack", options);
 }

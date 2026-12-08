@@ -10,7 +10,7 @@ import {
   batchNetwork,
   makeWalletError,
   resolveRuntime,
-} from "@pact-toolbox/wallet";
+} from "@pactbox/wallet";
 
 /** Shape of the injected `window.kadena` provider exposed by eckoWALLET. */
 export interface EckoProvider {

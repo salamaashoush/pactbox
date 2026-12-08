@@ -3,11 +3,11 @@ import { describe, it } from "node:test";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { WalletError, WalletRegistry, applyQuicksignResponse, keypairWallet, providerToWallet } from "@pact-toolbox/wallet";
-import { eckoWallet } from "@pact-toolbox/wallet-ecko";
-import { chainweaverWallet } from "@pact-toolbox/wallet-chainweaver";
-import { walletConnectWallet } from "@pact-toolbox/wallet-walletconnect";
-import { magicWallet } from "@pact-toolbox/wallet-magic";
+import { WalletError, WalletRegistry, applyQuicksignResponse, keypairWallet, providerToWallet } from "@pactbox/wallet";
+import { eckoWallet } from "@pactbox/wallet-ecko";
+import { chainweaverWallet } from "@pactbox/wallet-chainweaver";
+import { walletConnectWallet } from "@pactbox/wallet-walletconnect";
+import { magicWallet } from "@pactbox/wallet-magic";
 
 const runtimePath = process.env.PACT_RUNTIME;
 if (!runtimePath) throw new Error("PACT_RUNTIME must point at dist/wasm or dist/node");
@@ -110,7 +110,7 @@ describe("WalletRegistry & keypairWallet", () => {
     assert.equal(accounts[0].label, "alice");
     assert.equal(registry.active?.id, "keypair");
     assert.equal(registry.account?.accountName, `k:${k1.publicKey}`);
-    assert.equal(storage.getItem("pact-toolbox:wallet"), "keypair");
+    assert.equal(storage.getItem("pactbox:wallet"), "keypair");
     assert.ok(changes >= 1);
 
     registry.selectAccount(accounts[1]);
@@ -157,15 +157,15 @@ describe("WalletRegistry & keypairWallet", () => {
     off();
     await registry.disconnect();
     assert.equal(registry.active, null);
-    assert.equal(storage.getItem("pact-toolbox:wallet"), null);
+    assert.equal(storage.getItem("pactbox:wallet"), null);
     assert.throws(() => registry.selectAccount(accounts[0]), WalletError);
 
     // unregister() disconnects active wallet and clears persisted storage.
     await registry.connect("keypair", "testnet06");
-    assert.equal(storage.getItem("pact-toolbox:wallet"), "keypair");
+    assert.equal(storage.getItem("pactbox:wallet"), "keypair");
     registry.unregister("keypair");
     assert.equal(registry.active, null);
-    assert.equal(storage.getItem("pact-toolbox:wallet"), null);
+    assert.equal(storage.getItem("pactbox:wallet"), null);
   });
 
   it("keeps a wallet connected when a second connect to it supersedes the first", async () => {

@@ -10,7 +10,7 @@ A TextMate grammar gives basic highlighting before the server answers.
 1. Put the `pact` binary on `PATH`, from the repository root:
 
    ```sh
-   cargo install --path crates/kda-pact-cli
+   cargo install --path crates/pactbox-cli
    ```
 
 2. Build and package the extension:

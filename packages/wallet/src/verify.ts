@@ -4,16 +4,16 @@ let cachedDefault: Promise<WalletRuntime> | undefined;
 
 /**
  * Resolves the Rust runtime backing signature verification and quicksign
- * encoding: uses the caller-provided `@pact-toolbox/wasm` or
- * `@pact-toolbox/node` module when supplied, otherwise lazily imports
- * `@pact-toolbox/wasm`.
+ * encoding: uses the caller-provided `@pactbox/wasm` or
+ * `@pactbox/node` module when supplied, otherwise lazily imports
+ * `@pactbox/wasm`.
  */
 export function resolveRuntime(runtime?: WalletRuntime): Promise<WalletRuntime> {
   if (runtime !== undefined) return Promise.resolve(runtime);
-  cachedDefault ??= (import("@pact-toolbox/wasm" as string) as Promise<WalletRuntime>).catch((error: unknown) => {
+  cachedDefault ??= (import("@pactbox/wasm" as string) as Promise<WalletRuntime>).catch((error: unknown) => {
     cachedDefault = undefined;
     throw new WalletError(
-      `No Pact runtime available: pass a runtime (@pact-toolbox/wasm or @pact-toolbox/node) or install @pact-toolbox/wasm (${String(error)})`,
+      `No Pact runtime available: pass a runtime (@pactbox/wasm or @pactbox/node) or install @pactbox/wasm (${String(error)})`,
     );
   });
   return cachedDefault;

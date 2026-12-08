@@ -21,7 +21,7 @@ export {
   HttpError,
   NetworkError,
   PactFailure,
-  PactToolboxError,
+  PactboxError,
   SignatureError,
   Throttled,
   Timeout,

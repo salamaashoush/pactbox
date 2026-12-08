@@ -5,13 +5,13 @@ interface ImportMetaEnv {
   readonly VITE_PREVIEW_ORIGIN?: string;
 }
 
-declare module "virtual:pact-toolbox/host-packages" {
+declare module "virtual:pactbox/host-packages" {
   /** Each hosted package by name: its folder under `host-packages/` and its files. */
   const packages: Readonly<Record<string, { readonly dir: string; readonly files: readonly string[] }>>;
   export default packages;
 }
 
-declare module "virtual:pact-toolbox/starter-examples" {
+declare module "virtual:pactbox/starter-examples" {
   /** Built-in full-stack starter workspaces generated directly from `pact new`'s templates. */
   const starters: readonly {
     readonly id: string;
@@ -23,7 +23,7 @@ declare module "virtual:pact-toolbox/starter-examples" {
   export default starters;
 }
 
-declare module "virtual:pact-toolbox/type-libs" {
+declare module "virtual:pactbox/type-libs" {
   /** TypeScript `.d.ts` and `package.json` files laid out under `node_modules/` for Monaco's TS worker. */
   const typeLibs: Readonly<Record<string, string>>;
   export default typeLibs;

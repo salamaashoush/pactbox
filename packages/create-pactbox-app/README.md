@@ -1,24 +1,24 @@
-# `create-pact-toolbox-app`
+# `create-pactbox-app`
 
-Interactive project scaffolder for Kadena Pact 5 smart contracts and full-stack dApps. Delegates directly to `@pact-toolbox/toolchain`'s bundled `pact new` command so npm/bun users get the exact same starters, codegen, and dependency locking as the Rust CLI.
+Interactive project scaffolder for Kadena Pact 5 smart contracts and full-stack dApps. Delegates directly to `@pactbox/toolchain`'s bundled `pact new` command so npm/bun users get the exact same starters, codegen, and dependency locking as the Rust CLI.
 
 ## Usage
 
 ```bash
 # Interactive prompt (defaults to `--app` full-stack scaffold)
-npm create pact-toolbox-app my-app
+npm create pactbox-app my-app
 # or
-npx create-pact-toolbox-app my-app
+npx create-pactbox-app my-app
 # or
-bun create pact-toolbox-app my-app
+bun create pactbox-app my-app
 # or
-pnpm create pact-toolbox-app my-app
+pnpm create pactbox-app my-app
 ```
 
 Non-interactive example:
 
 ```bash
-npx create-pact-toolbox-app my-dex \
+npx create-pactbox-app my-dex \
   --template amm \
   --framework react \
   --bundler vite \
@@ -47,5 +47,5 @@ npx create-pact-toolbox-app my-dex \
 
 - **Root README:** [`../../README.md`](../../README.md)
 - **Starters Guide:** [`../../site/docs/getting-started/templates.md`](../../site/docs/getting-started/templates.md)
-- **Related:** [`@pact-toolbox/toolchain`](../toolchain/README.md), [`@pact-toolbox/unplugin`](../unplugin/README.md)
+- **Related:** [`@pactbox/toolchain`](../toolchain/README.md), [`@pactbox/unplugin`](../unplugin/README.md)
 - **License:** `BSD-3-Clause`

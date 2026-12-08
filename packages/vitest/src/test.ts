@@ -7,15 +7,15 @@ import {
   defineFixture,
   pactMatchers,
   unavailableFixture,
-} from "@pact-toolbox/test";
+} from "@pactbox/test";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test as vitestTest } from "vitest";
 
 import { ensureWorkerSession } from "./session.js";
-import type { PactToolboxProvided } from "./types.js";
+import type { PactboxProvided } from "./types.js";
 
 declare module "vitest" {
   interface ProvidedContext {
-    pactToolbox: PactToolboxProvided;
+    pactbox: PactboxProvided;
   }
 
   // Declaration merging needs the runner's own type parameter, `any` default included.

@@ -1,20 +1,20 @@
-# `@pact-toolbox/wallet-chainweaver`
+# `@pactbox/wallet-chainweaver`
 
-Chainweaver desktop local signing server adapter for `@pact-toolbox/wallet`. Probes `http://127.0.0.1:9467/v1/quicksign` silently without prompting, serializes signing requests one at a time, and verifies every returned signature in Rust.
+Chainweaver desktop local signing server adapter for `@pactbox/wallet`. Probes `http://127.0.0.1:9467/v1/quicksign` silently without prompting, serializes signing requests one at a time, and verifies every returned signature in Rust.
 
 ## Installation
 
 ```bash
-npm install @pact-toolbox/wallet-chainweaver @pact-toolbox/wallet @pact-toolbox/wasm
-# or: bun add @pact-toolbox/wallet-chainweaver @pact-toolbox/wallet @pact-toolbox/wasm
-# or: pnpm add @pact-toolbox/wallet-chainweaver @pact-toolbox/wallet @pact-toolbox/wasm
+npm install @pactbox/wallet-chainweaver @pactbox/wallet @pactbox/wasm
+# or: bun add @pactbox/wallet-chainweaver @pactbox/wallet @pactbox/wasm
+# or: pnpm add @pactbox/wallet-chainweaver @pactbox/wallet @pactbox/wasm
 ```
 
 ## Quick Start
 
 ```ts
-import { WalletRegistry } from "@pact-toolbox/wallet";
-import { chainweaverWallet } from "@pact-toolbox/wallet-chainweaver";
+import { WalletRegistry } from "@pactbox/wallet";
+import { chainweaverWallet } from "@pactbox/wallet-chainweaver";
 
 const registry = new WalletRegistry([
   chainweaverWallet({
@@ -40,11 +40,11 @@ await registry.connect("chainweaver", "testnet06");
 | `accounts` | `[]` | Known accounts (Chainweaver desktop has no account-query HTTP route) |
 | `networkName` / `urls` | — | Optional metadata returned by `network()` |
 | `fetch` | `globalThis.fetch` | Custom HTTP fetch implementation |
-| `runtime` | auto-resolved | Explicit `WalletRuntime` (`@pact-toolbox/wasm` or `@pact-toolbox/node`) |
+| `runtime` | auto-resolved | Explicit `WalletRuntime` (`@pactbox/wasm` or `@pactbox/node`) |
 
 ## Related Packages & Docs
 
 - **Root README:** [`../../README.md`](../../README.md)
 - **SDK Docs:** [`../../site/docs/sdk/wallets.md`](../../site/docs/sdk/wallets.md)
-- **Related:** [`@pact-toolbox/wallet`](../wallet/README.md), [`@pact-toolbox/wallet-ui`](../wallet-ui/README.md), [`@pact-toolbox/react`](../react/README.md)
+- **Related:** [`@pactbox/wallet`](../wallet/README.md), [`@pactbox/wallet-ui`](../wallet-ui/README.md), [`@pactbox/react`](../react/README.md)
 - **License:** `BSD-3-Clause`

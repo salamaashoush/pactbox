@@ -8,7 +8,7 @@ import { defineConfig, type PluginOption } from "vite";
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-/** Each `@pact-toolbox/*` package the dApp preview installs from this repository, by its built folder. */
+/** Each `@pactbox/*` package the dApp preview installs from this repository, by its built folder. */
 const HOST_PACKAGE_DIRS = [
   "runtime/dist/wasm",
   "wallet/dist",
@@ -25,10 +25,10 @@ const HOST_PACKAGE_DIRS = [
   "rstest/dist",
 ];
 
-const HOST_PACKAGES = "virtual:pact-toolbox/host-packages";
+const HOST_PACKAGES = "virtual:pactbox/host-packages";
 const HOST_PACKAGES_PATH = "host-packages/";
-const STARTER_EXAMPLES = "virtual:pact-toolbox/starter-examples";
-const TYPE_LIBS = "virtual:pact-toolbox/type-libs";
+const STARTER_EXAMPLES = "virtual:pactbox/starter-examples";
+const TYPE_LIBS = "virtual:pactbox/type-libs";
 
 interface HostPackage {
   /** The package's folder under `host-packages/`. */
@@ -58,7 +58,7 @@ function hostPackages(): Map<string, HostPackage & { root: string }> {
       if (!entry.isFile() || !shipped(entry.name)) continue;
       files.push(path.relative(root, path.join(entry.parentPath, entry.name)).split(path.sep).join("/"));
     }
-    out.set(manifest.name, { dir: manifest.name.replace(/^@pact-toolbox\//, ""), files: files.sort(), root });
+    out.set(manifest.name, { dir: manifest.name.replace(/^@pactbox\//, ""), files: files.sort(), root });
   }
   return out;
 }
@@ -71,7 +71,7 @@ const MIME: Record<string, string> = {
 };
 
 /**
- * The `@pact-toolbox/*` packages the dApp preview installs from the
+ * The `@pactbox/*` packages the dApp preview installs from the
  * playground rather than the registry, as built in this repository: a module
  * listing each package's files, which the playground fetches from
  * `host-packages/` (served by the dev server, emitted by a build) when the
@@ -217,7 +217,7 @@ function previewOrigin(): PluginOption {
 }
 
 /**
- * Collects `.d.ts` and `package.json` files for all workspace `@pact-toolbox/*`
+ * Collects `.d.ts` and `package.json` files for all workspace `@pactbox/*`
  * packages plus React/Vite types so Monaco's built-in TypeScript worker has
  * complete IntelliSense, hover docs, diagnostics, and Go to Definition across
  * every starter project.
@@ -262,12 +262,12 @@ function typeLibs(): PluginOption {
         }
       }
 
-      // Also expose `virtual:pact-toolbox/network` & `virtual:pact-toolbox/dev-wallet`
+      // Also expose `virtual:pactbox/network` & `virtual:pactbox/dev-wallet`
       // as a global ambient declaration so every file sees them without needing a manual
-      // `/// <reference types="@pact-toolbox/unplugin/client" />`.
+      // `/// <reference types="@pactbox/unplugin/client" />`.
       const clientDts = path.join(REPO_ROOT, "packages/unplugin/dist/client.d.ts");
       if (existsSync(clientDts)) {
-        libs["node_modules/@pact-toolbox/unplugin-client-globals.d.ts"] = readFileSync(clientDts, "utf8");
+        libs["node_modules/@pactbox/unplugin-client-globals.d.ts"] = readFileSync(clientDts, "utf8");
       }
 
       for (const [name, roots] of INSTALLED_PKGS) {
@@ -294,7 +294,7 @@ function typeLibs(): PluginOption {
 }
 
 /**
- * `@pact-toolbox/wallet-ui` is linked to its workspace source outside
+ * `@pactbox/wallet-ui` is linked to its workspace source outside
  * `playground/`, where `@barqjs/*` are peer deps. Route its `@barqjs/*`
  * imports through the playground's `node_modules` so Vite resolves the
  * installed registry packages.
@@ -319,7 +319,7 @@ export default defineConfig({
   plugins: [
     resolveWorkspaceBarq(),
     barq({
-      boot: { workbench: "pact-playground", label: "Loading the Pact playground" },
+      boot: { workbench: "pact-playground", label: "Loading PactBox playground" },
     }),
     previewOrigin(),
     servedHostPackages(),
@@ -338,11 +338,11 @@ export default defineConfig({
   optimizeDeps: {
     // Keep wasm loaders unbundled so `new URL("./*.wasm", import.meta.url)` resolves cleanly.
     exclude: [
-      "@pact-toolbox/toolchain-wasm",
-      "@pact-toolbox/dev-wallet",
-      "@pact-toolbox/wasm",
-      "@pact-toolbox/evm-wasm",
-      "@pact-toolbox/zk-wasm",
+      "@pactbox/toolchain-wasm",
+      "@pactbox/dev-wallet",
+      "@pactbox/wasm",
+      "@pactbox/evm-wasm",
+      "@pactbox/zk-wasm",
       "@midnight-ntwrk/compact-runtime",
       "midnight-zkir-wasm",
       "esbuild-wasm",
@@ -350,7 +350,7 @@ export default defineConfig({
   },
   resolve: {
     // The toolkit's own linked packages, one copy each beside the page's.
-    dedupe: ["@pact-toolbox/dev-wallet", "@pact-toolbox/wallet"],
+    dedupe: ["@pactbox/dev-wallet", "@pactbox/wallet"],
   },
   worker: { format: "es" },
   build: {

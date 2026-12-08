@@ -1,7 +1,7 @@
-/** What the session worker answers, as `kda-pact-wasm` returns it. */
+/** What the session worker answers, as `pactbox-toolchain-wasm` returns it. */
 
 import type { JsonSchema, SchemaValue } from "@barqjs/arc";
-import type { SigningScheme, UnsignedCommand } from "@pact-toolbox/wasm";
+import type { SigningScheme, UnsignedCommand } from "@pactbox/wasm";
 
 export interface Position {
   line: number;
@@ -406,7 +406,7 @@ export type DeployHalt =
   | { progress: StepProgress[]; done: DeployReport }
   | { error: string };
 
-/** A public network, as `kda-chainweb-version` defines it. */
+/** A public network, as `pactbox-chainweb-version` defines it. */
 export interface PublicNetwork {
   id: string;
   /** Chains today. */

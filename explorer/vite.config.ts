@@ -50,7 +50,7 @@ async function barqSafe(): Promise<PluginOption[]> {
 
 /**
  * `pact`'s server embeds exactly `explorer.js` and `explorer.css`
- * (`kda-pact-server`'s `explorer.rs`), so barq's atoms sheet, which it emits
+ * (`pactbox-server`'s `explorer.rs`), so barq's atoms sheet, which it emits
  * as a file of its own to link last, is appended to the one stylesheet and
  * its link dropped. Appending keeps the atoms after the module rules.
  */

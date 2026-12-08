@@ -31,9 +31,9 @@
       "@barqjs/web": ["./node_modules/@barqjs/web/dist/index.d.ts"],
       "@barqjs/web/jsx-runtime": ["./node_modules/@barqjs/web/dist/jsx-runtime.d.ts"],
       "@barqjs/lucide/icons/*": ["./node_modules/@barqjs/lucide/src/icons/*.tsx"],
-      "@pact-toolbox/dev-wallet": ["../packages/dev-wallet/dist/index.d.ts"],
-      "@pact-toolbox/wallet": ["../packages/wallet/dist/index.d.ts"],
-      "@pact-toolbox/wallet-dev": ["../packages/wallet-dev/dist/index.d.ts"]
+      "@pactbox/dev-wallet": ["../packages/dev-wallet/dist/index.d.ts"],
+      "@pactbox/wallet": ["../packages/wallet/dist/index.d.ts"],
+      "@pactbox/wallet-dev": ["../packages/wallet-dev/dist/index.d.ts"]
     }
   },
   "include": [

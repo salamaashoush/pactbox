@@ -22,7 +22,7 @@ export function addSignatures<R>(command: Command<R>, sigs: readonly SignatureEn
 /**
  * Signs with a key for every signer of its public key, each signature checked against its signer: for scripts, tests
  * and the keypair signer. The key is its hex secret, whose length tells the scheme, or `{ secretKey, scheme }`.
- * `@pact-toolbox/wasm` verifies SLH-DSA signatures but refuses to make them.
+ * `@pactbox/wasm` verifies SLH-DSA signatures but refuses to make them.
  */
 export function signWithKey<R>(command: Command<R>, key: SecretKey): Command<R> {
   return carrySource(command, guarded(() => native.signWithKey(command, key)));

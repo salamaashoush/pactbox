@@ -41,7 +41,7 @@ import type {
 } from "./native.js";
 
 export {
-  PactToolboxError,
+  PactboxError,
   SignatureError,
   ToolchainError,
   ValueError,
@@ -457,7 +457,7 @@ export interface NetworkHost {
 export async function startHost(options: StartHostOptions): Promise<NetworkHost> {
   const ctor = native.TestHost;
   if (ctor === undefined) {
-    throw new ToolchainError("startHost requires @pact-toolbox/toolchain on Node (not available in wasm)");
+    throw new ToolchainError("startHost requires @pactbox/toolchain on Node (not available in wasm)");
   }
   const inner: NativeTestHost = guarded(() =>
     ctor.start(options.root, options.network ?? null, options.node ?? null, options.chains ?? null),
@@ -485,7 +485,7 @@ export interface TestTarget {
 }
 
 /** Where `pact test --network` and `--node` put the target for the runner's plugin. */
-export const TEST_TARGET_ENV = "PACT_TOOLBOX_TEST_TARGET";
+export const TEST_TARGET_ENV = "PACTBOX_TEST_TARGET";
 
 /**
  * The network a test run at `root` targets: `pact test --network`/`--node`
@@ -529,12 +529,12 @@ export function testTimeouts(root: string, target: TestTarget): TestTimeouts | u
 
 /**
  * Runs the `pact` CLI with `args` (e.g. `["pact", "test"]`) and returns its
- * exit code. Node only (absent on `@pact-toolbox/toolchain-wasm`).
+ * exit code. Node only (absent on `@pactbox/toolchain-wasm`).
  */
 export function runCli(args: readonly string[]): number {
   const fn = native.runCli;
   if (fn === undefined) {
-    throw new ToolchainError("runCli requires @pact-toolbox/toolchain on Node (not available in wasm)");
+    throw new ToolchainError("runCli requires @pactbox/toolchain on Node (not available in wasm)");
   }
   return guarded(() => fn(args));
 }
@@ -569,7 +569,7 @@ export interface ProjectInfo {
 export function projectInfo(root: string): ProjectInfo {
   const fn = native.projectInfo;
   if (fn === undefined) {
-    throw new ToolchainError("projectInfo requires @pact-toolbox/toolchain on Node (not available in wasm)");
+    throw new ToolchainError("projectInfo requires @pactbox/toolchain on Node (not available in wasm)");
   }
   return guarded(() => fn(root)) as ProjectInfo;
 }

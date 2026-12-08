@@ -17,7 +17,7 @@ serveSession(
     const wasm = await import("../pact/wasm.ts");
     takePanic = wasm.takePanic;
     const {
-      PactToolboxError,
+      PactboxError,
       Playground,
       builtinDoc,
       builtinPages,
@@ -40,7 +40,7 @@ serveSession(
       try {
         return f();
       } catch (error) {
-        if (error instanceof PactToolboxError) return { error: error.message };
+        if (error instanceof PactboxError) return { error: error.message };
         throw error;
       }
     }
@@ -50,7 +50,7 @@ serveSession(
       try {
         return f();
       } catch (error) {
-        if (error instanceof PactToolboxError) {
+        if (error instanceof PactboxError) {
           return { ok: false, output: [], error: error.message, errorSpan: null, tests: [], coverage: [] } as T;
         }
         throw error;
@@ -62,7 +62,7 @@ serveSession(
       try {
         return f();
       } catch (error) {
-        if (error instanceof PactToolboxError) return fallback;
+        if (error instanceof PactboxError) return fallback;
         throw error;
       }
     }
@@ -88,7 +88,7 @@ serveSession(
         try {
           return format(text, repl, width);
         } catch (error) {
-          if (error instanceof PactToolboxError) return { error: error.message, line: 0, col: 0 };
+          if (error instanceof PactboxError) return { error: error.message, line: 0, col: 0 };
           throw error;
         }
       },

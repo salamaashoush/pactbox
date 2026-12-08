@@ -9,7 +9,7 @@ the `pact lsp` language server for everything else.
 1. Put `pact` on `PATH`, from the repository root:
 
    ```sh
-   cargo install --path crates/kda-pact-cli
+   cargo install --path crates/pactbox-cli
    ```
 
 2. Commit `editors/tree-sitter-pact` and set `rev` in `extension.toml` to
@@ -31,7 +31,7 @@ To publish, point it at the hosted repository and pin a commit:
 
 ```toml
 [grammars.pact]
-repository = "https://github.com/<owner>/kadena-rs"
+repository = "https://github.com/<owner>/pactbox"
 rev = "<commit sha>"
 path = "editors/tree-sitter-pact"
 ```
@@ -48,7 +48,7 @@ for q in languages/pact/*.scm; do cp ../tree-sitter-pact/queries/"${q##*/}" "$q"
 
 The extension runs `pact lsp` with, in order: `lsp.pact.binary.path` from
 Zed's settings; `pact` on the worktree's `PATH`; a `pact` it downloaded
-earlier; the latest release of `salamaashoush/kadena-rs`, downloaded into
+earlier; the latest release of `salamaashoush/pactbox`, downloaded into
 the extension's working directory (the asset names are listed in
 `editors/README.md`). Override the binary's arguments or environment the
 same way, and pass the server's settings (the `pact` section):

@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { describe, it } from "node:test";
 import { resolve } from "node:path";
 
-import { WalletRegistry, keypairWallet } from "@pact-toolbox/wallet";
+import { WalletRegistry, keypairWallet } from "@pactbox/wallet";
 import {
   AccountAvatar,
   ConnectButton,
@@ -14,14 +14,14 @@ import {
   useLocalRead,
   usePact,
   useSendTransaction,
-} from "@pact-toolbox/react";
-import { decodePayload, exec, keygen, network, signWithKey } from "@pact-toolbox/wasm";
+} from "@pactbox/react";
+import { decodePayload, exec, keygen, network, signWithKey } from "@pactbox/wasm";
 
 const require = createRequire(resolve("playground/package.json"));
 const React = require("react");
 const ReactDOMServer = require("react-dom/server");
 
-describe("@pact-toolbox/react declarative bindings", () => {
+describe("@pactbox/react declarative bindings", () => {
   it("provides network, client, registry, theme, and branding through PactProvider + usePact", () => {
     const net = network("development", { url: "http://localhost:8080", local: true });
     const registry = new WalletRegistry([], { storage: null });

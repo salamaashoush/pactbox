@@ -1,5 +1,5 @@
-declare module "virtual:pact-toolbox/network" {
-  import type { NetworkLike } from "@pact-toolbox/test";
+declare module "virtual:pactbox/network" {
+  import type { NetworkLike } from "@pactbox/test";
 
   export interface PublicDevAccount {
     readonly name: string;

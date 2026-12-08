@@ -1,5 +1,5 @@
 {
-  "name": "pact-explorer",
+  "name": "pactbox-explorer",
   "private": true,
   "type": "module",
   "scripts": {

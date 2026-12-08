@@ -1,12 +1,12 @@
 /**
  * Real Chainweb network driver for the browser playground (`testnet06`, `mainnet01`,
  * and custom node URLs). All node calls, rate-limit pacing, polling, and account flows
- * come from `@pact-toolbox/wasm`'s `createClient` and `accounts`, while Pact analysis,
+ * come from `@pactbox/wasm`'s `createClient` and `accounts`, while Pact analysis,
  * call encoding, signature verification, and sans-I/O deploy planning run in the
- * session worker (`kda-pact-toolchain-wasm`), with deploy journals persisted in IndexedDB.
+ * session worker (`pactbox-toolchain-wasm`), with deploy journals persisted in IndexedDB.
  */
 
-import type { Wallet } from "@pact-toolbox/wallet";
+import type { Wallet } from "@pactbox/wallet";
 import {
   type Client,
   type Network,
@@ -20,7 +20,7 @@ import {
   exec,
   network,
   signWithKey,
-} from "@pact-toolbox/wasm";
+} from "@pactbox/wasm";
 
 import { appendJournal, clearJournal, journalKey, loadJournal } from "./journal.ts";
 import type {
@@ -273,7 +273,7 @@ export async function discoverNode(rawUrl: string): Promise<DiscoveredNode> {
   };
 }
 
-/** Resolves a `RemoteTarget` into a `@pact-toolbox/wasm` `Network`. */
+/** Resolves a `RemoteTarget` into a `@pactbox/wasm` `Network`. */
 export function toRuntimeNetwork(target: RemoteTarget): Network {
   return network(target.id, target.url !== undefined ? { url: target.url } : {});
 }
@@ -542,7 +542,7 @@ export function signWithHeld(held: readonly { readonly public: string; readonly 
 
 /**
  * Funds any account on a custom `development` devnet or `testnet06` through
- * `@pact-toolbox/wasm`'s Rust `accounts(...)` faucet flow. Creates the account
+ * `@pactbox/wasm`'s Rust `accounts(...)` faucet flow. Creates the account
  * if absent using `keys`/`pred` (or the `k:` account's own key). `sign` signs
  * for a development network's operator; testnet06's faucet needs none.
  */

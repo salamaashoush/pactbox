@@ -1,8 +1,8 @@
-import type { HostHandle } from "@pact-toolbox/test";
+import type { HostHandle } from "@pactbox/test";
 
 export type IsolationMode = "test" | "file" | "none";
 
-export interface PactToolboxRstestOptions {
+export interface PactboxRstestOptions {
   /**
    * The `pact.toml` network the tests run on: `[test] network`, else the
    * first local network. `pact test --network` overrides it.
@@ -25,13 +25,13 @@ export interface PactToolboxRstestOptions {
   readonly homeNamespace?: string;
 }
 
-export interface PactToolboxHostEnv {
+export interface PactboxHostEnv {
   readonly handle: HostHandle;
   readonly isolation: IsolationMode;
   readonly homeNamespace?: string;
 }
 
-export const OPTIONS_ENV = "PACT_TOOLBOX_RSTEST_OPTIONS";
+export const OPTIONS_ENV = "PACTBOX_RSTEST_OPTIONS";
 /** Rstest's `reporters` as JSON, which `pact test` sets for the JSON report it reads. */
-export const REPORTERS_ENV = "PACT_TOOLBOX_RSTEST_REPORTERS";
-export const HOST_ENV = "PACT_TOOLBOX_HOST";
+export const REPORTERS_ENV = "PACTBOX_RSTEST_REPORTERS";
+export const HOST_ENV = "PACTBOX_HOST";

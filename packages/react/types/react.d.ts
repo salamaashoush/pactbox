@@ -1,5 +1,5 @@
 // Minimal compile-time React type definitions used only while compiling
-// `@pact-toolbox/react` itself (not shipped in dist/; consumers resolve React's
+// `@pactbox/react` itself (not shipped in dist/; consumers resolve React's
 // own `@types/react`).
 declare module "react" {
   export type ReactNode =

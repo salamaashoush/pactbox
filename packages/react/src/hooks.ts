@@ -12,7 +12,7 @@ import type {
   NetworkInfo,
   SigningScheme,
   Wallet,
-} from "@pact-toolbox/wallet";
+} from "@pactbox/wallet";
 import {
   type AccountRef,
   type ChainAccount,
@@ -32,7 +32,7 @@ import {
   decimal,
   decodePayload,
   isSigned,
-} from "@pact-toolbox/wasm";
+} from "@pactbox/wasm";
 
 import { usePact } from "./context.js";
 

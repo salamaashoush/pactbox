@@ -3,29 +3,29 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { testTarget, testTimeouts } from "@pact-toolbox/toolchain";
+import { testTarget, testTimeouts } from "@pactbox/toolchain";
 import {
   VIRTUAL_DEV_WALLET_ID,
   VIRTUAL_NETWORK_ID,
   renderTestVirtualDevWallet,
   renderTestVirtualNetwork,
-} from "@pact-toolbox/test";
+} from "@pactbox/test";
 
-import { OPTIONS_ENV, type PactToolboxRstestOptions, REPORTERS_ENV } from "./types.js";
+import { OPTIONS_ENV, type PactboxRstestOptions, REPORTERS_ENV } from "./types.js";
 
-export type { IsolationMode, PactToolboxRstestOptions } from "./types.js";
+export type { IsolationMode, PactboxRstestOptions } from "./types.js";
 
 function hasNodeRuntime(root?: string): boolean {
   if (root !== undefined) {
     try {
-      createRequire(join(root, "package.json")).resolve("@pact-toolbox/node");
+      createRequire(join(root, "package.json")).resolve("@pactbox/node");
       return true;
     } catch {
       // fall through to loader resolution
     }
   }
   try {
-    import.meta.resolve("@pact-toolbox/node");
+    import.meta.resolve("@pactbox/node");
     return true;
   } catch {
     return false;
@@ -45,18 +45,18 @@ interface RsbuildApiLike {
 }
 
 /**
- * Rstest config preset for `defineConfig({ extends: withPactToolbox() })`.
+ * Rstest config preset for `defineConfig({ extends: withPactbox() })`.
  *
  * Configures `globalSetup` (one shared test-network host), `setupFiles`
  * (per-worker lease + per-test revert + matchers), and an Rsbuild plugin
- * providing `@pact-toolbox/wasm` -> `@pact-toolbox/node` aliasing and the
- * `virtual:pact-toolbox/network` virtual module written to `.pact/rstest/network.mjs`.
+ * providing `@pactbox/wasm` -> `@pactbox/node` aliasing and the
+ * `virtual:pactbox/network` virtual module written to `.pact/rstest/network.mjs`.
  *
  * Note: Rstest 1.0 beta does not yet provide a `onTestsRerun` hook; contract
  * edits in watch mode require restarting the test run until Rstest ships one.
  */
-export function withPactToolbox(options: PactToolboxRstestOptions = {}) {
-  const merged: PactToolboxRstestOptions = {
+export function withPactbox(options: PactboxRstestOptions = {}) {
+  const merged: PactboxRstestOptions = {
     ...options,
     ...testTarget(options.root ?? process.cwd(), options, process.env),
   };
@@ -73,20 +73,20 @@ export function withPactToolbox(options: PactToolboxRstestOptions = {}) {
   // Rstest loads a global setup file under node_modules as an external
   // whose exports it never sees, so the one it runs is the project's own.
   const globalSetupPath = join(virtualDir, "global-setup.mjs");
-  writeFileSync(globalSetupPath, `export { setup, teardown } from "@pact-toolbox/rstest/global-setup";\n`);
+  writeFileSync(globalSetupPath, `export { setup, teardown } from "@pactbox/rstest/global-setup";\n`);
 
   const shouldAliasNode = hasNodeRuntime(root);
   // A preset under `extends`: the project's own timeouts win.
   const timeouts = testTimeouts(root, merged);
   const rsbuildPlugin = {
-    name: "pact-toolbox-rstest",
+    name: "pactbox-rstest",
     setup(api: RsbuildApiLike) {
       api.modifyEnvironmentConfig?.((config, ctx) => {
         if (!shouldAliasNode || ctx.config?.output?.target === "web") return config;
         config.resolve ??= {};
         config.resolve.alias = {
           ...config.resolve.alias,
-          "@pact-toolbox/wasm": "@pact-toolbox/node",
+          "@pactbox/wasm": "@pactbox/node",
         };
         return config;
       });

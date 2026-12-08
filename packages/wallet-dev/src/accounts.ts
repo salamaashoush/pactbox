@@ -1,8 +1,8 @@
-import type { DevWallet } from "@pact-toolbox/dev-wallet";
-import type { Account } from "@pact-toolbox/wallet";
+import type { DevWallet } from "@pactbox/dev-wallet";
+import type { Account } from "@pactbox/wallet";
 
 /**
- * Projects a `DevWallet`'s currently held keys into standard `@pact-toolbox/wallet`
+ * Projects a `DevWallet`'s currently held keys into standard `@pactbox/wallet`
  * `Account` entries for `networkId`, enforcing `devWallet.isNetworkAllowed` and
  * ordering user keys ahead of named dev accounts ahead of generic `sender00..09`.
  */

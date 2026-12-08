@@ -1,26 +1,26 @@
-# `@pact-toolbox/toolchain` & `@pact-toolbox/toolchain-wasm`
+# `@pactbox/toolchain` & `@pactbox/toolchain-wasm`
 
 Programmatic Pact 5 compiler, type checker, REPL, language server (LSP), formatter, TypeScript codegen, scaffolding engine, and in-process multi-chain network — shipped as both a Node native addon and a browser WebAssembly package.
 
-- **`@pact-toolbox/toolchain`** — Native NAPI-RS addon for Node.js and Bun, plus the bundled `pact` CLI binary (`bin.pact`), `projectInfo`, `startHost`, and `runCli`.
-- **`@pact-toolbox/toolchain-wasm`** — Browser / Worker / Node WebAssembly build of `Playground`, `LanguageServer`, `format`, `outline`, `listTests`, `scaffoldWith`, `templates`, and `builtinDoc`.
+- **`@pactbox/toolchain`** — Native NAPI-RS addon for Node.js and Bun, plus the bundled `pact` CLI binary (`bin.pact`), `projectInfo`, `startHost`, and `runCli`.
+- **`@pactbox/toolchain-wasm`** — Browser / Worker / Node WebAssembly build of `Playground`, `LanguageServer`, `format`, `outline`, `listTests`, `scaffoldWith`, `templates`, and `builtinDoc`.
 
 ## Installation
 
 ```bash
 # Node.js / Bun (native addon + `pact` CLI binary)
-npm install -D @pact-toolbox/toolchain
-# or: bun add -D @pact-toolbox/toolchain  |  pnpm add -D @pact-toolbox/toolchain
+npm install -D @pactbox/toolchain
+# or: bun add -D @pactbox/toolchain  |  pnpm add -D @pactbox/toolchain
 
 # Browser / WebAssembly
-npm install @pact-toolbox/toolchain-wasm
-# or: bun add @pact-toolbox/toolchain-wasm  |  pnpm add @pact-toolbox/toolchain-wasm
+npm install @pactbox/toolchain-wasm
+# or: bun add @pactbox/toolchain-wasm  |  pnpm add @pactbox/toolchain-wasm
 ```
 
 ## Quick Start
 
 ```ts
-import { Playground, format } from "@pact-toolbox/toolchain"; // or "@pact-toolbox/toolchain-wasm"
+import { Playground, format } from "@pactbox/toolchain"; // or "@pactbox/toolchain-wasm"
 
 using pg = new Playground();
 
@@ -43,7 +43,7 @@ const evalResult = pg.eval('(hello.greet "Kadena")');
 console.log(evalResult);
 
 // Node-only: invoke the bundled `pact` CLI or spin up a multi-worker test host
-// import { runCli, startHost, projectInfo } from "@pact-toolbox/toolchain";
+// import { runCli, startHost, projectInfo } from "@pactbox/toolchain";
 ```
 
 ## Key Exports
@@ -61,5 +61,5 @@ console.log(evalResult);
 
 - **Root README:** [`../../README.md`](../../README.md)
 - **SDK Docs:** [`../../site/docs/sdk/toolchain-api.md`](../../site/docs/sdk/toolchain-api.md)
-- **Related:** [`@pact-toolbox/wasm` & `@pact-toolbox/node`](../runtime/README.md), [`@pact-toolbox/unplugin`](../unplugin/README.md), [`@pact-toolbox/vitest`](../vitest/README.md)
+- **Related:** [`@pactbox/wasm` & `@pactbox/node`](../runtime/README.md), [`@pactbox/unplugin`](../unplugin/README.md), [`@pactbox/vitest`](../vitest/README.md)
 - **License:** `BSD-3-Clause`

@@ -1,4 +1,4 @@
-import starterExamples from "virtual:pact-toolbox/starter-examples";
+import starterExamples from "virtual:pactbox/starter-examples";
 
 import crosschainRepl from "./crosschain/crosschain.repl?raw";
 import midnightSecretCounterManifest from "./midnight-secret-counter/pact.toml?raw";

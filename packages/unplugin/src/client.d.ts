@@ -1,4 +1,4 @@
-declare module "virtual:pact-toolbox/network" {
+declare module "virtual:pactbox/network" {
   export interface PactNetworkLike {
     readonly id: string;
     readonly url: string;
@@ -29,7 +29,7 @@ declare module "virtual:pact-toolbox/network" {
   export function onDeployed(callback: (event: DeployedEvent) => void): () => void;
 }
 
-declare module "virtual:pact-toolbox/dev-wallet" {
+declare module "virtual:pactbox/dev-wallet" {
   export interface DevAccountEntry {
     readonly name: string;
     readonly account: string;

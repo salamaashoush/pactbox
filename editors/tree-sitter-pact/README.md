@@ -4,7 +4,7 @@ A tree-sitter grammar for Pact `.pact` and `.repl` files, written for editor
 integration only: syntax highlighting, indentation, bracket matching and the
 outline. It is not part of the compiler and is not consulted by it. The
 compiler's parser, the one that defines what Pact accepts, is
-`crates/kda-pact-syntax`.
+`crates/pactbox-syntax`.
 
 The grammar is deliberately permissive. Every form is an s-expression; the
 definitions (`module`, `interface`, `defun`, `defcap`, `defpact`, `defconst`,

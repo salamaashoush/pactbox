@@ -1,10 +1,10 @@
 import { PREVIEW_BRIDGE_KEY, type PreviewAdapter, type PreviewSession } from "@barqjs/arc-playground";
-import { renderTestVirtualNetwork } from "@pact-toolbox/test";
-import type { DevWalletNetwork, DevWalletProvider } from "@pact-toolbox/wallet-dev";
+import { renderTestVirtualNetwork } from "@pactbox/test";
+import type { DevWalletNetwork, DevWalletProvider } from "@pactbox/wallet-dev";
 
 import type { LocalPactBridge } from "../pact/bridge.ts";
 
-/** What `virtual:pact-toolbox/network` exports, as `pact dev`'s plugin writes it. */
+/** What `virtual:pactbox/network` exports, as `pact dev`'s plugin writes it. */
 export interface PreviewNetwork {
   id: string;
   /** The node; absent for a public network, whose host the runtime knows. */
@@ -110,10 +110,10 @@ async function answerNode(host: PreviewHost, request: Request): Promise<Response
 const TEST_HOST = "/test-host";
 
 /** Where a test worker finds the test host's handle, as Rstest's global setup leaves it. */
-const TEST_HOST_ENV = "PACT_TOOLBOX_HOST";
+const TEST_HOST_ENV = "PACTBOX_HOST";
 
-/** The network a test worker's code gets, as the runner plugins resolve `virtual:pact-toolbox/network` in tests. */
-const TEST_NETWORK = "virtual:pact-toolbox/test-network";
+/** The network a test worker's code gets, as the runner plugins resolve `virtual:pactbox/network` in tests. */
+const TEST_NETWORK = "virtual:pactbox/test-network";
 
 const json = (status: number, body: string): Response =>
   new Response(body, { status, headers: { "content-type": "application/json" } });
@@ -147,8 +147,8 @@ async function answerTestHost(host: PreviewHost, request: Request): Promise<Resp
 }
 
 /**
- * What `@pact-toolbox/vitest`'s global setup provides its workers, and
- * `@pact-toolbox/rstest`'s puts in their environment: the test host's
+ * What `@pactbox/vitest`'s global setup provides its workers, and
+ * `@pactbox/rstest`'s puts in their environment: the test host's
  * handle, here the playground's, on the preview origin.
  */
 function testHostHandle(origin: string) {
@@ -193,15 +193,15 @@ function deployEvents(host: PreviewHost, request: Request): Promise<Response> {
 }
 
 /**
- * `virtual:pact-toolbox/network`. Pages and test workers load one build of
+ * `virtual:pactbox/network`. Pages and test workers load one build of
  * the preview, so the module tells a test worker by the test host's handle
  * in its environment and gives it the worker's leased network, which
- * `@pact-toolbox/vitest` and `@pact-toolbox/rstest` resolve the module to in
+ * `@pactbox/vitest` and `@pactbox/rstest` resolve the module to in
  * a test run; the page gets the network the playground has selected.
  */
 function networkModule(network: PreviewNetwork): string {
   const options = { ...(network.url === undefined ? {} : { url: network.url }), bindings: network.bindings };
-  return `import { network as createNetwork, onDeployed as subscribeDeployed } from "@pact-toolbox/wasm";
+  return `import { network as createNetwork, onDeployed as subscribeDeployed } from "@pactbox/wasm";
 
 type Network = ReturnType<typeof createNetwork>;
 interface Deployed { revision: number; modules: readonly string[] }
@@ -230,7 +230,7 @@ export const onDeployed = (callback: (event: Deployed) => void): (() => void) =>
 
 if (tested !== undefined) {
   // The lease arrives after this module loads; follow the test network's own binding.
-  const { subscribeWorkerSession } = await import("@pact-toolbox/test");
+  const { subscribeWorkerSession } = await import("@pactbox/test");
   subscribeWorkerSession(() => {
     namespace = tested.namespace;
   });
@@ -239,7 +239,7 @@ if (tested !== undefined) {
 }
 
 /** The global the page's provider is kept under across hot updates of its module. */
-const WALLET_KEY = "pact-toolbox:preview-wallet";
+const WALLET_KEY = "pactbox:preview-wallet";
 
 /**
  * The page's wallet: a Kadena provider announced as an extension announces
@@ -257,7 +257,7 @@ function walletModule(state: WalletState): string {
     urls: state.network.urls ?? [],
     ...(state.network.chainId === undefined ? {} : { chainId: String(state.network.chainId) }),
   };
-  return `import { announceKadenaProvider } from "@pact-toolbox/wallet";
+  return `import { announceKadenaProvider } from "@pactbox/wallet";
 
 type Listener = (...args: unknown[]) => void;
 interface State { network: { networkId: string }; accounts: string; connected: boolean }
@@ -297,7 +297,7 @@ if (installed === undefined) {
       uuid: globalThis.crypto.randomUUID(),
       id: "playground",
       name: "Playground Dev Wallet",
-      rdns: "io.kadena.playground",
+      rdns: "dev.pactbox.playground",
       kind: "embedded",
     },
     provider,
@@ -317,24 +317,24 @@ import.meta.hot?.accept();
 }
 
 /**
- * The Pact playground's bridges into its dApp preview. The dApp runs the
- * real `@pact-toolbox/*` packages (host packages); its local network is the
+ * The PactBox playground's bridges into its dApp preview. The dApp runs the
+ * real `@pactbox/*` packages (host packages); its local network is the
  * preview's own origin, whose `/chainweb/` the playground answers from its
  * in-browser node and whose `/dev/events` streams the playground's deploys as
- * `pact dev` does; `virtual:pact-toolbox/network` is the network the
+ * `pact dev` does; `virtual:pactbox/network` is the network the
  * playground has selected; and the dev wallet is a provider on the page whose
  * requests the playground answers. Its tests run the real
- * `@pact-toolbox/vitest` or `@pact-toolbox/rstest`, whose setup file leases
+ * `@pactbox/vitest` or `@pactbox/rstest`, whose setup file leases
  * each test file a network of its own from the test host at `origin`.
  */
 export function pactPreviewAdapter(host: PreviewHost, origin: string): PreviewAdapter {
   return {
-    providers: ["virtual:pact-toolbox/wallet"],
+    providers: ["virtual:pactbox/wallet"],
     env: () => ({
-      "virtual:pact-toolbox/network": networkModule(host.network()),
+      "virtual:pactbox/network": networkModule(host.network()),
       [TEST_NETWORK]: renderTestVirtualNetwork(),
-      "virtual:pact-toolbox/wallet": walletModule(host.wallet()),
-      "virtual:pact-toolbox/dev-wallet": "export {};\n",
+      "virtual:pactbox/wallet": walletModule(host.wallet()),
+      "virtual:pactbox/dev-wallet": "export {};\n",
     }),
     routes: [
       { prefix: "/chainweb/", handle: (request) => answerNode(host, request) },
@@ -342,8 +342,8 @@ export function pactPreviewAdapter(host: PreviewHost, origin: string): PreviewAd
       { prefix: `${TEST_HOST}/`, handle: (request) => answerTestHost(host, request) },
     ],
     tests: {
-      setupFiles: () => [`@pact-toolbox/${host.testRunner()}/setup`],
-      provide: () => ({ pactToolbox: testHostHandle(origin) }),
+      setupFiles: () => [`@pactbox/${host.testRunner()}/setup`],
+      provide: () => ({ pactbox: testHostHandle(origin) }),
       env: () => ({ [TEST_HOST_ENV]: JSON.stringify(testHostHandle(origin)) }),
     },
     services: {

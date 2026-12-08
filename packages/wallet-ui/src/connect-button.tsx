@@ -1,6 +1,6 @@
 import { AccountMenu, type WalletAddress, ConnectButton as WalletConnectButton } from "@barqjs/arc-wallet";
 import { Show, createSignal, onSettled } from "@barqjs/core";
-import type { Account, Wallet, WalletRegistry } from "@pact-toolbox/wallet";
+import type { Account, Wallet, WalletRegistry } from "@pactbox/wallet";
 
 import { ConnectDialog, walletIconOf } from "./connect-dialog.tsx";
 import type { WalletThemePresetName, WalletUiBranding, WalletUiTheme } from "./theme.ts";

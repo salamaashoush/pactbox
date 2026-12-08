@@ -16,8 +16,8 @@ import {
 import { AddressChip, TransferSummary, WalletIcon, shortAddress } from "@barqjs/arc-wallet";
 import { createSignal } from "@barqjs/core";
 import { HandCoins } from "@barqjs/lucide/icons/hand-coins";
-import type { DevWallet, Review } from "@pact-toolbox/dev-wallet";
-import type { Account } from "@pact-toolbox/wallet";
+import type { DevWallet, Review } from "@pactbox/dev-wallet";
+import type { Account } from "@pactbox/wallet";
 
 import { inspectedOf } from "./values.ts";
 import { WalletBrandIcon } from "./wallet-icons.tsx";

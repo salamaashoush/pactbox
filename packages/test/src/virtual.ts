@@ -1,13 +1,13 @@
 /**
  * Shared virtual module templates for test runner plugins
- * (`@pact-toolbox/vitest` and `@pact-toolbox/rstest`).
+ * (`@pactbox/vitest` and `@pactbox/rstest`).
  */
 
-export const VIRTUAL_NETWORK_ID = "virtual:pact-toolbox/network";
-export const VIRTUAL_DEV_WALLET_ID = "virtual:pact-toolbox/dev-wallet";
+export const VIRTUAL_NETWORK_ID = "virtual:pactbox/network";
+export const VIRTUAL_DEV_WALLET_ID = "virtual:pactbox/dev-wallet";
 
 /**
- * Generates ESM source for `virtual:pact-toolbox/network` inside a test worker.
+ * Generates ESM source for `virtual:pactbox/network` inside a test worker.
  *
  * Uses live proxies and a live ESM `namespace` binding updated whenever
  * `setActiveWorkerSession` runs so imports resolve against the worker's
@@ -15,7 +15,7 @@ export const VIRTUAL_DEV_WALLET_ID = "virtual:pact-toolbox/dev-wallet";
  */
 export function renderTestVirtualNetwork(): string {
   return [
-    `import { getActiveNetwork, getActiveWorkerSession, subscribeWorkerSession } from "@pact-toolbox/test";`,
+    `import { getActiveNetwork, getActiveWorkerSession, subscribeWorkerSession } from "@pactbox/test";`,
     `export const network = new Proxy({}, {`,
     `  get(_t, prop) { return Reflect.get(getActiveNetwork(), prop); },`,
     `  has(_t, prop) { return Reflect.has(getActiveNetwork(), prop); },`,
@@ -48,7 +48,7 @@ export function renderTestVirtualNetwork(): string {
 }
 
 /**
- * Generates an inert ESM module for `virtual:pact-toolbox/dev-wallet` in tests
+ * Generates an inert ESM module for `virtual:pactbox/dev-wallet` in tests
  * so app entrypoints importing it never fail to resolve under Vitest/Rstest.
  */
 export function renderTestVirtualDevWallet(): string {

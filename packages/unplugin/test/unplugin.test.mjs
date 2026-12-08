@@ -14,14 +14,14 @@ const runtimeEntry = pathToFileURL(join(rootRepo, "packages/runtime/dist/node/in
 const toolchainEntry = pathToFileURL(join(rootRepo, "packages/toolchain/dist/node/index.js")).href;
 const pactBin = join(rootRepo, "packages/toolchain/dist/node/bin/pact.mjs");
 
-// Resolve workspace `@pact-toolbox/*` imports directly to built `dist/` folders.
-// Note: `@pact-toolbox/runtime` intentionally does NOT exist and MUST NOT be shimmed here.
+// Resolve workspace `@pactbox/*` imports directly to built `dist/` folders.
+// Note: `@pactbox/runtime` intentionally does NOT exist and MUST NOT be shimmed here.
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier === "@pact-toolbox/node" || specifier === "@pact-toolbox/wasm") {
+    if (specifier === "@pactbox/node" || specifier === "@pactbox/wasm") {
       return { url: runtimeEntry, shortCircuit: true };
     }
-    if (specifier === "@pact-toolbox/toolchain") {
+    if (specifier === "@pactbox/toolchain") {
       return { url: toolchainEntry, shortCircuit: true };
     }
     return nextResolve(specifier, context);
@@ -35,7 +35,7 @@ const rspackAdapter = await import("../dist/rspack.js");
 const webpackAdapter = await import("../dist/webpack.js");
 const nextAdapter = await import("../dist/next.js");
 const webpackCore = await import("../dist/webpack-core.js");
-const toolchain = await import("@pact-toolbox/toolchain");
+const toolchain = await import("@pactbox/toolchain");
 
 class FakeReplacement {
   constructor(resourceRegExp, newResource) {
@@ -114,8 +114,8 @@ deployer = { env = "DEPLOYER_SECRET_KEY", public = "0000000000000000000000000000
 // then the host either exits as Vite does or stays until it is killed.
 const viteHostScript = `
 const [vite, root, pactBin, exit] = process.argv.slice(1);
-const { pactToolbox } = await import(vite);
-const plugin = pactToolbox({ root, pactBin, log: () => {} });
+const { pactbox } = await import(vite);
+const plugin = pactbox({ root, pactBin, log: () => {} });
 await plugin.configureServer({ config: { root }, hot: { send: () => {} } });
 console.log("ready");
 if (exit === "exit") process.exit(0);
@@ -165,7 +165,7 @@ async function exitsWithin(pid, ms) {
   return false;
 }
 
-describe("@pact-toolbox/unplugin", () => {
+describe("@pactbox/unplugin", () => {
   it("runs pact dev via toolchain bin, reuses lock, handles edits/errors, and passes all 5 bundler adapter checks", async () => {
     const dir = makeSampleProject();
     let session = null;
@@ -181,34 +181,34 @@ describe("@pact-toolbox/unplugin", () => {
       try {
         // Check inert behavior when VITEST is set.
         process.env.VITEST = "true";
-        const inert = viteAdapter.pactToolbox({ root: dir });
-        assert.equal(inert.name, "pact-toolbox:inert-under-vitest");
+        const inert = viteAdapter.pactbox({ root: dir });
+        assert.equal(inert.name, "pactbox:inert-under-vitest");
         assert.equal(inert.configureServer, undefined);
         delete process.env.VITEST;
 
         const hotErrors = [];
         const invalidated = [];
         let closeCb = null;
-        const vitePlugin = viteAdapter.pactToolbox({ root: dir, pactBin, log: () => {} });
+        const vitePlugin = viteAdapter.pactbox({ root: dir, pactBin, log: () => {} });
         const ssrCfg = vitePlugin.config?.({ root: dir }, { command: "serve", mode: "development" });
         assert.equal(ssrCfg?.environments, undefined, "Vite reads no per-environment alias");
-        assert.equal(ssrCfg?.build?.target, "es2022", "@pact-toolbox/wasm needs top-level await");
-        assert.deepEqual(ssrCfg?.optimizeDeps?.exclude, ["@pact-toolbox/wasm", "@pact-toolbox/dev-wallet"]);
-        assert.deepEqual(vitePlugin.configEnvironment?.("ssr", {}), { resolve: { noExternal: ["@pact-toolbox/wasm"] } });
+        assert.equal(ssrCfg?.build?.target, "es2022", "@pactbox/wasm needs top-level await");
+        assert.deepEqual(ssrCfg?.optimizeDeps?.exclude, ["@pactbox/wasm", "@pactbox/dev-wallet"]);
+        assert.deepEqual(vitePlugin.configEnvironment?.("ssr", {}), { resolve: { noExternal: ["@pactbox/wasm"] } });
         assert.deepEqual(vitePlugin.configEnvironment?.("worker", { consumer: "server" }), {
-          resolve: { noExternal: ["@pact-toolbox/wasm"] },
+          resolve: { noExternal: ["@pactbox/wasm"] },
         });
         assert.equal(vitePlugin.configEnvironment?.("client", {}), undefined);
         const resolving = (consumer) => ({
           environment: { config: { consumer } },
           resolve: async (source, importer, options) => ({ id: `/resolved/${source}`, importer, options }),
         });
-        assert.deepEqual(await vitePlugin.resolveId?.call(resolving("server"), "@pact-toolbox/wasm", "/app/src/main.ts"), {
-          id: "/resolved/@pact-toolbox/node",
+        assert.deepEqual(await vitePlugin.resolveId?.call(resolving("server"), "@pactbox/wasm", "/app/src/main.ts"), {
+          id: "/resolved/@pactbox/node",
           importer: "/app/src/main.ts",
           options: { skipSelf: true },
         });
-        assert.equal(vitePlugin.resolveId?.call(resolving("client"), "@pact-toolbox/wasm", "/app/src/main.ts"), undefined);
+        assert.equal(vitePlugin.resolveId?.call(resolving("client"), "@pactbox/wasm", "/app/src/main.ts"), undefined);
         const userTargetCfg = vitePlugin.config?.(
           { root: dir, build: { target: "esnext" } },
           { command: "build", mode: "production" },
@@ -234,8 +234,8 @@ describe("@pact-toolbox/unplugin", () => {
 
         // Vite dev virtual modules: network has public accounts only (NO secrets!), exports graphql/explorer & scheme/keysetKey,
         // and dev-wallet awaits holdDevAccounts before injecting the provider.
-        assert.equal(vitePlugin.resolveId?.("virtual:pact-toolbox/network"), "\0virtual:pact-toolbox/network");
-        const devNetSrc = vitePlugin.load?.call({ environment: { mode: "dev" } }, "\0virtual:pact-toolbox/network");
+        assert.equal(vitePlugin.resolveId?.("virtual:pactbox/network"), "\0virtual:pactbox/network");
+        const devNetSrc = vitePlugin.load?.call({ environment: { mode: "dev" } }, "\0virtual:pactbox/network");
         assert.ok(devNetSrc?.includes("http://127.0.0.1:"));
         assert.ok(devNetSrc?.includes("alice"));
         assert.ok(devNetSrc?.includes("export const graphql ="), "dev virtual network exports graphql");
@@ -243,12 +243,12 @@ describe("@pact-toolbox/unplugin", () => {
         assert.ok(devNetSrc?.includes('"scheme":"ED25519"'), "dev public accounts preserve scheme");
         assert.ok(devNetSrc?.includes('"keysetKey":'), "dev public accounts preserve keysetKey");
         for (const s of info.devSecrets) {
-          assert.ok(!devNetSrc?.includes(s), "virtual:pact-toolbox/network must never include secret keys");
+          assert.ok(!devNetSrc?.includes(s), "virtual:pactbox/network must never include secret keys");
         }
-        const devWalletSrc = vitePlugin.load?.call({ environment: { mode: "dev" } }, "\0virtual:pact-toolbox/dev-wallet");
+        const devWalletSrc = vitePlugin.load?.call({ environment: { mode: "dev" } }, "\0virtual:pactbox/dev-wallet");
         assert.ok(devWalletSrc?.startsWith('"use client";'));
         assert.ok(devWalletSrc?.includes("/dev/events"));
-        assert.ok(devWalletSrc?.includes('from "@pact-toolbox/dev-wallet"'), "development builds mount the dev wallet");
+        assert.ok(devWalletSrc?.includes('from "@pactbox/dev-wallet"'), "development builds mount the dev wallet");
         assert.ok(devWalletSrc?.includes("injectDevWalletProvider(wallet"));
         assert.ok(
           devWalletSrc.indexOf("await wallet.holdDevAccounts(devAccounts)") <
@@ -262,7 +262,7 @@ describe("@pact-toolbox/unplugin", () => {
 
         const htmlRes = vitePlugin.transformIndexHtml?.("<html><body></body></html>");
         assert.equal(htmlRes?.tags?.length, 1);
-        assert.equal(htmlRes?.tags?.[0]?.attrs?.src, "/@id/__x00__virtual:pact-toolbox/dev-wallet");
+        assert.equal(htmlRes?.tags?.[0]?.attrs?.src, "/@id/__x00__virtual:pactbox/dev-wallet");
 
         // Edit contract -> verify deployed SSE event + regenerated TypeScript + moduleGraph invalidation.
         const deployedPromise = new Promise((resolve, reject) => {
@@ -281,7 +281,7 @@ describe("@pact-toolbox/unplugin", () => {
         const deployedEv = await deployedPromise;
         assert.ok(deployedEv.revision >= 2);
         assert.ok(readFileSync(join(dir, "src/pact/counter.ts"), "utf8").includes("doubleCount"));
-        assert.ok(invalidated.includes("\0virtual:pact-toolbox/network"));
+        assert.ok(invalidated.includes("\0virtual:pactbox/network"));
 
         // Break contract syntax -> verify failed SSE reaches Vite hot error overlay,
         // and fixing the contract sends a full-reload to dismiss the overlay.
@@ -312,28 +312,28 @@ describe("@pact-toolbox/unplugin", () => {
         const prevNodeEnv = process.env.NODE_ENV;
         process.env.NODE_ENV = "development";
         try {
-          const viteProdMissing = viteAdapter.pactToolbox({ root: dir });
+          const viteProdMissing = viteAdapter.pactbox({ root: dir });
           viteProdMissing.config?.({ root: dir }, { command: "build", mode: "production" });
           assert.throws(
-            () => viteProdMissing.load?.call({ environment: { mode: "build" } }, "\0virtual:pact-toolbox/network"),
+            () => viteProdMissing.load?.call({ environment: { mode: "build" } }, "\0virtual:pactbox/network"),
             /Production build requires a target network/,
           );
 
-          const viteProdLocal = viteAdapter.pactToolbox({ root: dir, network: "local" });
+          const viteProdLocal = viteAdapter.pactbox({ root: dir, network: "local" });
           viteProdLocal.config?.({ root: dir }, { command: "build", mode: "production" });
           assert.throws(
-            () => viteProdLocal.load?.call({ environment: { mode: "build" } }, "\0virtual:pact-toolbox/network"),
+            () => viteProdLocal.load?.call({ environment: { mode: "build" } }, "\0virtual:pactbox/network"),
             /Refusing to build a production bundle against local network/,
           );
 
-          const viteProd = viteAdapter.pactToolbox({ root: dir, network: "testnet" });
+          const viteProd = viteAdapter.pactbox({ root: dir, network: "testnet" });
           viteProd.config?.({ root: dir }, { command: "build", mode: "production" });
-          const prodNetSrc = viteProd.load?.call({ environment: { mode: "build" } }, "\0virtual:pact-toolbox/network");
+          const prodNetSrc = viteProd.load?.call({ environment: { mode: "build" } }, "\0virtual:pactbox/network");
           assert.ok(prodNetSrc?.includes("testnet06"));
           assert.ok(prodNetSrc?.includes("export const accounts = [];"));
           assert.ok(prodNetSrc?.includes("export const graphql = null;"));
           assert.ok(prodNetSrc?.includes("export const explorer = null;"));
-          const prodWalletSrc = viteProd.load?.call({ environment: { mode: "build" } }, "\0virtual:pact-toolbox/dev-wallet");
+          const prodWalletSrc = viteProd.load?.call({ environment: { mode: "build" } }, "\0virtual:pactbox/dev-wallet");
           assert.ok(prodWalletSrc?.includes("return null"));
           assert.ok(!prodWalletSrc?.includes("import "), "production builds import no development wallet code");
           for (const s of info.devSecrets) assert.ok(!prodWalletSrc?.includes(s));
@@ -357,7 +357,7 @@ describe("@pact-toolbox/unplugin", () => {
         }
 
         // 3. Rsbuild adapter: dev preEntry injection + node SSR alias + prod processAssets scan.
-        const rsDev = rsbuildAdapter.pluginPactToolbox({ root: dir, pactBin });
+        const rsDev = rsbuildAdapter.pluginPactbox({ root: dir, pactBin });
         let rsEnvAlias = null;
         let rsWebPreEntry = null;
         rsDev.setup({
@@ -371,9 +371,9 @@ describe("@pact-toolbox/unplugin", () => {
         });
         assert.ok(Array.isArray(rsWebPreEntry) && rsWebPreEntry.length === 1);
         assert.ok(rsWebPreEntry[0].endsWith("dev-wallet.mjs"));
-        assert.equal(rsEnvAlias?.["@pact-toolbox/wasm"], "@pact-toolbox/node");
+        assert.equal(rsEnvAlias?.["@pactbox/wasm"], "@pactbox/node");
 
-        const rsProd = rsbuildAdapter.pluginPactToolbox({ root: dir, network: "testnet" });
+        const rsProd = rsbuildAdapter.pluginPactbox({ root: dir, network: "testnet" });
         let rsProdPlugins = [];
         rsProd.setup({
           context: { rootPath: dir, action: "build" },
@@ -383,17 +383,17 @@ describe("@pact-toolbox/unplugin", () => {
           },
         });
         assert.equal(rsProdPlugins.length, 3);
-        assert.ok(replacementFor(rsProdPlugins, "virtual:pact-toolbox/network")?.endsWith("network.mjs"));
-        assert.ok(replacementFor(rsProdPlugins, "virtual:pact-toolbox/dev-wallet")?.endsWith("dev-wallet.mjs"));
-        assert.equal(replacementFor(rsProdPlugins, "virtual:pact-toolbox/network-extra"), undefined);
+        assert.ok(replacementFor(rsProdPlugins, "virtual:pactbox/network")?.endsWith("network.mjs"));
+        assert.ok(replacementFor(rsProdPlugins, "virtual:pactbox/dev-wallet")?.endsWith("dev-wallet.mjs"));
+        assert.equal(replacementFor(rsProdPlugins, "virtual:pactbox/network-extra"), undefined);
         const rsErrors = runMockCompilerScan(rsProdPlugins[2], "main.js", `const s = "${leakedSecret}";`);
         assert.equal(rsErrors.length, 1);
         assert.match(rsErrors[0].message, /main\.js/);
 
         // 4. Rspack & webpack adapters: dev entry prepend (string + descriptor map) + prod processAssets scan.
         for (const [label, factory] of [
-          ["rspack", rspackAdapter.pactToolbox],
-          ["webpack", webpackAdapter.pactToolbox],
+          ["rspack", rspackAdapter.pactbox],
+          ["webpack", webpackAdapter.pactbox],
         ]) {
           const devPlugin = factory({ root: dir, pactBin });
           const devCompiler = {
@@ -403,8 +403,8 @@ describe("@pact-toolbox/unplugin", () => {
             hooks: {},
           };
           devPlugin.apply(devCompiler);
-          assert.ok(replacementFor(devCompiler.replaced, "virtual:pact-toolbox/network")?.endsWith("network.mjs"));
-          assert.ok(replacementFor(devCompiler.replaced, "virtual:pact-toolbox/dev-wallet")?.endsWith("dev-wallet.mjs"));
+          assert.ok(replacementFor(devCompiler.replaced, "virtual:pactbox/network")?.endsWith("network.mjs"));
+          assert.ok(replacementFor(devCompiler.replaced, "virtual:pactbox/dev-wallet")?.endsWith("dev-wallet.mjs"));
           assert.ok(Array.isArray(devCompiler.options.entry), `${label} prepends dev-wallet to string entry`);
           assert.equal(devCompiler.options.entry.length, 2);
 
@@ -433,21 +433,21 @@ describe("@pact-toolbox/unplugin", () => {
         // 5. Next.js adapter: dev attaches to running session (Turbopack + webpack aliases);
         //    PHASE_PRODUCTION_SERVER (`next start`) succeeds without requiring PACT_NETWORK;
         //    production build never starts a network and scans `.next/` via runAfterProductionCompile.
-        const wrappedNextNoNet = nextAdapter.withPactToolbox({}, { root: dir });
+        const wrappedNextNoNet = nextAdapter.withPactbox({}, { root: dir });
         const nextServerStartCfg = await wrappedNextNoNet(nextAdapter.PHASE_PRODUCTION_SERVER);
         assert.ok(nextServerStartCfg && typeof nextServerStartCfg === "object");
 
-        const wrappedNext = nextAdapter.withPactToolbox(
+        const wrappedNext = nextAdapter.withPactbox(
           async () => ({ reactStrictMode: true }),
           { root: dir, network: "testnet", pactBin },
         );
         const nextDevCfg = await wrappedNext(nextAdapter.PHASE_DEVELOPMENT_SERVER);
-        assert.ok(nextDevCfg.turbopack?.resolveAlias?.["virtual:pact-toolbox/network"]);
-        assert.ok(nextDevCfg.turbopack?.resolveAlias?.["@pact-toolbox/unplugin/next/dev-wallet"]);
+        assert.ok(nextDevCfg.turbopack?.resolveAlias?.["virtual:pactbox/network"]);
+        assert.ok(nextDevCfg.turbopack?.resolveAlias?.["@pactbox/unplugin/next/dev-wallet"]);
         const nextServerWebpack = nextDevCfg.webpack?.({}, { isServer: true, dev: true, webpack: fakeBundler });
-        assert.equal(nextServerWebpack?.resolve?.alias?.["@pact-toolbox/wasm"], "@pact-toolbox/node");
+        assert.equal(nextServerWebpack?.resolve?.alias?.["@pactbox/wasm"], "@pactbox/node");
         assert.deepEqual(nextServerWebpack?.resolve?.extensionAlias?.[".js"], [".ts", ".tsx", ".js"]);
-        assert.ok(replacementFor(nextServerWebpack?.plugins, "virtual:pact-toolbox/network")?.endsWith("network.mjs"));
+        assert.ok(replacementFor(nextServerWebpack?.plugins, "virtual:pactbox/network")?.endsWith("network.mjs"));
 
         const nextProdCfg = await wrappedNext(nextAdapter.PHASE_PRODUCTION_BUILD);
         assert.ok(readFileSync(join(dir, ".pact/next/network.mjs"), "utf8").includes("testnet06"));
@@ -536,7 +536,7 @@ describe("@pact-toolbox/unplugin", () => {
       rmSync(dir, { recursive: true, force: true });
     }
 
-    const plugin = webpackCore.createSecretScanPlugin("pact-toolbox:test:scan", [secret]);
+    const plugin = webpackCore.createSecretScanPlugin("pactbox:test:scan", [secret]);
     assert.equal(runMockCompilerScan(plugin, "runtime_bg.wasm", wasm(raw)).length, 1, "webpack assets are scanned as bytes");
     assert.equal(runMockCompilerScan(plugin, "runtime_bg.wasm", wasm(Buffer.alloc(32))).length, 0);
   });
@@ -586,8 +586,8 @@ describe("@pact-toolbox/unplugin", () => {
       );
       writeFileSync(
         join(dir, "main.js"),
-        `import { network, accounts, onDeployed } from "virtual:pact-toolbox/network";
-import { PactDevWallet } from "virtual:pact-toolbox/dev-wallet";
+        `import { network, accounts, onDeployed } from "virtual:pactbox/network";
+import { PactDevWallet } from "virtual:pactbox/dev-wallet";
 console.log(network.id, accounts.length, typeof onDeployed, PactDevWallet());
 `,
       );
@@ -597,10 +597,10 @@ console.log(network.id, accounts.length, typeof onDeployed, PactDevWallet());
         logLevel: "silent",
         resolve: {
           alias: {
-            "@pact-toolbox/wasm": wasmEntry,
+            "@pactbox/wasm": wasmEntry,
           },
         },
-        plugins: [viteAdapter.pactToolbox({ root: dir, network: "testnet" })],
+        plugins: [viteAdapter.pactbox({ root: dir, network: "testnet" })],
         build: { outDir: join(dir, "dist-clean"), minify: false },
       });
       const emitted = readdirSync(join(dir, "dist-clean/assets"));
@@ -617,7 +617,7 @@ console.log(network.id, accounts.length, typeof onDeployed, PactDevWallet());
           build({
             root: dir,
             logLevel: "silent",
-            plugins: [viteAdapter.pactToolbox({ root: dir, network: "testnet" })],
+            plugins: [viteAdapter.pactbox({ root: dir, network: "testnet" })],
             build: { outDir: join(dir, "dist-wasm-leak"), minify: false },
           }),
         /as raw bytes\) in "assets\/leak-[^"]*\.wasm"/,
@@ -626,7 +626,7 @@ console.log(network.id, accounts.length, typeof onDeployed, PactDevWallet());
       // Now intentionally leak a dev secret into main.js and verify the Vite build fails!
       writeFileSync(
         join(dir, "main.js"),
-        `import { network } from "virtual:pact-toolbox/network";
+        `import { network } from "virtual:pactbox/network";
 console.log(network.id, ${JSON.stringify(info.devSecrets[0])});
 `,
       );
@@ -637,10 +637,10 @@ console.log(network.id, ${JSON.stringify(info.devSecrets[0])});
             logLevel: "silent",
             resolve: {
               alias: {
-                "@pact-toolbox/wasm": wasmEntry,
+                "@pactbox/wasm": wasmEntry,
               },
             },
-            plugins: [viteAdapter.pactToolbox({ root: dir, network: "testnet" })],
+            plugins: [viteAdapter.pactbox({ root: dir, network: "testnet" })],
             build: { outDir: join(dir, "dist-leak"), minify: false },
           }),
         /development secret key/i,

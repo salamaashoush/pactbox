@@ -1,20 +1,20 @@
-# `@pact-toolbox/wasm` & `@pact-toolbox/node`
+# `@pactbox/wasm` & `@pactbox/node`
 
 Rust-backed Pact 5 command builder, signing & quicksign codecs, account flows, and Chainweb HTTP client built from one shared TypeScript surface.
 
-- **`@pact-toolbox/wasm`** — WebAssembly build (297 KB / `297,356` B gzipped with SIMD128, under the 307,200-byte budget) for browsers, Web Workers, and Deno. Verifies Ed25519, WebAuthn, and post-quantum SLH-DSA signatures; signs Ed25519 keys (never signs SLH-DSA in the browser).
-- **`@pact-toolbox/node`** — Native NAPI-RS addon for Node.js and Bun with full Ed25519 and post-quantum SLH-DSA signing.
+- **`@pactbox/wasm`** — WebAssembly build (297 KB / `297,356` B gzipped with SIMD128, under the 307,200-byte budget) for browsers, Web Workers, and Deno. Verifies Ed25519, WebAuthn, and post-quantum SLH-DSA signatures; signs Ed25519 keys (never signs SLH-DSA in the browser).
+- **`@pactbox/node`** — Native NAPI-RS addon for Node.js and Bun with full Ed25519 and post-quantum SLH-DSA signing.
 
 ## Installation
 
 ```bash
 # Browser, Web Workers, Deno
-npm install @pact-toolbox/wasm
-# or: bun add @pact-toolbox/wasm  |  pnpm add @pact-toolbox/wasm
+npm install @pactbox/wasm
+# or: bun add @pactbox/wasm  |  pnpm add @pactbox/wasm
 
 # Node.js / Bun (native addon, includes SLH-DSA signing)
-npm install @pact-toolbox/node
-# or: bun add @pact-toolbox/node  |  pnpm add @pact-toolbox/node
+npm install @pactbox/node
+# or: bun add @pactbox/node  |  pnpm add @pactbox/node
 ```
 
 ## Quick Start
@@ -28,7 +28,7 @@ import {
   keygen,
   network,
   signWithKey,
-} from "@pact-toolbox/wasm"; // or "@pact-toolbox/node"
+} from "@pactbox/wasm"; // or "@pactbox/node"
 
 const net = network("testnet06");
 const client = createClient(net);
@@ -67,11 +67,11 @@ const receipt = await client.listen(descriptor);
 | **Signing & Quicksign** | `keygen`, `keyPair`, `publicKey`, `signWithKey`, `addSignatures`, `combineSigs`, `hash`, `isSigned`, `decodePayload`, `sigData`, `readSigData`, `quicksignRequest`, `quicksignResponse` |
 | **Account Flows** | `accounts` (balances, funding, transfers, cross-chain completion) |
 | **Values & Formatting** | `decimal`, `compareDecimal`, `formatDecimal`, `keyset`, `keysetRef`, `time`, `timeFromNow`, `parseTime`, `resolveRef`, `shortenAccount` |
-| **Errors** | `PactToolboxError`, `PactFailure`, `CommandRefused`, `SignatureError`, `WalletError`, `NetworkError`, `HttpError`, `Timeout`, `Throttled`, `ValueError` |
+| **Errors** | `PactboxError`, `PactFailure`, `CommandRefused`, `SignatureError`, `WalletError`, `NetworkError`, `HttpError`, `Timeout`, `Throttled`, `ValueError` |
 
 ## Related Packages & Docs
 
 - **Root README:** [`../../README.md`](../../README.md)
 - **SDK Docs:** [`../../site/docs/sdk/runtime.md`](../../site/docs/sdk/runtime.md)
-- **Related:** [`@pact-toolbox/wallet`](../wallet/README.md), [`@pact-toolbox/react`](../react/README.md), [`@pact-toolbox/unplugin`](../unplugin/README.md)
+- **Related:** [`@pactbox/wallet`](../wallet/README.md), [`@pactbox/react`](../react/README.md), [`@pactbox/unplugin`](../unplugin/README.md)
 - **License:** `BSD-3-Clause`

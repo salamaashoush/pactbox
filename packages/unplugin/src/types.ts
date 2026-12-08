@@ -1,12 +1,12 @@
-/** Common options accepted by every `@pact-toolbox/unplugin` bundler adapter. */
-export interface PactToolboxPluginOptions {
+/** Common options accepted by every `@pactbox/unplugin` bundler adapter. */
+export interface PactboxPluginOptions {
   /** Directory inside (or at) the Pact project containing `pact.toml`. Defaults to bundler root or `process.cwd()`. */
   readonly root?: string;
   /** Local network name in `pact.toml` to run in development; or target network name for production builds. */
   readonly network?: string;
   /** Allow building a production bundle against a local network (for preview / E2E builds only). */
   readonly allowLocal?: boolean;
-  /** Path to the `pact` CLI script or binary (optional; defaults to `@pact-toolbox/toolchain`'s bundled `pact` bin). */
+  /** Path to the `pact` CLI script or binary (optional; defaults to `@pactbox/toolchain`'s bundled `pact` bin). */
   readonly pactBin?: string;
   /** Disable automatic dev-wallet injection in development mode. */
   readonly devWallet?: boolean;
@@ -52,7 +52,7 @@ export interface DevLock {
   readonly root?: string;
 }
 
-export const VIRTUAL_NETWORK_ID = "virtual:pact-toolbox/network";
-export const VIRTUAL_DEV_WALLET_ID = "virtual:pact-toolbox/dev-wallet";
+export const VIRTUAL_NETWORK_ID = "virtual:pactbox/network";
+export const VIRTUAL_DEV_WALLET_ID = "virtual:pactbox/dev-wallet";
 export const RESOLVED_NETWORK_ID = `\0${VIRTUAL_NETWORK_ID}`;
 export const RESOLVED_DEV_WALLET_ID = `\0${VIRTUAL_DEV_WALLET_ID}`;

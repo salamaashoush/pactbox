@@ -1,4 +1,4 @@
-// Builds `create-pact-toolbox-app` into `packages/create-pact-toolbox-app/dist`.
+// Builds `create-pactbox-app` into `packages/create-pactbox-app/dist`.
 //
 //   node build.mjs
 
@@ -18,8 +18,8 @@ const dist = join(here, "dist");
 rmSync(dist, { recursive: true, force: true });
 mkdirSync(join(dist, "bin"), { recursive: true });
 
-const binOut = join(dist, "bin/create-pact-toolbox-app.mjs");
-cpSync(join(here, "bin/create-pact-toolbox-app.mjs"), binOut);
+const binOut = join(dist, "bin/create-pactbox-app.mjs");
+cpSync(join(here, "bin/create-pactbox-app.mjs"), binOut);
 chmodSync(binOut, 0o755);
 cpSync(join(here, "README.md"), join(dist, "README.md"));
 cpSync(join(here, "../../LICENSE"), join(dist, "LICENSE"));
@@ -28,25 +28,25 @@ writeFileSync(
   join(dist, "package.json"),
   `${JSON.stringify(
     {
-      name: "create-pact-toolbox-app",
+      name: "create-pactbox-app",
       description: "Create a new Pact smart contract and dApp project (delegates to `pact new`)",
       version,
       type: "module",
       license: "BSD-3-Clause",
       repository: {
         type: "git",
-        url: "git+https://github.com/salamaashoush/kadena-rs.git",
-        directory: "packages/create-pact-toolbox-app",
+        url: "git+https://github.com/salamaashoush/pactbox.git",
+        directory: "packages/create-pactbox-app",
       },
-      homepage: "https://salamaashoush.github.io/kadena-rs/",
+      homepage: "https://salamaashoush.github.io/pactbox/",
       bugs: {
-        url: "https://github.com/salamaashoush/kadena-rs/issues",
+        url: "https://github.com/salamaashoush/pactbox/issues",
       },
       bin: {
-        "create-pact-toolbox-app": "./bin/create-pact-toolbox-app.mjs",
+        "create-pactbox-app": "./bin/create-pactbox-app.mjs",
       },
       dependencies: {
-        "@pact-toolbox/toolchain": `^${version}`,
+        "@pactbox/toolchain": `^${version}`,
       },
     },
     null,

@@ -11,7 +11,7 @@ export {
   type DevFailedEvent,
   type DevJson,
   type DevLock,
-  type PactToolboxPluginOptions,
+  type PactboxPluginOptions,
   RESOLVED_DEV_WALLET_ID,
   RESOLVED_NETWORK_ID,
   VIRTUAL_DEV_WALLET_ID,

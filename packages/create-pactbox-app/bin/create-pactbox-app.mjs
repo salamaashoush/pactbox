@@ -3,13 +3,13 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { runCli } from "@pact-toolbox/toolchain";
+import { runCli } from "@pactbox/toolchain";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkg = JSON.parse(readFileSync(join(here, "../package.json"), "utf8"));
 const userArgs = process.argv.slice(2);
 
-const USAGE = `Usage: create-pact-toolbox-app <name> [options]
+const USAGE = `Usage: create-pactbox-app <name> [options]
 
 Create a new Pact smart contract and dApp project (delegates to \`pact new\`).
 
@@ -30,7 +30,7 @@ Options:
 `;
 
 if (userArgs.includes("-V") || userArgs.includes("--version")) {
-  console.log(`create-pact-toolbox-app ${pkg.version}`);
+  console.log(`create-pactbox-app ${pkg.version}`);
   process.exit(0);
 }
 
@@ -57,7 +57,7 @@ for (let i = 0; i < flagPart.length; i++) {
 }
 
 if (positional.length === 0) {
-  console.error("create-pact-toolbox-app: missing project name\n");
+  console.error("create-pactbox-app: missing project name\n");
   console.error(USAGE);
   process.exit(2);
 }
@@ -69,6 +69,6 @@ try {
   process.exitCode = runCli(cliArgs);
 } catch (error) {
   const message = error instanceof Error ? error.message : String(error);
-  console.error(`create-pact-toolbox-app: ${message}`);
+  console.error(`create-pactbox-app: ${message}`);
   process.exitCode = 1;
 }

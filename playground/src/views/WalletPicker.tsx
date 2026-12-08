@@ -21,8 +21,8 @@ import {
   type DevWallet,
   type HeldKey,
   type StoredRecord,
-} from "@pact-toolbox/dev-wallet";
-import type { DevWalletConnection } from "@pact-toolbox/wallet-dev";
+} from "@pactbox/dev-wallet";
+import type { DevWalletConnection } from "@pactbox/wallet-dev";
 
 import type { ExternalWalletId, ExternalWalletSession } from "../pact/external-wallet.ts";
 

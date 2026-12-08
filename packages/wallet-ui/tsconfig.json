@@ -26,10 +26,10 @@
       "@barqjs/web": ["../../playground/node_modules/@barqjs/web/dist/index.d.ts"],
       "@barqjs/web/jsx-runtime": ["../../playground/node_modules/@barqjs/web/dist/jsx-runtime.d.ts"],
       "@barqjs/lucide/icons/*": ["../../playground/node_modules/@barqjs/lucide/src/icons/*.tsx"],
-      "@pact-toolbox/wasm": ["../runtime/dist/wasm/index.d.ts"],
-      "@pact-toolbox/dev-wallet": ["../dev-wallet/dist/index.d.ts"],
-      "@pact-toolbox/wallet": ["../wallet/dist/index.d.ts"],
-      "@pact-toolbox/wallet-dev": ["../wallet-dev/dist/index.d.ts"]
+      "@pactbox/wasm": ["../runtime/dist/wasm/index.d.ts"],
+      "@pactbox/dev-wallet": ["../dev-wallet/dist/index.d.ts"],
+      "@pactbox/wallet": ["../wallet/dist/index.d.ts"],
+      "@pactbox/wallet-dev": ["../wallet-dev/dist/index.d.ts"]
     }
   },
   "include": ["src/**/*"]

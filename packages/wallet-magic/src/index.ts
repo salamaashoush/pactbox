@@ -10,7 +10,7 @@ import {
   makeWalletError,
   resolveRuntime,
   verifySignedCommands,
-} from "@pact-toolbox/wallet";
+} from "@pactbox/wallet";
 
 export interface MagicAccountInfo {
   readonly accountName: string;

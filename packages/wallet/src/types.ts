@@ -1,4 +1,4 @@
-import type * as Runtime from "@pact-toolbox/wasm";
+import type * as Runtime from "@pactbox/wasm";
 import type {
   DecodedPayload,
   KeyPair,
@@ -10,7 +10,7 @@ import type {
   SignatureEntry,
   SigningScheme,
   UnsignedCommand,
-} from "@pact-toolbox/wasm";
+} from "@pactbox/wasm";
 
 export type {
   DecodedPayload,
@@ -28,7 +28,7 @@ export type {
 export type KeyDescriptor = Omit<KeyPair, "secretKey">;
 
 /**
- * The subset of `@pact-toolbox/wasm` or `@pact-toolbox/node` that wallet
+ * The subset of `@pactbox/wasm` or `@pactbox/node` that wallet
  * adapters call so all command decoding, quicksign encoding, and signature
  * verification run in Rust.
  */
@@ -108,8 +108,8 @@ export interface DetectedWallet {
 }
 
 /**
- * Fallback error used when no Pact runtime (`@pact-toolbox/wasm` or
- * `@pact-toolbox/node`) has been loaded yet; once a runtime is available,
+ * Fallback error used when no Pact runtime (`@pactbox/wasm` or
+ * `@pactbox/node`) has been loaded yet; once a runtime is available,
  * `makeWalletError` throws the runtime's own `WalletError`.
  */
 export class WalletError extends Error {
