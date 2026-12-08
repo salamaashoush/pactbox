@@ -1,35 +1,35 @@
 ---
-title: "JS Test Runners (@pact-toolbox/vitest & @pact-toolbox/rstest)"
+title: "JS Test Runners (@pactbox/vitest & @pactbox/rstest)"
 description: "Per-worker isolated Chainweb network forks, snapshot-backed fixtures, time travel, block mining, and Pact assertion matchers for Vitest and Rstest."
 ---
 
-# JS Test Runners (`@pact-toolbox/vitest` & `@pact-toolbox/rstest`)
+# JS Test Runners (`@pactbox/vitest` & `@pactbox/rstest`)
 
-In addition to native [`.repl` contract tests](/pact-guide/testing), `kadena-rs` provides first-class TypeScript integration testing over real Chainweb networks for **Vitest** and **Rstest**, built on a shared runner-agnostic core (`@pact-toolbox/test`).
+In addition to native [`.repl` contract tests](/pact-guide/testing), PactBox provides first-class TypeScript integration testing over real Chainweb networks for **Vitest** and **Rstest**, built on a shared runner-agnostic core (`@pactbox/test`).
 
 ## How Worker Isolation Works
 
 1. **Global Setup (`startHost`)**: Reads `pact.toml`, deploys your contracts once to a base local Chainweb network (or connects to a `--node` devnet / remote network), and starts a loopback control server.
 2. **Per-Worker Lease (`POST /lease`)**: Each parallel test worker leases its own isolated in-memory fork of the deployed network with funded accounts and a synchronized clock.
 3. **Per-Test Snapshot Revert**: Under the default `isolation: "test"` mode, each worker takes a snapshot before your test and reverts chain state + clock offset afterward in milliseconds—so tests never pollute each other.
-4. **Zero-Mock Component Tests**: Both plugins wire `virtual:pact-toolbox/network` to the active worker's leased network, and alias `@pact-toolbox/wasm` to `@pact-toolbox/node` in Node test runs automatically.
+4. **Zero-Mock Component Tests**: Both plugins wire `virtual:pactbox/network` to the active worker's leased network, and alias `@pactbox/wasm` to `@pactbox/node` in Node test runs automatically.
 
-## Setup: Vitest (`@pact-toolbox/vitest`)
+## Setup: Vitest (`@pactbox/vitest`)
 
-Requires `vitest >= 3.1.0` and `@pact-toolbox/toolchain`.
+Requires `vitest >= 3.1.0` and `@pactbox/toolchain`.
 
 ```bash
-npm install -D @pact-toolbox/vitest @pact-toolbox/toolchain @pact-toolbox/node vitest
+npm install -D @pactbox/vitest @pactbox/toolchain @pactbox/node vitest
 ```
 
 ```ts
 // vitest.config.ts
 import { defineConfig } from "vitest/config";
-import { pactToolbox } from "@pact-toolbox/vitest/plugin";
+import { pactbox } from "@pactbox/vitest/plugin";
 
 export default defineConfig({
   plugins: [
-    pactToolbox({
+    pactbox({
       // isolation: "test", // "test" (default) | "file" | "none"
       // chains: "2",       // override local chain graph
     }),
@@ -41,33 +41,33 @@ export default defineConfig({
 The Vitest plugin watches `**/*.pact` and `**/pact.toml` in watch mode. Editing a Pact contract automatically redeploys the test host, regenerates changed codegen files, and reruns affected tests.
 :::
 
-## Setup: Rstest (`@pact-toolbox/rstest`)
+## Setup: Rstest (`@pactbox/rstest`)
 
-Requires `@rstest/core >= 0.12.0` (or `>= 1.0.0-beta.1`) and `@pact-toolbox/toolchain`.
+Requires `@rstest/core >= 0.12.0` (or `>= 1.0.0-beta.1`) and `@pactbox/toolchain`.
 
 ```bash
-npm install -D @pact-toolbox/rstest @pact-toolbox/toolchain @pact-toolbox/node @rstest/core
+npm install -D @pactbox/rstest @pactbox/toolchain @pactbox/node @rstest/core
 ```
 
 ```ts
 // rstest.config.ts
 import { defineConfig } from "@rstest/core";
-import { withPactToolbox } from "@pact-toolbox/rstest/preset";
+import { withPactbox } from "@pactbox/rstest/preset";
 
 export default defineConfig({
-  extends: withPactToolbox({
+  extends: withPactbox({
     // isolation: "test", // "test" (default) | "file" | "none"
   }),
 });
 ```
 
 :::info Rstest Watch Mode Note
-Rstest's preset configures `globalSetup`, `setupFiles`, `@pact-toolbox/wasm` -> `@pact-toolbox/node` aliasing, and `virtual:pact-toolbox/network` out of the box. Because Rstest 1.0 beta does not yet expose an `onTestsRerun` hook, restart the Rstest process after editing `.pact` files.
+Rstest's preset configures `globalSetup`, `setupFiles`, `@pactbox/wasm` -> `@pactbox/node` aliasing, and `virtual:pactbox/network` out of the box. Because Rstest 1.0 beta does not yet expose an `onTestsRerun` hook, restart the Rstest process after editing `.pact` files.
 :::
 
 ## Plugin & Preset Options
 
-Both `pactToolbox(options)` (Vitest) and `withPactToolbox(options)` (Rstest) accept the same options:
+Both `pactbox(options)` (Vitest) and `withPactbox(options)` (Rstest) accept the same options:
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -78,16 +78,16 @@ Both `pactToolbox(options)` (Vitest) and `withPactToolbox(options)` (Rstest) acc
 | `root` | `string` | Vite root or `process.cwd()` | Directory inside (or at) the Pact project containing `pact.toml`. |
 | `homeNamespace` | `string` | `"home"` | Home namespace binding key in `network.bindings`. |
 
-You can run your JS test suite through `pact test` (which reads `[test]` from `pact.toml` and passes `--network` / `--node` via `PACT_TOOLBOX_TEST_TARGET`) or directly with `vitest` / `rstest`.
+You can run your JS test suite through `pact test` (which reads `[test]` from `pact.toml` and passes `--network` / `--node` via `PACTBOX_TEST_TARGET`) or directly with `vitest` / `rstest`.
 
 ## Writing Tests with Fixtures & Matchers
 
-Import `test` (or `it`), `describe`, `expect`, and `defineFixture` from `@pact-toolbox/vitest` (or `@pact-toolbox/rstest`). Both packages register the custom matchers automatically via their setup file and merge full TypeScript types onto `expect(...)`.
+Import `test` (or `it`), `describe`, `expect`, and `defineFixture` from `@pactbox/vitest` (or `@pactbox/rstest`). Both packages register the custom matchers automatically via their setup file and merge full TypeScript types onto `expect(...)`.
 
 ```ts
-import { describe, expect, test, defineFixture } from "@pact-toolbox/vitest";
-// (or from "@pact-toolbox/rstest")
-import { decimal } from "@pact-toolbox/wasm";
+import { describe, expect, test, defineFixture } from "@pactbox/vitest";
+// (or from "@pactbox/rstest")
+import { decimal } from "@pactbox/wasm";
 import { coin } from "../src/pact/coin.js";
 import { todo } from "../src/pact/todo.js";
 

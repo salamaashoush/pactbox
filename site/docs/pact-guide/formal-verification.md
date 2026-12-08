@@ -7,18 +7,18 @@ description: Prove mathematical properties and schema invariants of Pact 5 smart
 
 Unit tests prove that a contract works for the specific inputs you thought to test. **Formal verification** proves that a contract satisfies a property for *every possible input, database state, and signature combination*—or produces a concrete counterexample showing exactly how an attacker can break it.
 
-Pact 5 carries formal specifications directly inside contract source code using `@model` annotations. The `kda-pact-verify` engine symbolically executes each function and `defpact`, translates your properties and schema invariants into **SMT-LIB2** queries, solves them with **Z3** (default) or **cvc5**, and **replays every counterexample inside the real Pact 5 VM** to eliminate false positives.
+Pact 5 carries formal specifications directly inside contract source code using `@model` annotations. The `pactbox-verify` engine symbolically executes each function and `defpact`, translates your properties and schema invariants into **SMT-LIB2** queries, solves them with **Z3** (default) or **cvc5**, and **replays every counterexample inside the real Pact 5 VM** to eliminate false positives.
 
 ## How the Verification Pipeline Works
 
 ```mermaid
 flowchart LR
-  Pact["Pact 5 Module with @model Annotations"] --> Sym["1. Symbolic Execution (kda-pact-verify)"]
+  Pact["Pact 5 Module with @model Annotations"] --> Sym["1. Symbolic Execution (pactbox-verify)"]
   Sym --> Encode["2. SMT-LIB2 Encoding (set-logic ALL)"]
   Encode --> Solver["3. SMT Solver (Z3 default / cvc5)"]
   Solver -- UNSAT --> Verified["Verdict: Verified"]
   Solver -- Unknown / Timeout --> Unknown["Verdict: Unknown"]
-  Solver -- SAT (Model) --> Replay["4. VM Counterexample Replay (kda-pact-vm)"]
+  Solver -- SAT (Model) --> Replay["4. VM Counterexample Replay (pactbox-vm)"]
   Replay -- Reproduced --> Confirmed["Falsified (Confirmed) + Program Trace"]
   Replay -- Mismatch --> Diverged["Falsified (Diverged) + Reason"]
 ```
@@ -26,10 +26,10 @@ flowchart LR
 For each property, the verifier asks the SMT solver whether there exists *any* execution path where the transaction succeeds and the property is **false** (negated check):
 
 - **UNSAT** means no violating execution exists—the property is mathematically **Verified**.
-- **SAT** means the solver found a concrete assignment of arguments, table rows, message data, chain data, keysets, and signatures that breaks the property. The verifier then reconstructs a real transaction in `kda-pact-vm` to confirm the failure.
+- **SAT** means the solver found a concrete assignment of arguments, table rows, message data, chain data, keysets, and signatures that breaks the property. The verifier then reconstructs a real transaction in `pactbox-vm` to confirm the failure.
 
 :::info Vacuity Detection
-All `(property ...)` checks in Pact assume the transaction succeeds (`success => P`). If a function can *never* succeed from the top level (for example, an always-failing `enforce`), any `property` would hold vacuously. `kda-pact-verify` explicitly checks satisfiability of `success` and reports `Vacuous` instead of a misleading pass.
+All `(property ...)` checks in Pact assume the transaction succeeds (`success => P`). If a function can *never* succeed from the top level (for example, an always-failing `enforce`), any `property` would hold vacuously. `pactbox-verify` explicitly checks satisfiability of `success` and reports `Vacuous` instead of a misleading pass.
 :::
 
 ## Writing `@model` Specifications
@@ -204,10 +204,10 @@ pact verify pact/vault.repl --no-replay
 
 A classic weakness of symbolic SMT verifiers is **spurious counterexamples**: if an SMT encoding over-approximates a runtime behavior (such as a complex native, guard representation, or database edge case), the solver can return a model that cannot actually happen on-chain.
 
-`kda-pact-verify` solves this by replaying every SAT counterexample in an isolated `kda-pact-vm` instance backed by a recording `MemoryDb`:
+`pactbox-verify` solves this by replaying every SAT counterexample in an isolated `pactbox-vm` instance backed by a recording `MemoryDb`:
 
 1. It extracts concrete Pact values from the solver's model—function arguments, initial table rows, `env-data`, `chain-data`, keysets, signatures, and granted capabilities.
-2. It executes the real function in `kda-pact-vm` and logs every actual read, write, guard enforcement, and return value.
+2. It executes the real function in `pactbox-vm` and logs every actual read, write, guard enforcement, and return value.
 3. It evaluates the property directly against the real VM trace and classifies the replay:
 
 | Replay State | Meaning |

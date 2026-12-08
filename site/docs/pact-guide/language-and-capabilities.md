@@ -162,7 +162,7 @@ Marking a `defcap` with `@event` instructs the VM to emit a structured event int
   (emit-event (TODO_CREATED owner id title)))
 ```
 
-Events are indexed automatically by `kda-chainweb-indexer`, matched in `.repl` tests with `expect-emitted`, and asserted in Vitest/Rstest with `expect(res).toEmit(...)`.
+Events are indexed automatically by `pactbox-chainweb-indexer`, matched in `.repl` tests with `expect-emitted`, and asserted in Vitest/Rstest with `expect(res).toEmit(...)`.
 
 ## Guards: Generalized Predicates for Asset Control
 
@@ -178,7 +178,7 @@ In Pact, an account is not locked to a single public key — it is locked to a *
 | **Module Guard** | `(create-module-guard "name")` | Succeeds if the defining module is on the call stack or its admin is held. |
 
 :::warning Prefer Capability Guards Over Module Guards
-Pact 5 emits a runtime warning whenever a `ModuleGuard` is enforced: module guards grant authority to *every* function in a module, which is overly broad and planned for removal in a future version of Pact. Use **`(create-capability-guard (MY_VAULT))`** instead — every vault starter in `kadena-rs` (`escrow`, `crowdfund`, `multisig`, `amm`, `nft`) follows this pattern:
+Pact 5 emits a runtime warning whenever a `ModuleGuard` is enforced: module guards grant authority to *every* function in a module, which is overly broad and planned for removal in a future version of Pact. Use **`(create-capability-guard (MY_VAULT))`** instead — every vault starter in PactBox (`escrow`, `crowdfund`, `multisig`, `amm`, `nft`) follows this pattern:
 
 ```pact
 (defcap ESCROW_VAULT () true)
@@ -218,7 +218,7 @@ Pact 5 defines nine principal prefixes (`typeof-principal` returns the two-chara
 
 ## Post-Quantum Signatures (SLH-DSA / KIP-0041)
 
-`kadena-rs` includes a native, hardware-accelerated implementation of **FIPS 205 SLH-DSA over SHA-2** (following Kadena's draft KIP-0041 and Chainweb's upcoming `Chainweb33` fork), verified byte-for-byte against NIST ACVP and Chainweb test vectors.
+PactBox includes a native, hardware-accelerated implementation of **FIPS 205 SLH-DSA over SHA-2** (following Kadena's draft KIP-0041 and Chainweb's upcoming `Chainweb33` fork), verified byte-for-byte against NIST ACVP and Chainweb test vectors.
 
 ### Supported Parameter Sets
 
@@ -240,7 +240,7 @@ pact keygen --scheme SLH-DSA-SHA2-128s
 pact keygen --scheme SLH-DSA-SHA2-256s --json
 ```
 
-Because no public Chainweb network has activated the `Chainweb33` fork yet, `kadena-rs` keeps released networks (`mainnet01`, `testnet06`, and default `development`) compatible with `chainweb-node 3.2.1`. To opt into `Chainweb33` from genesis locally, pass `--post-quantum` (or set `post-quantum = true` in `[networks.local]` in `pact.toml`):
+Because no public Chainweb network has activated the `Chainweb33` fork yet, PactBox keeps released networks (`mainnet01`, `testnet06`, and default `development`) compatible with `chainweb-node 3.2.1`. To opt into `Chainweb33` from genesis locally, pass `--post-quantum` (or set `post-quantum = true` in `[networks.local]` in `pact.toml`):
 
 ```bash
 # Multi-chain REPL with Chainweb33 post-quantum signatures enabled
@@ -254,7 +254,7 @@ pact server --chains 2 --genesis --post-quantum
 ```
 
 :::tip Browser Runtime Size vs. Signing Performance
-`kda-pact-crypto`'s SLH-DSA implementation uses multi-threaded tree building natively (signing `128s` in ~3.15 ms on all cores and verifying in 49 µs) and 4-lane WebAssembly SIMD128 in the browser. To keep `@pact-toolbox/wasm` under its 307 KB gzipped budget, the runtime verifies SLH-DSA signatures out of the box while SLH-DSA key generation and signing live exclusively in the signing crates and `@pact-toolbox/dev-wallet`.
+`pactbox-crypto`'s SLH-DSA implementation uses multi-threaded tree building natively (signing `128s` in ~3.15 ms on all cores and verifying in 49 µs) and 4-lane WebAssembly SIMD128 in the browser. To keep `@pactbox/wasm` under its 307 KB gzipped budget, the runtime verifies SLH-DSA signatures out of the box while SLH-DSA key generation and signing live exclusively in the signing crates and `@pactbox/dev-wallet`.
 :::
 
 ## Next Steps

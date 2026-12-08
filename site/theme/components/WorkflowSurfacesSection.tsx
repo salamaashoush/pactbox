@@ -40,7 +40,7 @@ export function WorkflowSurfacesSection() {
         <div
           className="kda-surface-selectors"
           role="tablist"
-          aria-label="kadena-rs platform surfaces"
+          aria-label="PactBox platform surfaces"
         >
           {WORKFLOW_SURFACES.map((item) => {
             const isActive = item.id === activeSurface.id;

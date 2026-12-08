@@ -7,26 +7,26 @@ description: "Headless WalletRegistry, EIP-6963 kadena:announceProvider discover
 
 The wallet stack is split into four clean, framework-agnostic layers so your dApp only bundles the adapters it needs, verifies every signature in Rust, and renders isolated UI without CSS conflicts:
 
-1. **Core (`@pact-toolbox/wallet`)** — `Wallet` interface, `WalletRegistry`, EIP-6963-style provider discovery, `keypairWallet`, and Rust KIP-15/Chainweaver signature verification.
-2. **Adapters** — `@pact-toolbox/wallet-ecko`, `@pact-toolbox/wallet-chainweaver`, `@pact-toolbox/wallet-walletconnect`, `@pact-toolbox/wallet-magic`, and `@pact-toolbox/wallet-dev`.
-3. **Standalone Dev Wallet (`@pact-toolbox/dev-wallet`)** — Zero-compiler WASM keystore with IndexedDB storage, worker-isolated Argon2id unlock, and a Rust-enforced `mainnet01` refusal gate.
-4. **Shadow DOM UI (`@pact-toolbox/wallet-ui`)** — Drop-in connect button, connect modal, custom elements, 6 theme presets, and the `./dev` wallet panel.
+1. **Core (`@pactbox/wallet`)** — `Wallet` interface, `WalletRegistry`, EIP-6963-style provider discovery, `keypairWallet`, and Rust KIP-15/Chainweaver signature verification.
+2. **Adapters** — `@pactbox/wallet-ecko`, `@pactbox/wallet-chainweaver`, `@pactbox/wallet-walletconnect`, `@pactbox/wallet-magic`, and `@pactbox/wallet-dev`.
+3. **Standalone Dev Wallet (`@pactbox/dev-wallet`)** — Zero-compiler WASM keystore with IndexedDB storage, worker-isolated Argon2id unlock, and a Rust-enforced `mainnet01` refusal gate.
+4. **Shadow DOM UI (`@pactbox/wallet-ui`)** — Drop-in connect button, connect modal, custom elements, 6 theme presets, and the `./dev` wallet panel.
 
 ## Live UI Preview
 
-Both `@pact-toolbox/wallet-ui` surfaces render inside isolated Shadow DOM roots and automatically follow your app's light or dark theme:
+Both `@pactbox/wallet-ui` surfaces render inside isolated Shadow DOM roots and automatically follow your app's light or dark theme:
 
 <div className="kda-doc-preview-grid">
   <figure className="kda-doc-preview-card">
     <div className="kda-doc-preview-stage">
       <img
         src="/screenshots/wallet-connect-light.png"
-        alt="ConnectModal rendered by @pact-toolbox/wallet-ui in light mode"
+        alt="ConnectModal rendered by @pactbox/wallet-ui in light mode"
         className="kda-img-light"
       />
       <img
         src="/screenshots/wallet-connect-dark.png"
-        alt="ConnectModal rendered by @pact-toolbox/wallet-ui in dark mode"
+        alt="ConnectModal rendered by @pactbox/wallet-ui in dark mode"
         className="kda-img-dark"
       />
     </div>
@@ -38,12 +38,12 @@ Both `@pact-toolbox/wallet-ui` surfaces render inside isolated Shadow DOM roots 
     <div className="kda-doc-preview-stage">
       <img
         src="/screenshots/wallet-dev-light.png"
-        alt="DevWallet panel rendered by @pact-toolbox/wallet-ui/dev in light mode"
+        alt="DevWallet panel rendered by @pactbox/wallet-ui/dev in light mode"
         className="kda-img-light"
       />
       <img
         src="/screenshots/wallet-dev-dark.png"
-        alt="DevWallet panel rendered by @pact-toolbox/wallet-ui/dev in dark mode"
+        alt="DevWallet panel rendered by @pactbox/wallet-ui/dev in dark mode"
         className="kda-img-dark"
       />
     </div>
@@ -61,7 +61,7 @@ sequenceDiagram
   participant Window as window (EIP-6963 Events)
   participant Wallet as Wallet Adapter / DevWallet
   participant Rust as Rust Runtime (WASM / Node)
-  participant UI as @pact-toolbox/wallet-ui (Shadow Root)
+  participant UI as @pactbox/wallet-ui (Shadow Root)
 
   Page->>Window: dispatchEvent("kadena:requestProvider")
   Wallet-->>Window: dispatchEvent("kadena:announceProvider", { info, provider })
@@ -76,23 +76,23 @@ sequenceDiagram
   Rust-->>Page: Verified UnsignedCommand[]
 ```
 
-## Core: `@pact-toolbox/wallet`
+## Core: `@pactbox/wallet`
 
 ### `WalletRegistry`
 
-`WalletRegistry` is a headless store that discovers announced providers, probes installed wallets in parallel, remembers the last connected wallet per origin (default `localStorage` key `"pact-toolbox:wallet"`), handles StrictMode/concurrent connect races cleanly, and notifies subscribers on changes.
+`WalletRegistry` is a headless store that discovers announced providers, probes installed wallets in parallel, remembers the last connected wallet per origin (default `localStorage` key `"pactbox:wallet"`), handles StrictMode/concurrent connect races cleanly, and notifies subscribers on changes.
 
 ```ts
-import { WalletRegistry } from "@pact-toolbox/wallet";
-import { eckoWallet } from "@pact-toolbox/wallet-ecko";
-import { chainweaverWallet } from "@pact-toolbox/wallet-chainweaver";
+import { WalletRegistry } from "@pactbox/wallet";
+import { eckoWallet } from "@pactbox/wallet-ecko";
+import { chainweaverWallet } from "@pactbox/wallet-chainweaver";
 
 const registry = new WalletRegistry(
   [eckoWallet(), chainweaverWallet()],
   {
     discover: true, // listens for `kadena:announceProvider` (default: true)
     // storage: window.localStorage, // pass `null` to disable persistence
-    // storageKey: "pact-toolbox:wallet",
+    // storageKey: "pactbox:wallet",
   },
 );
 
@@ -118,7 +118,7 @@ registry.dispose();
 
 ### EIP-6963-Style Provider Discovery
 
-Instead of multiple wallets racing to overwrite `window.kadena`, `@pact-toolbox/wallet` implements an EIP-6963-style handshake over two DOM events:
+Instead of multiple wallets racing to overwrite `window.kadena`, `@pactbox/wallet` implements an EIP-6963-style handshake over two DOM events:
 
 - `KADENA_REQUEST_PROVIDER_EVENT` (`"kadena:requestProvider"`) — dispatched by dApps on mount.
 - `KADENA_ANNOUNCE_PROVIDER_EVENT` (`"kadena:announceProvider"`) — dispatched by wallets carrying `{ info: KadenaProviderInfo, provider: KadenaProvider }`.
@@ -128,7 +128,7 @@ import {
   announceKadenaProvider,
   discoverKadenaProviders,
   providerToWallet,
-} from "@pact-toolbox/wallet";
+} from "@pactbox/wallet";
 
 // Wallet side: announce a standard KadenaProvider without clobbering existing extensions
 const stopAnnouncing = announceKadenaProvider(
@@ -156,8 +156,8 @@ const stopDiscovering = discoverKadenaProviders((detail) => {
 For CLI tools, bots, and automated tests, `keypairWallet` implements the exact same `Wallet` interface using in-memory Ed25519 or SLH-DSA secret keys:
 
 ```ts
-import { keypairWallet } from "@pact-toolbox/wallet";
-import { keygen } from "@pact-toolbox/node";
+import { keypairWallet } from "@pactbox/wallet";
+import { keygen } from "@pactbox/node";
 
 const ed = keygen();
 const pq = keygen("SLH-DSA-SHA2-128s");
@@ -178,19 +178,19 @@ const [signed] = await wallet.sign([unsignedCmd]);
 
 | Package | Factory | Dialect / Transport | Peer Dependencies |
 | --- | --- | --- | --- |
-| `@pact-toolbox/wallet-ecko` | `eckoWallet(options?)` | `window.kadena` (`kda_requestQuickSign`, `kip15` `commandSigDatas`) | None |
-| `@pact-toolbox/wallet-chainweaver` | `chainweaverWallet(options?)` | Local HTTP `http://127.0.0.1:9467/v1/quicksign` (`chainweaver` `cmdSigDatas`) | None |
-| `@pact-toolbox/wallet-walletconnect` | `walletConnectWallet(options)` | WalletConnect v2 `kadena` namespace (`kadena_quicksign_v1`, KIP-38 `kadena_getAccounts_v2`) | `@walletconnect/sign-client` `^2.0.0` |
-| `@pact-toolbox/wallet-magic` | `magicWallet(options)` | Magic SpireKey (`loginWithSpireKey`, `signTransactionWithSpireKey`) | `magic-sdk` `^33.14.0`, `@magic-ext/kadena` `^5.8.0` |
-| `@pact-toolbox/wallet-dev` | `devWalletAdapter(devWallet, options?)` | Wraps `@pact-toolbox/dev-wallet` as a `Wallet` adapter | None (`@pact-toolbox/dev-wallet` is a direct dependency) |
+| `@pactbox/wallet-ecko` | `eckoWallet(options?)` | `window.kadena` (`kda_requestQuickSign`, `kip15` `commandSigDatas`) | None |
+| `@pactbox/wallet-chainweaver` | `chainweaverWallet(options?)` | Local HTTP `http://127.0.0.1:9467/v1/quicksign` (`chainweaver` `cmdSigDatas`) | None |
+| `@pactbox/wallet-walletconnect` | `walletConnectWallet(options)` | WalletConnect v2 `kadena` namespace (`kadena_quicksign_v1`, KIP-38 `kadena_getAccounts_v2`) | `@walletconnect/sign-client` `^2.0.0` |
+| `@pactbox/wallet-magic` | `magicWallet(options)` | Magic SpireKey (`loginWithSpireKey`, `signTransactionWithSpireKey`) | `magic-sdk` `^33.14.0`, `@magic-ext/kadena` `^5.8.0` |
+| `@pactbox/wallet-dev` | `devWalletAdapter(devWallet, options?)` | Wraps `@pactbox/dev-wallet` as a `Wallet` adapter | None (`@pactbox/dev-wallet` is a direct dependency) |
 
 ### Adapter Configuration Examples
 
 ```ts
-import { eckoWallet } from "@pact-toolbox/wallet-ecko";
-import { chainweaverWallet } from "@pact-toolbox/wallet-chainweaver";
-import { walletConnectWallet } from "@pact-toolbox/wallet-walletconnect";
-import { magicWallet } from "@pact-toolbox/wallet-magic";
+import { eckoWallet } from "@pactbox/wallet-ecko";
+import { chainweaverWallet } from "@pactbox/wallet-chainweaver";
+import { walletConnectWallet } from "@pactbox/wallet-walletconnect";
+import { magicWallet } from "@pactbox/wallet-magic";
 
 // eckoWALLET (also inspects parent window in same-origin preview iframes)
 const ecko = eckoWallet({ detectTimeoutMs: 150 });
@@ -221,25 +221,25 @@ const magic = magicWallet({
 });
 ```
 
-## Standalone Development Wallet (`@pact-toolbox/dev-wallet`)
+## Standalone Development Wallet (`@pactbox/dev-wallet`)
 
-`@pact-toolbox/dev-wallet` is an isolated, zero-compiler WASM wallet (`kda-pact-dev-wallet-wasm`) built for local development, browser sandboxes, and testnet prototyping.
+`@pactbox/dev-wallet` is an isolated, zero-compiler WASM wallet (`pactbox-dev-wallet-wasm`) built for local development, browser sandboxes, and testnet prototyping.
 
 ### Security Architecture
 
-- **Zero compiler dependencies:** Enforced in CI (`just wallets-check`), so the dev wallet never pulls in `kda-pact-vm` or compiler crates.
-- **Worker-isolated Argon2id:** By default (`workerBackend()`), all Rust keystore unlocking and signing run in a dedicated Web Worker (`@pact-toolbox/dev-wallet/worker`). Calling `wallet.lock()` terminates and restarts the worker, immediately reclaiming Argon2id memory and clearing unlocked secret material.
+- **Zero compiler dependencies:** Enforced in CI (`just wallets-check`), so the dev wallet never pulls in `pactbox-vm` or compiler crates.
+- **Worker-isolated Argon2id:** By default (`workerBackend()`), all Rust keystore unlocking and signing run in a dedicated Web Worker (`@pactbox/dev-wallet/worker`). Calling `wallet.lock()` terminates and restarts the worker, immediately reclaiming Argon2id memory and clearing unlocked secret material.
 - **IndexedDB sealed records:** User-created or imported keys are stored as standard `pact` keystore v1 sealed JSON records in IndexedDB (`indexedDbStore()` in browsers, `memoryStore()` in Node/tests).
 - **Rust-enforced `mainnet01` gate:** The network gate executes inside Rust, not JavaScript. `mainnet01` is **unconditionally refused** at all times, `testnet06` (`TESTNET`) is disabled by default until explicitly enabled via `setTestnet(true)`, and local development accounts only ever sign on `localNetwork`.
 - **TOCTOU approval pinning:** When a signing request prompts the user, approvals pin the exact reviewed public keys so keys unlocked concurrently cannot sign silently.
 
 ```ts
-import { DevWallet, TESTNET } from "@pact-toolbox/dev-wallet";
+import { DevWallet, TESTNET } from "@pactbox/dev-wallet";
 import {
   devWalletAdapter,
   createDevWalletProvider,
   injectDevWalletProvider,
-} from "@pact-toolbox/wallet-dev";
+} from "@pactbox/wallet-dev";
 
 const devWallet = new DevWallet({ local: "development" });
 
@@ -268,9 +268,9 @@ const detach = injectDevWalletProvider(provider);
 await devWallet.lock();
 ```
 
-## Shadow DOM UI (`@pact-toolbox/wallet-ui`)
+## Shadow DOM UI (`@pactbox/wallet-ui`)
 
-`@pact-toolbox/wallet-ui` renders the connect dialog, wallet trigger button, account switcher, and development wallet panel inside an **isolated Shadow DOM root**. Host page CSS frameworks (Tailwind, Bootstrap, resets) cannot break wallet UI layout, and wallet UI styles never leak into your app.
+`@pactbox/wallet-ui` renders the connect dialog, wallet trigger button, account switcher, and development wallet panel inside an **isolated Shadow DOM root**. Host page CSS frameworks (Tailwind, Bootstrap, resets) cannot break wallet UI layout, and wallet UI styles never leak into your app.
 
 ### Imperative Mounting & Custom Elements
 
@@ -281,7 +281,7 @@ import {
   mountConnectButton,
   mountConnectDialog,
   registerWalletElements,
-} from "@pact-toolbox/wallet-ui";
+} from "@pactbox/wallet-ui";
 
 // 1. Imperative mounting into any DOM container (works in Vue, Svelte, vanilla JS)
 const handle = mountConnectButton(document.getElementById("wallet-slot")!, {
@@ -307,7 +307,7 @@ el.props = { registry, networkId: "testnet06", theme: "emerald" };
 
 ### Theme Presets & Customization
 
-`@pact-toolbox/wallet-ui` ships **6 built-in theme presets** (`WALLET_THEME_PRESETS`):
+`@pactbox/wallet-ui` ships **6 built-in theme presets** (`WALLET_THEME_PRESETS`):
 
 | Preset | Mode | Base | Accent | Radius | Notes |
 | --- | --- | --- | --- | --- | --- |
@@ -321,7 +321,7 @@ el.props = { registry, networkId: "testnet06", theme: "emerald" };
 Customize any preset with `WalletUiTheme` or resolve a full theme object via `createWalletTheme`:
 
 ```ts
-import { createWalletTheme, type WalletUiTheme } from "@pact-toolbox/wallet-ui";
+import { createWalletTheme, type WalletUiTheme } from "@pactbox/wallet-ui";
 
 const customTheme: WalletUiTheme = {
   preset: "kadena",
@@ -341,7 +341,7 @@ const customTheme: WalletUiTheme = {
 const resolved = createWalletTheme(customTheme);
 ```
 
-### Development Wallet Panel (`@pact-toolbox/wallet-ui/dev`)
+### Development Wallet Panel (`@pactbox/wallet-ui/dev`)
 
 The `./dev` subpath is split out so production apps never bundle development wallet UI. It exports the full account/key management panel and interactive approval modals:
 
@@ -354,7 +354,7 @@ import {
   requestConnection,
   requestUnlock,
   FUND_AMOUNT,
-} from "@pact-toolbox/wallet-ui/dev";
+} from "@pactbox/wallet-ui/dev";
 
 // Mount full DevWallet panel in an isolated Shadow DOM container
 const devHandle = mountDevWallet(document.getElementById("dev-wallet")!, {
@@ -363,7 +363,7 @@ const devHandle = mountDevWallet(document.getElementById("dev-wallet")!, {
   chains: [0, 1],
   chain: 0,
   balances: async (accts) => fetchChainBalances(accts, [0, 1]),
-  total: async (values) => sumDecimals(values), // exact Pact decimal sum from @pact-toolbox/toolchain-wasm
+  total: async (values) => sumDecimals(values), // exact Pact decimal sum from @pactbox/toolchain-wasm
   version: 0,
   networkLabel: "development",
   theme: "kadena",

@@ -12,15 +12,15 @@ export function FinalCtaFooter() {
         <div className="kda-container">
           <div className="kda-cta-box">
             <div className="kda-cta-copy">
-              <span className="kda-eyebrow">Ready to Build on Kadena</span>
+              <span className="kda-eyebrow">Ready to Build with PactBox</span>
               <h2 className="kda-cta-title">
-                Ship Pact 5 &amp; Chainweb in Rust speed.
+                Ship Pact 5 &amp; Chainweb at Rust speed.
               </h2>
               <p className="kda-cta-desc">
                 Install <code>pact</code> via <code>pactup</code>, launch the
                 zero-install Browser Playground, or run production Chainweb
                 nodes — with formal verification, ZK targets, TypeScript SDKs,
-                and hybrid Pact + EVM infrastructure built right in.
+                and hybrid Pact + EVM infrastructure built right into PactBox.
               </p>
             </div>
             <div className="kda-cta-actions-col">
@@ -64,13 +64,14 @@ export function FinalCtaFooter() {
         <div className="kda-container kda-footer-inner">
           <div className="kda-footer-brand">
             <div className="kda-footer-logo-row">
-              <img src={logoSrc} alt="kadena-rs" width={28} height={28} />
+              <img src={logoSrc} alt="PactBox" width={28} height={28} />
               <span className="kda-footer-name">
-                kadena<span>-rs</span>
+                pact<span>box</span>
               </span>
             </div>
             <p className="kda-footer-copy">
-              BSD-3-Clause · Built in Rust for the Kadena ecosystem.
+              BSD-3-Clause · Independent Rust reimplementation for the Kadena /{' '}
+              <code>kda-community</code> ecosystem.
             </p>
           </div>
 
@@ -131,7 +132,7 @@ export function FinalCtaFooter() {
               llms.txt
             </a>
             <a
-              href="https://github.com/salamaashoush/kadena-rs"
+              href="https://github.com/salamaashoush/pactbox"
               target="_blank"
               rel="noreferrer"
               className="kda-footer-link"
@@ -139,6 +140,14 @@ export function FinalCtaFooter() {
               GitHub
             </a>
           </nav>
+        </div>
+        <div className="kda-container">
+          <p className="kda-footer-notice">
+            PactBox is an independent community project and is not affiliated
+            with, endorsed by, or sponsored by Kadena LLC. Kadena, Chainweb, and
+            Pact are trademarks of their respective owners, used descriptively
+            to denote protocol and language compatibility.
+          </p>
         </div>
       </footer>
     </div>

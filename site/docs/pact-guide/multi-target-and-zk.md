@@ -5,7 +5,7 @@ description: Compile a single Pact 5 codebase to Kadena L1, Kadena BN254 Groth16
 
 # Multi-Target & Zero-Knowledge Pact
 
-Pact 5 in `kadena-rs` is a **multi-target smart contract and zero-knowledge compiler**. From one coherent Pact 5 codebase—using `@model` directives and an optional extended type system—you can compile and test contracts across four built-in targets without rewriting business logic in a second DSL:
+Pact 5 in PactBox is a **multi-target smart contract and zero-knowledge compiler**. From one coherent Pact 5 codebase—using `@model` directives and an optional extended type system—you can compile and test contracts across four built-in targets without rewriting business logic in a second DSL:
 
 | Target ID | Curve / Proving System | Execution Model | Primary Build Artifacts |
 | :--- | :--- | :--- | :--- |
@@ -98,7 +98,7 @@ Whenever a module references `zk.*` (or uses `(use zk)`) under a ZK target, the 
 
 Zero-knowledge bugs most commonly happen when a private witness accidentally leaks into a public return value, event, ledger write, or control-flow branch (an **implicit flow**).
 
-`kda-pact-target` runs a sound, **field-sensitive, closure-aware, PC-taint static analyzer** over a two-point lattice (`Public < Private`) before any circuit or backend code is emitted:
+`pactbox-target` runs a sound, **field-sensitive, closure-aware, PC-taint static analyzer** over a two-point lattice (`Public < Private`) before any circuit or backend code is emitted:
 
 - **Taint sources:** `(zk.witness ...)`, `@model [(witness ...)]` parameters, `(private-table ...)` reads, and `(private ...)` schema fields.
 - **Taint propagation:** Tracks taint through expressions, objects (per field), lists, closures, higher-order combinators (`compose`, `where`, `select`, `fold-db`), `defcap` bodies, `defpact` `yield`/`resume` steps, intra-module calls (fixed-point SCC analysis), and program-counter (PC) branches (`if`, `and`, `or`, `try`, `enforce`).
@@ -202,7 +202,7 @@ The emitted `*-verifier.pact` module is self-contained Pact 5.4.1 built on Kaden
 
 Underconstrained circuits are the #1 source of catastrophic ZK vulnerabilities: a prover can supply two different witnesses for the same public inputs and forge invalid proofs.
 
-`pact zk audit` runs **compositional Picus SMT uniqueness auditing** (`kda-pact-verify::ff_audit`) on your lowered circuits:
+`pact zk audit` runs **compositional Picus SMT uniqueness auditing** (`pactbox-verify::ff_audit`) on your lowered circuits:
 
 ```bash
 # Auto-selects cvc5 with native finite-field theory (QF_FF / QF_UFFF) when available,

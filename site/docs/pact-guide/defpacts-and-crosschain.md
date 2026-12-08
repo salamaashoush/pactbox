@@ -233,7 +233,7 @@ Chainweb nodes only serve SPV proofs within the network's proof retention window
 
 ## Testing Cross-Chain SPV Locally in `.repl`
 
-Unlike legacy REPL tools that required mocking SPV payloads by hand, `kadena-rs`'s REPL embeds the real multi-chain Chainweb simulator. You can boot a braided network of chains right inside any `.repl` script and verify authentic Merkle SPV proofs!
+Unlike legacy REPL tools that required mocking SPV payloads by hand, PactBox's REPL embeds the real multi-chain Chainweb simulator. You can boot a braided network of chains right inside any `.repl` script and verify authentic Merkle SPV proofs!
 
 ### Multi-Chain REPL Extensions
 
@@ -287,4 +287,4 @@ If you don't need to inspect or manipulate the proof object itself (for example,
 ## Next Steps
 
 - Master `.repl` test suites, gas reports, coverage, and Vitest/Rstest integration testing in [Testing Contracts (.repl & JS)](/pact-guide/testing).
-- Browse all REPL multi-chain builtins in [REPL Extensions (kadena-rs)](/reference/pact-builtins/repl-extensions).
+- Browse all REPL multi-chain builtins in [REPL Extensions (PactBox)](/reference/pact-builtins/repl-extensions).

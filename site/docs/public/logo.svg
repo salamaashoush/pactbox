@@ -1,62 +1,61 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
-  <title>kadena-rs</title>
+  <title>PactBox</title>
   <defs>
-    <linearGradient id="kda-bg" x1="4" y1="2" x2="44" y2="46" gradientUnits="userSpaceOnUse">
+    <linearGradient id="pb-bg" x1="4" y1="2" x2="44" y2="46" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#0f1e22"/>
       <stop offset="100%" stop-color="#070c0f"/>
     </linearGradient>
-    <linearGradient id="kda-rim" x1="4" y1="4" x2="44" y2="44" gradientUnits="userSpaceOnUse">
+    <linearGradient id="pb-rim" x1="4" y1="4" x2="44" y2="44" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#34d399" stop-opacity="0.72"/>
       <stop offset="55%" stop-color="#059669" stop-opacity="0.34"/>
       <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.58"/>
     </linearGradient>
-    <linearGradient id="kda-emerald" x1="12" y1="10" x2="22" y2="38" gradientUnits="userSpaceOnUse">
+    <linearGradient id="pb-emerald" x1="14" y1="10" x2="21" y2="38" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#6ee7b7"/>
       <stop offset="55%" stop-color="#10b981"/>
       <stop offset="100%" stop-color="#059669"/>
     </linearGradient>
-    <linearGradient id="kda-cyan" x1="20" y1="24" x2="37" y2="11" gradientUnits="userSpaceOnUse">
+    <linearGradient id="pb-cyan" x1="20" y1="26" x2="36" y2="11" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#34d399"/>
       <stop offset="52%" stop-color="#38bdf8"/>
       <stop offset="100%" stop-color="#0284c7"/>
     </linearGradient>
-    <linearGradient id="kda-braid" x1="20" y1="24" x2="37" y2="38" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="60%" stop-color="#10b981"/>
-      <stop offset="100%" stop-color="#047857"/>
+    <linearGradient id="pb-cube" x1="9" y1="15" x2="39" y2="33" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.3"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.22"/>
     </linearGradient>
   </defs>
 
-  <rect x="2" y="2" width="44" height="44" rx="12" fill="url(#kda-bg)" stroke="url(#kda-rim)" stroke-width="1.5"/>
+  <rect x="2" y="2" width="44" height="44" rx="12" fill="url(#pb-bg)" stroke="url(#pb-rim)" stroke-width="1.5"/>
 
-  <!-- Subtle Chainweb hexagonal braid ring -->
+  <!-- Isometric cube / braided hexagonal frame -->
   <polygon
     points="24,6.5 39,15.2 39,32.8 24,41.5 9,32.8 9,15.2"
-    stroke="#34d399"
-    stroke-opacity="0.18"
-    stroke-width="1.1"
+    stroke="url(#pb-cube)"
+    stroke-width="1.2"
     fill="none"
   />
-
-  <!-- Left K spine -->
   <path
-    d="M14.2 12.2C14.2 11.4 14.9 10.8 15.7 10.8H18.5C19.3 10.8 20 11.4 20 12.2V35.8C20 36.6 19.3 37.2 18.5 37.2H15.7C14.9 37.2 14.2 36.6 14.2 35.8V12.2Z"
-    fill="url(#kda-emerald)"
+    d="M24 6.5V15.2M39 32.8L31.5 28.4"
+    stroke="#34d399"
+    stroke-opacity="0.16"
+    stroke-width="1.05"
+    stroke-linecap="round"
   />
 
-  <!-- Upper braided arm (emerald -> cyan) -->
+  <!-- Left P spine -->
   <path
-    d="M20.2 23.6L30.8 11.4C31.2 11.0 31.7 10.8 32.3 10.8H35.5C36.6 10.8 37.2 12.1 36.5 13.0L26.2 24.4L20.2 23.6Z"
-    fill="url(#kda-cyan)"
+    d="M14.5 12.6C14.5 11.7 15.2 11 16.1 11H20V35.4C20 36.3 19.3 37 18.4 37H16.1C15.2 37 14.5 36.3 14.5 35.4V12.6Z"
+    fill="url(#pb-emerald)"
   />
 
-  <!-- Lower braided arm (cyan -> emerald) -->
+  <!-- Geometric braided P bowl -->
   <path
-    d="M21.4 22.8L26.6 22.8L36.7 35.0C37.4 35.9 36.8 37.2 35.7 37.2H32.2C31.6 37.2 31.0 36.9 30.6 36.4L21.4 25.0V22.8Z"
-    fill="url(#kda-braid)"
+    d="M20 11H28.8C32.6 11 35.5 13.8 35.5 17.6V19.9C35.5 23.7 32.6 26.5 28.8 26.5H20V21.5H28.2C29.6 21.5 30.5 20.6 30.5 19.3V18.2C30.5 16.9 29.6 16 28.2 16H20V11Z"
+    fill="url(#pb-cyan)"
   />
 
   <!-- Braided junction node -->
-  <circle cx="23.2" cy="24" r="2.7" fill="#070c0f" stroke="#6ee7b7" stroke-width="1.4"/>
-  <circle cx="23.2" cy="24" r="1.1" fill="#38bdf8"/>
+  <circle cx="20" cy="24" r="2.7" fill="#070c0f" stroke="#6ee7b7" stroke-width="1.4"/>
+  <circle cx="20" cy="24" r="1.1" fill="#38bdf8"/>
 </svg>

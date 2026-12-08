@@ -3,11 +3,11 @@ title: "Commitments & Cryptography"
 description: "Cryptographic hashing (`hash`, `hash-keccak256`, `hash-poseidon`) and commitment primitives."
 ---
 
-<!-- Auto-generated from crates/kda-pact-repl/docs/builtins/Commitments/ by site/scripts/generate-pact-reference.mjs. Do not edit by hand. -->
+<!-- Auto-generated from crates/pactbox-repl/docs/builtins/Commitments/ by site/scripts/generate-pact-reference.mjs. Do not edit by hand. -->
 
 # Commitments & Cryptography
 
-Cryptographic hashing (`hash`, `hash-keccak256`, `hash-poseidon`) and commitment primitives. Generated directly from `crates/kda-pact-repl/docs/builtins/Commitments/` — the exact documentation embedded in `pact repl`, `pact doc`, and the Pact 5 language server.
+Cryptographic hashing (`hash`, `hash-keccak256`, `hash-poseidon`) and commitment primitives. Generated directly from `crates/pactbox-repl/docs/builtins/Commitments/` — the exact documentation embedded in `pact repl`, `pact doc`, and the Pact 5 language server.
 
 > **3 documented functions** in this category. Run `pact doc <name>` in your terminal or hover any symbol in your editor to inspect the same reference inline.
 

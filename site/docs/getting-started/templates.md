@@ -5,7 +5,7 @@ description: Deep dive into all seven built-in starter templates (todo, token, n
 
 # 7 Full-Stack Starters
 
-`kadena-rs` ships **seven production-shaped starter templates** covering the major smart-contract patterns on Kadena: CRUD with capabilities, fungible tokens with cross-chain SPV, Marmalade v2 NFTs, multi-step `defpact` escrows, time-locked DeFi vaults, M-of-N DAO treasuries, and constant-product AMMs.
+PactBox ships **seven production-shaped starter templates** covering the major smart-contract patterns on Kadena: CRUD with capabilities, fungible tokens with cross-chain SPV, Marmalade v2 NFTs, multi-step `defpact` escrows, time-locked DeFi vaults, M-of-N DAO treasuries, and constant-product AMMs.
 
 Every starter includes:
 - a commented, idiomatic **Pact 5 contract** (`pact/<name>.pact`),
@@ -67,7 +67,7 @@ Every starter includes:
 
 ## Scaffolding Options & Compatibility Matrix
 
-Every starter can be scaffolded via `pact new <name>` or `npx create-pact-toolbox-app <name>`:
+Every starter can be scaffolded via `pact new <name>` or `npx create-pactbox-app <name>`:
 
 ```bash
 # Full-stack React + Vite + Vitest (default for --app)
@@ -102,25 +102,25 @@ pact new my-vault --contracts --template crowdfund
 
 ### Framework & Bundler Shells
 
-Each shell wires the appropriate bundler plugin so `npm run dev` launches `pact dev`, syncs generated code, and provides `virtual:pact-toolbox/network`:
+Each shell wires the appropriate bundler plugin so `npm run dev` launches `pact dev`, syncs generated code, and provides `virtual:pactbox/network`:
 
 | Combination | Config File | Plugin Export |
 | --- | --- | --- |
-| React + Vite (or Vanilla + Vite) | `vite.config.ts` | `pactToolbox()` from `@pact-toolbox/unplugin/vite` |
-| React + Rsbuild | `rsbuild.config.ts` | `pluginPactToolbox()` from `@pact-toolbox/unplugin/rsbuild` |
-| Next.js | `next.config.ts` | `withPactToolbox()` from `@pact-toolbox/unplugin/next` |
+| React + Vite (or Vanilla + Vite) | `vite.config.ts` | `pactbox()` from `@pactbox/unplugin/vite` |
+| React + Rsbuild | `rsbuild.config.ts` | `pluginPactbox()` from `@pactbox/unplugin/rsbuild` |
+| Next.js | `next.config.ts` | `withPactbox()` from `@pactbox/unplugin/next` |
 
 ## Zero-Drift Architecture: CLI and Browser Playground
 
 Traditional ecosystems maintain one copy of starter apps for a web sandbox and a separate copy for a CLI scaffolding tool — which inevitably diverge.
 
-In `kadena-rs`, all seven starters live in **one canonical directory** (`templates/starters/`) and are embedded at compile time into `kda-pact-project` (`scaffold_with`):
+In PactBox, all seven starters live in **one canonical directory** (`templates/starters/`) and are embedded at compile time into `pactbox-project` (`scaffold_with`):
 
 ```mermaid
 flowchart LR
-  Src["templates/starters/*<br/>(Single Source of Truth)"] --> Crate["kda-pact-project::scaffold_with"]
-  Crate --> CLI["pact new / create-pact-toolbox-app<br/>(Native CLI & Node Toolchain)"]
-  Crate --> Bindings["kda-pact-bindings::toolchain<br/>(@pact-toolbox/toolchain-wasm)"]
+  Src["templates/starters/*<br/>(Single Source of Truth)"] --> Crate["pactbox-project::scaffold_with"]
+  Crate --> CLI["pact new / create-pactbox-app<br/>(Native CLI & Node Toolchain)"]
+  Crate --> Bindings["pactbox-bindings::toolchain<br/>(@pactbox/toolchain-wasm)"]
   Bindings --> PG["Browser Playground IDE<br/>(Live Preview & Export Zip)"]
 ```
 

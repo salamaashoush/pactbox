@@ -3,11 +3,11 @@ title: "Time Builtins"
 description: "UTC timestamp parsing, formatting, arithmetic (`add-time`, `diff-time`), and duration helpers (`days`, `hours`, `minutes`)."
 ---
 
-<!-- Auto-generated from crates/kda-pact-repl/docs/builtins/Time/ by site/scripts/generate-pact-reference.mjs. Do not edit by hand. -->
+<!-- Auto-generated from crates/pactbox-repl/docs/builtins/Time/ by site/scripts/generate-pact-reference.mjs. Do not edit by hand. -->
 
 # Time Builtins
 
-UTC timestamp parsing, formatting, arithmetic (`add-time`, `diff-time`), and duration helpers (`days`, `hours`, `minutes`). Generated directly from `crates/kda-pact-repl/docs/builtins/Time/` — the exact documentation embedded in `pact repl`, `pact doc`, and the Pact 5 language server.
+UTC timestamp parsing, formatting, arithmetic (`add-time`, `diff-time`), and duration helpers (`days`, `hours`, `minutes`). Generated directly from `crates/pactbox-repl/docs/builtins/Time/` — the exact documentation embedded in `pact repl`, `pact doc`, and the Pact 5 language server.
 
 > **8 documented functions** in this category. Run `pact doc <name>` in your terminal or hover any symbol in your editor to inspect the same reference inline.
 

@@ -59,9 +59,11 @@ export function HeroSection() {
           </h1>
 
           <p className="kda-hero-lead">
-            The complete Rust-native developer platform for Kadena. Build and
-            ship with an 8–24× faster Pact 5 engine, built-in SMT formal
-            verification, zero-knowledge &amp; Midnight compilation, post-quantum
+            <strong>PactBox</strong> is an independent Rust-native developer
+            platform for Pact 5 &amp; Chainweb, built for the Kadena &amp;{' '}
+            <code>kda-community</code> ecosystem. Build and ship with an
+            8–24× faster Pact 5 engine, built-in SMT formal verification,
+            zero-knowledge &amp; Midnight compilation, post-quantum
             cryptography, zero-config TypeScript/React/Wallet SDKs, an instant
             Browser Playground, and production multi-chain + EVM node
             infrastructure.

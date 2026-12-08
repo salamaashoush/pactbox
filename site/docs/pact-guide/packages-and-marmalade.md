@@ -7,7 +7,7 @@ description: Manage Pact 5 dependencies from local paths, pinned Git repositorie
 
 Smart contracts rarely live in isolation. Production Pact applications depend on shared interfaces (`kip.*`), utility libraries (`util.*`), internal monorepo packages, and full protocol suites such as **Marmalade v2** (`marmalade-v2.*`).
 
-The `pact` toolchain includes a deterministic package manager (`kda-pact-packages`) built directly into `pact.toml` and `pact.lock`. It resolves transitive dependency graphs in topological deploy order, verifies cryptographic checksums without ever executing arbitrary code or Git hooks, binds package home namespaces cleanly to per-network target namespaces, and supports full offline vendoring.
+The `pact` toolchain includes a deterministic package manager (`pactbox-packages`) built directly into `pact.toml` and `pact.lock`. It resolves transitive dependency graphs in topological deploy order, verifies cryptographic checksums without ever executing arbitrary code or Git hooks, binds package home namespaces cleanly to per-network target namespaces, and supports full offline vendoring.
 
 ## Package vs. Project Manifests
 

@@ -1,29 +1,29 @@
 ---
-title: "React SDK (@pact-toolbox/react)"
+title: "React SDK (@pactbox/react)"
 description: "Declarative React 18 & 19 provider, hooks for accounts, balances, local reads, transactions, and cross-chain transfers, plus themed Shadow DOM wallet UI components."
 ---
 
-# React SDK (`@pact-toolbox/react`)
+# React SDK (`@pactbox/react`)
 
-`@pact-toolbox/react` wraps [`@pact-toolbox/wasm`](/sdk/runtime), [`@pact-toolbox/wallet`](/sdk/wallets), and [`@pact-toolbox/wallet-ui`](/sdk/wallets) into a declarative React 18 & 19 integration. It handles EIP-6963 wallet discovery safely under React StrictMode, remembers the user's last wallet, automatically invalidates read hooks after transactions or `pact dev` hot redeploys, and ships drop-in Shadow DOM wallet components.
+`@pactbox/react` wraps [`@pactbox/wasm`](/sdk/runtime), [`@pactbox/wallet`](/sdk/wallets), and [`@pactbox/wallet-ui`](/sdk/wallets) into a declarative React 18 & 19 integration. It handles EIP-6963 wallet discovery safely under React StrictMode, remembers the user's last wallet, automatically invalidates read hooks after transactions or `pact dev` hot redeploys, and ships drop-in Shadow DOM wallet components.
 
 ## Installation
 
 ```bash
-npm install @pact-toolbox/react @pact-toolbox/wasm @pact-toolbox/wallet-ecko @pact-toolbox/wallet-chainweaver
+npm install @pactbox/react @pactbox/wasm @pactbox/wallet-ecko @pactbox/wallet-chainweaver
 ```
 
 Peer dependency: `react >= 18.0.0`.
 
 ## Setup: `<PactProvider>`
 
-Wrap your application root in `<PactProvider>`. Pair it with `virtual:pact-toolbox/network` (from [`@pact-toolbox/unplugin`](/sdk/bundlers)) for zero-config switching between `pact dev` and production networks.
+Wrap your application root in `<PactProvider>`. Pair it with `virtual:pactbox/network` (from [`@pactbox/unplugin`](/sdk/bundlers)) for zero-config switching between `pact dev` and production networks.
 
 ```tsx
-import { PactProvider, ConnectButton } from "@pact-toolbox/react";
-import { eckoWallet } from "@pact-toolbox/wallet-ecko";
-import { chainweaverWallet } from "@pact-toolbox/wallet-chainweaver";
-import { network, chains, onDeployed } from "virtual:pact-toolbox/network";
+import { PactProvider, ConnectButton } from "@pactbox/react";
+import { eckoWallet } from "@pactbox/wallet-ecko";
+import { chainweaverWallet } from "@pactbox/wallet-chainweaver";
+import { network, chains, onDeployed } from "virtual:pactbox/network";
 
 const wallets = [eckoWallet(), chainweaverWallet()];
 
@@ -51,7 +51,7 @@ export function App() {
 
 | Prop | Type | Default | Description |
 | --- | --- | --- | --- |
-| `network` | `Network` | *required* | Target Kadena network descriptor from `virtual:pact-toolbox/network` or `network(...)`. |
+| `network` | `Network` | *required* | Target Kadena network descriptor from `virtual:pactbox/network` or `network(...)`. |
 | `client` | `Client` | `createClient(network)` | Optional pre-built Chainweb client. Automatically closed on unmount when provider-owned. |
 | `fetch` | `Fetch` | `globalThis.fetch` | Optional custom `fetch` forwarded to `createClient` and `accounts`. |
 | `registry` | `WalletRegistry` | created internally | Optional pre-constructed `WalletRegistry`. When omitted, `<PactProvider>` creates one and manages EIP-6963 `kadena:announceProvider` discovery inside a StrictMode-safe effect. |
@@ -62,7 +62,7 @@ export function App() {
 | `autoReconnect` | `boolean` | `true` | Reconnects the previously used wallet on mount (including late-announcing EIP-6963 providers like the dev wallet). |
 | `theme` | `WalletUiTheme \| WalletThemePresetName` | `"default"` | Default theme preset (`"default"`, `"midnight"`, `"kadena"`, `"emerald"`, `"violet"`, `"minimal"`) or token overrides inherited by `<ConnectButton>` and `<ConnectModal>`. |
 | `branding` | `WalletUiBranding` | `{}` | Default app name, icon, labels, and wallet descriptions inherited by `<ConnectButton>` and `<ConnectModal>`. |
-| `onDeployed` | `(listener: () => void) => () => void` | — | Hot-deploy subscription (such as `onDeployed` from `virtual:pact-toolbox/network`). Increments `chainRevision` on every contract redeploy so all read hooks refetch automatically. |
+| `onDeployed` | `(listener: () => void) => () => void` | — | Hot-deploy subscription (such as `onDeployed` from `virtual:pactbox/network`). Increments `chainRevision` on every contract redeploy so all read hooks refetch automatically. |
 
 ## Hooks Reference
 
@@ -93,8 +93,8 @@ Call `notifyChainMutated()` if you send a transaction directly via `client.send(
 Subscribes to the active wallet and account via React's `useSyncExternalStore`.
 
 ```tsx
-import { useAccount, AccountAvatar } from "@pact-toolbox/react";
-import { shortenAccount } from "@pact-toolbox/wasm";
+import { useAccount, AccountAvatar } from "@pactbox/react";
+import { shortenAccount } from "@pactbox/wasm";
 
 function AccountBadge() {
   const {
@@ -128,7 +128,7 @@ function AccountBadge() {
 Use these together when building a completely custom wallet picker instead of `<ConnectButton>` / `<ConnectModal>`.
 
 ```tsx
-import { useWallets, useConnect } from "@pact-toolbox/react";
+import { useWallets, useConnect } from "@pactbox/react";
 
 function CustomWalletList() {
   const { wallets, detected, isDetecting, refresh } = useWallets();
@@ -165,7 +165,7 @@ const [signed] = await sign([unsignedCmd]);
 Reads an account's KDA balance on a single chain and refreshes automatically on account switches, successful transactions, or hot redeploys.
 
 ```tsx
-import { useBalance } from "@pact-toolbox/react";
+import { useBalance } from "@pactbox/react";
 
 function BalancePill() {
   const { balance, formatted, isLoading, error, refetch } = useBalance({
@@ -184,7 +184,7 @@ function BalancePill() {
 Queries an account across multiple chains in parallel via `accounts.details` and computes an exact arbitrary-precision BigInt decimal sum with zero floating-point rounding.
 
 ```tsx
-import { useBalances } from "@pact-toolbox/react";
+import { useBalances } from "@pactbox/react";
 
 function MultiChainPortfolio() {
   const { balances, details, total, formattedTotal, isLoading, error, refetch } =
@@ -208,7 +208,7 @@ function MultiChainPortfolio() {
 Declarative read-only `/local` contract query hook. Accepts a builder returning either a fluent `Transaction<R>` (automatically applying `chainId`, default `sender`, and a `150_000` gas limit for read-heavy queries) or a pre-built `Command<R>`, or `null` / `undefined` to skip. In-flight requests are aborted cleanly on dependency changes or unmount.
 
 ```tsx
-import { useAccount, useLocalRead } from "@pact-toolbox/react";
+import { useAccount, useLocalRead } from "@pactbox/react";
 import { todo } from "./pact/todo.js";
 
 function TodoList() {
@@ -251,7 +251,7 @@ Handles the entire write lifecycle:
 5. Calls `notifyChainMutated()` on success so every `useBalance`, `useBalances`, and `useLocalRead` hook refreshes automatically.
 
 ```tsx
-import { useAccount, useSendTransaction } from "@pact-toolbox/react";
+import { useAccount, useSendTransaction } from "@pactbox/react";
 import { coin } from "./pact/coin.js";
 import { todo } from "./pact/todo.js";
 
@@ -288,7 +288,7 @@ function AddTodoButton({ title }: { title: string }) {
 Declarative cross-chain KDA transfer hook wrapping `accounts.transfer({ toChain, onState })` and `accounts.resume(state)` with live progress tracking across `"idle" | "starting" | "spv" | "finishing" | "complete" | "error"`.
 
 ```tsx
-import { useCrossChainTransfer } from "@pact-toolbox/react";
+import { useCrossChainTransfer } from "@pactbox/react";
 
 function CrossChainBridgeForm() {
   const { transfer, resume, step, state, result, isPending, error, reset } =
@@ -329,10 +329,10 @@ function CrossChainBridgeForm() {
 
 ### `<ConnectButton>`
 
-Drop-in wallet connect button and account switcher backed by `@pact-toolbox/wallet-ui`'s Shadow DOM island (lazy-loaded on mount). Automatically fetches and displays the active account's live KDA balance via `useBalance`.
+Drop-in wallet connect button and account switcher backed by `@pactbox/wallet-ui`'s Shadow DOM island (lazy-loaded on mount). Automatically fetches and displays the active account's live KDA balance via `useBalance`.
 
 ```tsx
-import { ConnectButton } from "@pact-toolbox/react";
+import { ConnectButton } from "@pactbox/react";
 
 // Default Shadow DOM pill with live balance and account menu:
 <ConnectButton showBalance theme="midnight" />
@@ -357,7 +357,7 @@ Controlled standalone connect dialog for apps that manage their own trigger butt
 
 ```tsx
 import { useState } from "react";
-import { ConnectModal } from "@pact-toolbox/react";
+import { ConnectModal } from "@pactbox/react";
 
 function Header() {
   const [open, setOpen] = useState(false);
@@ -380,7 +380,7 @@ function Header() {
 Pure React deterministic gradient monogram avatar derived from any Kadena account address (strips `k:` / `q:` prefixes automatically for the monogram letter):
 
 ```tsx
-import { AccountAvatar } from "@pact-toolbox/react";
+import { AccountAvatar } from "@pactbox/react";
 
 <AccountAvatar address="k:584deb..." label="Alice" size={32} />
 ```

@@ -41,13 +41,13 @@ function kadenaMermaidPlugin(): RspressPlugin {
 }
 
 const SITE_DESCRIPTION =
-  'Rust-native Pact 5 compiler, VM, formal verifier, multi-target ZK/Midnight toolchain, TypeScript & React SDKs, zero-drift Playground, and full Chainweb + Revolution EVM node stack.';
+  'Independent Rust-native Pact 5 compiler, VM, formal verifier, multi-target ZK/Midnight toolchain, TypeScript & React SDKs, zero-drift Playground, and full Chainweb + Revolution EVM node stack for the Kadena ecosystem.';
 
 export default defineConfig({
   root: path.join(here, 'docs'),
   base: basePath,
   outDir: 'doc_build',
-  title: 'kadena-rs',
+  title: 'PactBox',
   description: SITE_DESCRIPTION,
   lang: 'en',
   icon: '/favicon.svg',
@@ -66,7 +66,7 @@ export default defineConfig({
       llmsTxt: {
         name: 'llms.txt',
         onTitleGenerate: () =>
-          '# kadena-rs\n\n> Complete Rust-native Pact 5 & Chainweb platform: CLI toolchain, formal verification, BN254 Groth16 & Midnight ZK targets, TypeScript/React/Wallet SDKs, browser Playground, and full Chainweb + 98-chain Revolution EVM node, miner, and indexer.\n',
+          '# PactBox\n\n> Independent Rust-native Pact 5 & Chainweb developer platform for the Kadena ecosystem: CLI toolchain, formal verification, BN254 Groth16 & Midnight ZK targets, TypeScript/React/Wallet SDKs, browser Playground, and full Chainweb + 98-chain Revolution EVM node, miner, and indexer.\n',
       },
       llmsFullTxt: { name: 'llms-full.txt' },
     }),
@@ -90,24 +90,26 @@ export default defineConfig({
     ],
     ['meta', { name: 'theme-color', content: '#059669' }],
     ['meta', { property: 'og:type', content: 'website' }],
-    ['meta', { property: 'og:site_name', content: 'kadena-rs' }],
+    ['meta', { property: 'og:site_name', content: 'PactBox' }],
     [
       'meta',
       {
         property: 'og:title',
-        content: 'kadena-rs — Pact 5 & Chainweb, forged in Rust',
+        content: 'PactBox — Pact 5 & Chainweb, forged in Rust',
       },
     ],
     ['meta', { property: 'og:description', content: SITE_DESCRIPTION }],
+    ['meta', { property: 'og:image', content: `${basePath}og.svg` }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
     [
       'meta',
       {
         name: 'twitter:title',
-        content: 'kadena-rs — Pact 5 & Chainweb, forged in Rust',
+        content: 'PactBox — Pact 5 & Chainweb, forged in Rust',
       },
     ],
     ['meta', { name: 'twitter:description', content: SITE_DESCRIPTION }],
+    ['meta', { name: 'twitter:image', content: `${basePath}og.svg` }],
   ],
   markdown: {
     showLineNumbers: true,
@@ -138,16 +140,16 @@ export default defineConfig({
       {
         icon: 'github',
         mode: 'link',
-        content: 'https://github.com/salamaashoush/kadena-rs',
+        content: 'https://github.com/salamaashoush/pactbox',
       },
     ],
     editLink: {
       docRepoBaseUrl:
-        'https://github.com/salamaashoush/kadena-rs/edit/main/site/docs',
+        'https://github.com/salamaashoush/pactbox/edit/main/site/docs',
     },
     footer: {
       message:
-        'Released under BSD-3-Clause · Built in Rust for the Kadena ecosystem.',
+        'Released under BSD-3-Clause · PactBox is an independent Rust reimplementation for the Kadena / kda-community ecosystem, not affiliated with or endorsed by Kadena LLC. Kadena, Chainweb, and Pact are trademarks of their respective owners.',
     },
     nav: [
       { text: 'Getting Started', link: '/getting-started/overview' },
@@ -201,10 +203,10 @@ export default defineConfig({
           text: 'TypeScript & Wallet SDKs',
           items: [
             { text: 'SDK Overview & Package Matrix', link: '/sdk/overview' },
-            { text: 'Runtime (@pact-toolbox/wasm & node)', link: '/sdk/runtime' },
-            { text: 'React (@pact-toolbox/react)', link: '/sdk/react' },
+            { text: 'Runtime (@pactbox/wasm & node)', link: '/sdk/runtime' },
+            { text: 'React (@pactbox/react)', link: '/sdk/react' },
             { text: 'Wallets, Adapters & Shadow DOM UI', link: '/sdk/wallets' },
-            { text: 'Bundler Plugins (@pact-toolbox/unplugin)', link: '/sdk/bundlers' },
+            { text: 'Bundler Plugins (@pactbox/unplugin)', link: '/sdk/bundlers' },
             { text: 'JS Test Runners (Vitest & Rstest)', link: '/sdk/testing-sdk' },
             { text: 'Programmatic Toolchain API', link: '/sdk/toolchain-api' },
             { text: 'Browser Playground IDE', link: '/sdk/playground' },
@@ -242,7 +244,7 @@ export default defineConfig({
                 { text: 'SPV', link: '/reference/pact-builtins/spv' },
                 { text: 'ZK & Pairing', link: '/reference/pact-builtins/zk' },
                 { text: 'REPL Builtins', link: '/reference/pact-builtins/repl' },
-                { text: 'REPL Extensions (kadena-rs)', link: '/reference/pact-builtins/repl-extensions' },
+                { text: 'REPL Extensions (PactBox)', link: '/reference/pact-builtins/repl-extensions' },
               ],
             },
           ],

@@ -27,14 +27,14 @@ export function BenchmarksSection() {
                   Server Path Latency (p50, lower is better)
                 </div>
                 <div className="kda-bench-panel-sub">
-                  kda-pact-bench · PGO release vs pact-5.4.1
+                  pactbox-bench · PGO release vs pact-5.4.1
                 </div>
               </div>
 
               <div className="kda-bench-legend" aria-hidden="true">
                 <span className="kda-legend-item">
                   <span className="kda-legend-swatch is-ours" />
-                  kadena-rs (PGO)
+                  PactBox (PGO)
                 </span>
                 <span className="kda-legend-item">
                   <span className="kda-legend-swatch is-ref" />
@@ -69,7 +69,7 @@ export function BenchmarksSection() {
 
                     <div className="kda-bench-bars">
                       <div className="kda-bar-track">
-                        <span className="kda-bar-name">kadena-rs</span>
+                        <span className="kda-bar-name">PactBox</span>
                         <div className="kda-bar-rail">
                           <div
                             className="kda-bar-fill is-ours"

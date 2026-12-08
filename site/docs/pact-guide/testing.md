@@ -1,6 +1,6 @@
 ---
 title: Testing Contracts (.repl & JS)
-description: Write fast native .repl unit tests with pact test (watch, filter, coverage, gas reports, JUnit) and full-stack TypeScript integration tests with @pact-toolbox/vitest and @pact-toolbox/rstest.
+description: Write fast native .repl unit tests with pact test (watch, filter, coverage, gas reports, JUnit) and full-stack TypeScript integration tests with @pactbox/vitest and @pactbox/rstest.
 ---
 
 # Testing Contracts (`.repl` & JS)
@@ -28,7 +28,7 @@ In `pact test`, each `.repl` file executes in its own isolated session in parall
 | `(expect "desc" expected expr)` | Assert exact value equality. |
 | `(expect-failure "desc" "substring" expr)` | Assert that `expr` fails with an error containing `"substring"` (or omit the substring to match any failure). |
 | `(expect-that "desc" predicate expr)` | Assert `(predicate result)` evaluates to `true`. |
-| `(expect-emitted "desc" "mod.EVENT" [args...])` | `kadena-rs` host extension: assert a matching `@event` was emitted without brittle module-hash comparisons. |
+| `(expect-emitted "desc" "mod.EVENT" [args...])` | PactBox host extension: assert a matching `@event` was emitted without brittle module-hash comparisons. |
 
 ### Walkthrough: A Real `.repl` Test Suite
 
@@ -124,7 +124,7 @@ pact test --js -- --reporter=verbose
 
 While `.repl` tests verify contract semantics directly in the VM, **JavaScript/TypeScript integration tests** verify the entire end-to-end boundary: generated TypeScript bindings, `Transaction` building, Ed25519/SLH-DSA signing, Chainweb HTTP `/send` / `/local` / `/listen` / `/spv` routes, gas estimation, and multi-chain transfers.
 
-`kadena-rs` provides drop-in integrations for both **Vitest** (`@pact-toolbox/vitest`) and **Rstest** (`@pact-toolbox/rstest`), powered by a shared test core (`@pact-toolbox/test`).
+PactBox provides drop-in integrations for both **Vitest** (`@pactbox/vitest`) and **Rstest** (`@pactbox/rstest`), powered by a shared test core (`@pactbox/test`).
 
 ### How Test Isolation & Snapshots Work
 
@@ -147,12 +147,12 @@ Choose either Vitest or Rstest (scaffolded automatically by `pact new --test vit
 **Vitest (`vitest.config.ts`)**:
 
 ```ts
-import { pactToolbox } from "@pact-toolbox/vitest/plugin";
+import { pactbox } from "@pactbox/vitest/plugin";
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   plugins: [
-    pactToolbox({
+    pactbox({
       // Optional overrides (defaults come from pact.toml):
       // network: "local",
       // isolation: "test", // "test" | "file" | "none"
@@ -166,22 +166,22 @@ export default defineConfig({
 
 ```ts
 import { defineConfig } from "@rstest/core";
-import { withPactToolbox } from "@pact-toolbox/rstest/preset";
+import { withPactbox } from "@pactbox/rstest/preset";
 
 export default defineConfig({
-  extends: withPactToolbox({
-    // Same PactToolbox options as Vitest
+  extends: withPactbox({
+    // Same Pactbox options as Vitest
   }),
 });
 ```
 
 :::tip Automatic Node Native Acceleration
-Both the Vitest plugin and the Rstest preset automatically alias `@pact-toolbox/wasm` to `@pact-toolbox/node` when running in Node.js (if `@pact-toolbox/node` is installed), so tests execute using native Rust bindings without changing a single import in your application or generated code.
+Both the Vitest plugin and the Rstest preset automatically alias `@pactbox/wasm` to `@pactbox/node` when running in Node.js (if `@pactbox/node` is installed), so tests execute using native Rust bindings without changing a single import in your application or generated code.
 :::
 
 ### Built-In Fixtures
 
-Import `test`, `expect`, `describe`, and `defineFixture` from `@pact-toolbox/vitest` (or `@pact-toolbox/rstest`). Every `test` callback receives five typed fixtures:
+Import `test`, `expect`, `describe`, and `defineFixture` from `@pactbox/vitest` (or `@pactbox/rstest`). Every `test` callback receives five typed fixtures:
 
 | Fixture | Methods & Properties | Description |
 | --- | --- | --- |
@@ -204,8 +204,8 @@ Both runners register three Pact-aware `expect` matchers automatically:
 Here is a real test adapted from the `escrow` starter (`tests/<name>.test.ts`) demonstrating `time.advance()`, `defpact` rollback, and custom matchers:
 
 ```ts
-import { decimal, keyset, timeFromNow } from "@pact-toolbox/wasm";
-import { describe, expect, test } from "@pact-toolbox/vitest";
+import { decimal, keyset, timeFromNow } from "@pactbox/wasm";
+import { describe, expect, test } from "@pactbox/vitest";
 
 import { coin, escrow } from "../src/pact/index.js";
 
@@ -287,7 +287,7 @@ describe("escrow timeout rollback", () => {
 When multiple tests share expensive multi-transaction setup (such as minting NFTs, seeding an AMM pool, or creating DAO vaults), wrap the setup in `defineFixture`:
 
 ```ts
-import { defineFixture, expect, test } from "@pact-toolbox/vitest";
+import { defineFixture, expect, test } from "@pactbox/vitest";
 
 const seededPool = defineFixture("seeded-kda-pusd-pool", async ({ accounts, client, network }) => {
   // Run setup transactions once...
@@ -319,5 +319,5 @@ When running against a network without `/dev/*` snapshot/time endpoints, tests t
 ## Next Steps
 
 - Prove mathematical invariants across *all* possible inputs with [Formal Verification (@model)](/pact-guide/formal-verification).
-- Dive deeper into `@pact-toolbox/vitest` and `@pact-toolbox/rstest` internals in [JS Test Runners (Vitest & Rstest)](/sdk/testing-sdk).
+- Dive deeper into `@pactbox/vitest` and `@pactbox/rstest` internals in [JS Test Runners (Vitest & Rstest)](/sdk/testing-sdk).
 - Explore [Packages & Marmalade v2](/pact-guide/packages-and-marmalade) to add external contract dependencies to your test suite.

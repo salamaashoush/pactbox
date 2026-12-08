@@ -3,11 +3,11 @@ title: "Database Builtins"
 description: "Table creation, typed reads and writes, key enumeration, transactional history queries, and SQL-free table selection."
 ---
 
-<!-- Auto-generated from crates/kda-pact-repl/docs/builtins/Database/ by site/scripts/generate-pact-reference.mjs. Do not edit by hand. -->
+<!-- Auto-generated from crates/pactbox-repl/docs/builtins/Database/ by site/scripts/generate-pact-reference.mjs. Do not edit by hand. -->
 
 # Database Builtins
 
-Table creation, typed reads and writes, key enumeration, transactional history queries, and SQL-free table selection. Generated directly from `crates/kda-pact-repl/docs/builtins/Database/` — the exact documentation embedded in `pact repl`, `pact doc`, and the Pact 5 language server.
+Table creation, typed reads and writes, key enumeration, transactional history queries, and SQL-free table selection. Generated directly from `crates/pactbox-repl/docs/builtins/Database/` — the exact documentation embedded in `pact repl`, `pact doc`, and the Pact 5 language server.
 
 > **14 documented functions** in this category. Run `pact doc <name>` in your terminal or hover any symbol in your editor to inspect the same reference inline.
 

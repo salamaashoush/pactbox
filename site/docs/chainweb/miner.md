@@ -1,18 +1,18 @@
 ---
 title: "Chainweb Miner (CPU, GPU & Stratum)"
-description: "Run kda-chainweb-miner across all 8 worker modes: multi-lane SIMD CPU, wgpu/WGSL GPU (Metal/Vulkan/DX12), hybrid cpu+gpu, Kadena Stratum ASIC server, external worker, simulation, constant-delay, and on-demand."
+description: "Run pactbox-chainweb-miner across all 8 worker modes: multi-lane SIMD CPU, wgpu/WGSL GPU (Metal/Vulkan/DX12), hybrid cpu+gpu, Kadena Stratum ASIC server, external worker, simulation, constant-delay, and on-demand."
 ---
 
 # Chainweb Miner
 
-`kda-chainweb-miner` is a Rust mining client for `kda-chainweb-node` and Haskell `chainweb-node`. It is a drop-in replacement for `chainweb-mining-client` with identical camelCase YAML/JSON configuration keys and CLI flags, plus native multi-lane SIMD CPU hashing, a cross-platform `wgpu`/WGSL GPU compute miner (Metal, Vulkan, and DX12), and hybrid `cpu+gpu` racing.
+`pactbox-chainweb-miner` is a Rust mining client for `pactbox-chainweb-node` and Haskell `chainweb-node`. It is a drop-in replacement for `chainweb-mining-client` with identical camelCase YAML/JSON configuration keys and CLI flags, plus native multi-lane SIMD CPU hashing, a cross-platform `wgpu`/WGSL GPU compute miner (Metal, Vulkan, and DX12), and hybrid `cpu+gpu` racing.
 
 ## Mining Coordination Flow
 
 ```mermaid
 sequenceDiagram
-  participant Node as kda-chainweb-node (:1848)
-  participant Miner as kda-chainweb-miner
+  participant Node as pactbox-chainweb-node (:1848)
+  participant Miner as pactbox-chainweb-miner
   participant Worker as Worker (CPU / GPU / Stratum / On-Demand)
 
   Miner->>Node: GET /mining/work?chain=<c> (with miner account & keys)
@@ -44,14 +44,14 @@ Select the worker with `-w` / `--worker` or `worker:` in YAML (default: `stratum
 
 ### 1. Enable Mining Coordination on the Node
 
-First, configure `kda-chainweb-node` to serve the mining API for your miner public key:
+First, configure `pactbox-chainweb-node` to serve the mining API for your miner public key:
 
 ```bash
 # Generate an Ed25519 mining keypair
-kda-chainweb-miner --generate-key
+pactbox-chainweb-miner --generate-key
 
 # Start the node with mining coordination enabled
-kda-chainweb-node run \
+pactbox-chainweb-node run \
   --chainweb-version development \
   --database-directory ./data/dev \
   --enable-mining-coordination \
@@ -62,13 +62,13 @@ kda-chainweb-node run \
 
 ```bash
 # Mine across all detected Metal / Vulkan / DX12 GPUs
-kda-chainweb-miner \
+pactbox-chainweb-miner \
   --worker gpu \
   --node 127.0.0.1:1848 \
   --public-key <64-CHAR-HEX-PUBLIC-KEY>
 
 # Pin specific GPU adapter indices (logged at startup) and race with CPU
-kda-chainweb-miner \
+pactbox-chainweb-miner \
   --worker cpu+gpu \
   --gpu-device 0 \
   --gpu-device 1 \
@@ -80,7 +80,7 @@ kda-chainweb-miner \
 ### 3. Run a Stratum Server for ASICs
 
 ```bash
-kda-chainweb-miner \
+pactbox-chainweb-miner \
   --worker stratum \
   --node mining-node.example.com:1848 \
   --tls \
@@ -93,14 +93,14 @@ kda-chainweb-miner \
 ```
 
 :::info Stratum Wire Compatibility
-`kda-chainweb-miner`'s Stratum server reproduces `chainweb-mining-client`'s exact protocol conventions for existing ASIC firmware: jobs number from `-1` (`ffffffffffffffff`), numeric hex values omit leading zeros, `mining.authorize` returns `[]`, and worker names retain the dot separator (`user.w1` -> `.w1`).
+`pactbox-chainweb-miner`'s Stratum server reproduces `chainweb-mining-client`'s exact protocol conventions for existing ASIC firmware: jobs number from `-1` (`ffffffffffffffff`), numeric hex values omit leading zeros, `mining.authorize` returns `[]`, and worker names retain the dot separator (`user.w1` -> `.w1`).
 :::
 
 ### 4. On-Demand Mining for Automated Testing
 
 ```bash
 # Start on-demand miner
-kda-chainweb-miner \
+pactbox-chainweb-miner \
   --worker on-demand \
   --node 127.0.0.1:1848 \
   --public-key <64-CHAR-HEX-PUBLIC-KEY> \
@@ -160,7 +160,7 @@ defaultHTTPTimeout: 1000000
 ```
 
 ```bash
-kda-chainweb-miner --config-file miner.yaml
+pactbox-chainweb-miner --config-file miner.yaml
 ```
 
 ## Related Guides

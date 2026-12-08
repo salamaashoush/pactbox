@@ -1,11 +1,11 @@
 ---
 title: "Chainweb Node & Operations"
-description: "Operate kda-chainweb-node across mainnet01, testnet04, testnet06, development, recap-development, and Revolution EVM networks: RocksDB storage, SQLite snapshot import, hot backups, compaction, shadow verification, and Prometheus metrics."
+description: "Operate pactbox-chainweb-node across mainnet01, testnet04, testnet06, development, recap-development, and Revolution EVM networks: RocksDB storage, SQLite snapshot import, hot backups, compaction, shadow verification, and Prometheus metrics."
 ---
 
 # Chainweb Node & Operations
 
-`kda-chainweb-node` is a full validating Chainweb node implemented in Rust. It follows the network cut over TLS P2P with peer-id pinning, validates block headers and payloads across all chains in parallel, executes Pact 5 transactions with byte-identical consensus parity against Haskell `chainweb-node` 3.2.1, coordinates mining, runs optional [Chainweb Revolution EVM](/chainweb/revolution-evm) payload providers, and can serve an embedded [GraphQL and REST indexer](/chainweb/indexer) in the same process.
+`pactbox-chainweb-node` is a full validating Chainweb node implemented in Rust. It follows the network cut over TLS P2P with peer-id pinning, validates block headers and payloads across all chains in parallel, executes Pact 5 transactions with byte-identical consensus parity against Haskell `chainweb-node` 3.2.1, coordinates mining, runs optional [Chainweb Revolution EVM](/chainweb/revolution-evm) payload providers, and can serve an embedded [GraphQL and REST indexer](/chainweb/indexer) in the same process.
 
 :::tip Deploying to Production?
 Follow the [Production Operator Runbook](/chainweb/operators) for hardened systemd units, TLS reverse-proxy setup, snapshot cutover checklists, automated hot backups, alerting rules, and incident recovery procedures.
@@ -15,11 +15,11 @@ Follow the [Production Operator Runbook](/chainweb/operators) for hardened syste
 
 ```mermaid
 flowchart LR
-  Peers["P2P Peers (TLS :1789)"] <-->|"Cut & Mempool Sync"| Node["kda-chainweb-node"]
+  Peers["P2P Peers (TLS :1789)"] <-->|"Cut & Mempool Sync"| Node["pactbox-chainweb-node"]
   Node -->|"Headers & Payloads (13 CFs)"| BlocksDB[("RocksDB blocks/")]
   Node -->|"Per-Chain Pact State (3 CFs)"| ChainDB[("RocksDB chain-&lt;id&gt;/")]
   Node -->|"Engine API / Embedded reth"| EVM["EVM Providers (Chains 20-24)"]
-  Miner["kda-chainweb-miner"] <-->|"Mining API (/mining/work, /mining/solved)"| Node
+  Miner["pactbox-chainweb-miner"] <-->|"Mining API (/mining/work, /mining/solved)"| Node
   Node -->|"Service API (HTTP :1848)"| Clients["Wallets, SDKs & dApps"]
   Node -.->|"--enable-indexer (In-Process)"| Indexer["GraphQL /graphql & REST /txs/*"]
   Node -->|"GET /metrics"| Prom["Prometheus / Grafana"]
@@ -27,14 +27,14 @@ flowchart LR
 
 ## Subcommands
 
-`kda-chainweb-node` exposes four subcommands, all accepting the same configuration overrides (`--config-file`, `--chainweb-version`, `--database-directory`, and `--print-config`).
+`pactbox-chainweb-node` exposes four subcommands, all accepting the same configuration overrides (`--config-file`, `--chainweb-version`, `--database-directory`, and `--print-config`).
 
 | Subcommand | Purpose |
 | --- | --- |
-| `kda-chainweb-node run` | Full validating node: imports a snapshot or starts from genesis, follows peer cuts, executes every block on Pact 5 (and configured EVM/Minimal providers), and serves the Service, P2P, Mining, Backup, Metrics, and optional Indexer APIs. |
-| `kda-chainweb-node follow` | Header- and payload-only follower. Syncs the network cut and stores headers and payloads into `blocks/` without running Pact execution. |
-| `kda-chainweb-node shadow` | Runs a full validating node alongside a reference Haskell `chainweb-node`, comparing executed blocks, sampled `/poll` responses, `/local` queries, and refused blocks; exits non-zero on the first divergence. |
-| `kda-chainweb-node compact` | Offline database maintenance for a stopped node: trims historical Pact rows (and optionally old payloads, headers outside the SPV window, and old transaction index entries) below a safe depth. |
+| `pactbox-chainweb-node run` | Full validating node: imports a snapshot or starts from genesis, follows peer cuts, executes every block on Pact 5 (and configured EVM/Minimal providers), and serves the Service, P2P, Mining, Backup, Metrics, and optional Indexer APIs. |
+| `pactbox-chainweb-node follow` | Header- and payload-only follower. Syncs the network cut and stores headers and payloads into `blocks/` without running Pact execution. |
+| `pactbox-chainweb-node shadow` | Runs a full validating node alongside a reference Haskell `chainweb-node`, comparing executed blocks, sampled `/poll` responses, `/local` queries, and refused blocks; exits non-zero on the first divergence. |
+| `pactbox-chainweb-node compact` | Offline database maintenance for a stopped node: trims historical Pact rows (and optionally old payloads, headers outside the SPV window, and old transaction index entries) below a safe depth. |
 
 ### `run` Flags
 
@@ -68,7 +68,7 @@ In addition to all configuration overrides below, `run` (and `shadow`) accept la
 | `--every <SECONDS>` | `10` | Interval between comparison rounds. |
 
 ```bash
-kda-chainweb-node shadow \
+pactbox-chainweb-node shadow \
   --chainweb-version testnet06 \
   --database-directory /var/lib/kda-node/shadow \
   --snapshot /var/lib/chainweb-node/0/sqlite \
@@ -96,10 +96,10 @@ See [Revolution EVM](/chainweb/revolution-evm) for configuring the 98-chain `evm
 
 ## Configuration
 
-`kda-chainweb-node` reads the same YAML/JSON configuration format as Haskell `chainweb-node` 3.2.1. Multiple `--config-file` arguments layer left-to-right (lists like `knownPeers`, `miners`, and `logFilterRules` append; scalar values replace), and CLI flags take highest precedence. Inspect the resolved configuration at any time with `--print-config`:
+`pactbox-chainweb-node` reads the same YAML/JSON configuration format as Haskell `chainweb-node` 3.2.1. Multiple `--config-file` arguments layer left-to-right (lists like `knownPeers`, `miners`, and `logFilterRules` append; scalar values replace), and CLI flags take highest precedence. Inspect the resolved configuration at any time with `--print-config`:
 
 ```bash
-kda-chainweb-node run --config-file node.yaml --print-config
+pactbox-chainweb-node run --config-file node.yaml --print-config
 ```
 
 By default, the database directory resolves to `$XDG_DATA_HOME/chainweb-node/<version>` (or `~/.local/share/chainweb-node/<version>`).
@@ -107,7 +107,7 @@ By default, the database directory resolves to `$XDG_DATA_HOME/chainweb-node/<ve
 ### Complete YAML Example
 
 ```yaml
-databaseDirectory: /var/lib/kda-chainweb-node/mainnet01
+databaseDirectory: /var/lib/pactbox-chainweb-node/mainnet01
 
 chainweb:
   chainwebVersion: mainnet01
@@ -117,7 +117,7 @@ chainweb:
   reorgLimit: 480
   headerStream: true
   enableLocalTimeout: true
-  # kadena-rs extension: /local timeout in microseconds (default in 3.2.1 is fixed at 2s)
+  # PactBox extension: /local timeout in microseconds (default in 3.2.1 is fixed at 2s)
   localTimeout: 2000000
 
   cuts:
@@ -165,12 +165,12 @@ chainweb:
   backup:
     api:
       enabled: true
-    directory: /var/lib/kda-chainweb-node/backups
+    directory: /var/lib/pactbox-chainweb-node/backups
 
-  # kadena-rs extension: in-process SQLite GraphQL + chainweb-data REST indexer
+  # PactBox extension: in-process SQLite GraphQL + chainweb-data REST indexer
   indexer:
     enabled: true
-    database: /var/lib/kda-chainweb-node/mainnet01/index.sqlite
+    database: /var/lib/pactbox-chainweb-node/mainnet01/index.sqlite
     floor: null # null defaults to the network's pact5 fork height
     rest: true
 
@@ -192,7 +192,7 @@ logging:
 ```
 
 :::info `GET /config` Compatibility
-`GET /config` on the P2P API answers in `chainweb-node` 3.2.1's format and omits kadena-rs-only extensions (`chainweb.indexer`, `chainweb.localTimeout`, `chainweb.mining.nodeMining.*` policy timings, and default `payloadProviders`), while masking sensitive EVM fields (`engineJwtSecret`, `minerAddress`, and `default.redeemAccount`). Use `--print-config` locally to inspect all resolved fields.
+`GET /config` on the P2P API answers in `chainweb-node` 3.2.1's format and omits PactBox-only extensions (`chainweb.indexer`, `chainweb.localTimeout`, `chainweb.mining.nodeMining.*` policy timings, and default `payloadProviders`), while masking sensitive EVM fields (`engineJwtSecret`, `minerAddress`, and `default.redeemAccount`). Use `--print-config` locally to inspect all resolved fields.
 :::
 
 ### Key CLI Override Flags
@@ -211,7 +211,7 @@ logging:
 
 ## RocksDB Storage Layout
 
-`kda-chainweb-store` replaces the legacy RocksDB + per-chain SQLite split with a unified RocksDB architecture sharing a single bounded memory budget (`RocksBudget`) across all databases in the store: **128 MiB** LRU block cache and **64 MiB** `WriteBufferManager` for file-backed nodes (16 MiB / 8 MiB for in-memory test stores), keeping memory strictly bounded even with 20 Pact chains running concurrently.
+`pactbox-chainweb-store` replaces the legacy RocksDB + per-chain SQLite split with a unified RocksDB architecture sharing a single bounded memory budget (`RocksBudget`) across all databases in the store: **128 MiB** LRU block cache and **64 MiB** `WriteBufferManager` for file-backed nodes (16 MiB / 8 MiB for in-memory test stores), keeping memory strictly bounded even with 20 Pact chains running concurrently.
 
 ```text
 <database-directory>/
@@ -259,23 +259,23 @@ Each Pact chain opens one `RocksDB` instance (`ChainDb`) shared lock-free betwee
 
 Because `mainnet01`, `testnet04`, and `testnet06` ran Pact 4 prior to their `pact5` forks, a node joins those networks by importing a snapshot of Haskell `chainweb-node`'s SQLite Pact databases (`<dir>/pact-v1-chain-<id>.sqlite`) at any height on or after the `pact5` fork.
 
-`kda-chainweb-store` automatically detects both Haskell checkpointer schemas:
+`pactbox-chainweb-store` automatically detects both Haskell checkpointer schemas:
 - **`chainweb-node` 3.2.1 (`BlockHistory`)**: Requires `--at <HEIGHT>` naming a block height present in every chain's `BlockHistory`.
 - **Chainweb Revolution (`BlockHistory2` + `ConsensusState`)**: Reads `BlockHistory2` (validating payload hashes and parent context where present) and automatically picks the lowest consensus-final block height across all chains when `--at` is omitted.
 
 The importer opens each SQLite database read-only inside a single read transaction—so the source Haskell node does not need to stop—streams all rows with `txid < endingtxid` directly into `chain-<id>/` in `WriteBatch` chunks (preserving raw legacy Pact 4 row bytes), verifies per-table row and distinct-key counts against the source, and decodes and rehashes every latest Pact 5 module.
 
 ```bash
-kda-chainweb-node run \
+pactbox-chainweb-node run \
   --chainweb-version mainnet01 \
-  --database-directory /var/lib/kda-chainweb-node/mainnet01 \
+  --database-directory /var/lib/pactbox-chainweb-node/mainnet01 \
   --snapshot /var/lib/chainweb-node/0/sqlite \
   --at 5700000 \
   --history 1000
 ```
 
 :::tip Development Networks Start from Genesis
-On networks whose genesis runs Pact 5 (`development`, `evm-development`, `evm-testnet`), omit `--snapshot` and `--at`. If mining is enabled with no peers configured, `kda-chainweb-node run` automatically enters standalone mining mode from genesis.
+On networks whose genesis runs Pact 5 (`development`, `evm-development`, `evm-testnet`), omit `--snapshot` and `--at`. If mining is enabled with no peers configured, `pactbox-chainweb-node run` automatically enters standalone mining mode from genesis.
 :::
 
 ## Hot Backups (Non-Blocking Hardlink Checkpoints)
@@ -291,24 +291,24 @@ echo "Started backup: $BACKUP_ID"
 curl -sS "http://127.0.0.1:1848/chainweb/0.0/mainnet01/check-backup/${BACKUP_ID}"
 ```
 
-Omit `?backupPact` to checkpoint only `blocks/` (headers and payloads without Pact state). Each completed backup directory under `<backup-directory>/<BACKUP_ID>/` is a self-contained `kda-chainweb-node` database directory ready to boot directly.
+Omit `?backupPact` to checkpoint only `blocks/` (headers and payloads without Pact state). Each completed backup directory under `<backup-directory>/<BACKUP_ID>/` is a self-contained `pactbox-chainweb-node` database directory ready to boot directly.
 
 ## Offline Compaction & Fork Pruning
 
 ### Compaction (`compact`)
 
-Stop the node and run `kda-chainweb-node compact` to drop historical state older than the network's safe retention depth (or `--depth <BLOCKS>` below the lowest chain head):
+Stop the node and run `pactbox-chainweb-node compact` to drop historical state older than the network's safe retention depth (or `--depth <BLOCKS>` below the lowest chain head):
 
 ```bash
 # Compact Pact historical rows only (default)
-kda-chainweb-node compact \
+pactbox-chainweb-node compact \
   --chainweb-version mainnet01 \
-  --database-directory /var/lib/kda-chainweb-node/mainnet01
+  --database-directory /var/lib/pactbox-chainweb-node/mainnet01
 
 # Compact Pact rows, old payloads/headers outside the SPV window, and old tx index entries
-kda-chainweb-node compact \
+pactbox-chainweb-node compact \
   --chainweb-version mainnet01 \
-  --database-directory /var/lib/kda-chainweb-node/mainnet01 \
+  --database-directory /var/lib/pactbox-chainweb-node/mainnet01 \
   --compact-rocksdb \
   --compact-transaction-index \
   --depth 1000
@@ -355,5 +355,5 @@ Example PromQL alert for chain lag:
 
 - [Production Operator Runbook](/chainweb/operators) — Hardened deployment, systemd, backups, monitoring alerts, and incident playbooks.
 - [Revolution EVM (98 Chains & reth)](/chainweb/revolution-evm) — Run EVM chains 20–24 with embedded `reth` or external Engine API clients.
-- [Chainweb Miner](/chainweb/miner) — Attach CPU, GPU, Stratum, or on-demand miners to `kda-chainweb-node`.
+- [Chainweb Miner](/chainweb/miner) — Attach CPU, GPU, Stratum, or on-demand miners to `pactbox-chainweb-node`.
 - [Chainweb Indexer](/chainweb/indexer) — Query your node via Kadena GraphQL and `chainweb-data` REST.

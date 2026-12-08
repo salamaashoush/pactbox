@@ -1,13 +1,13 @@
 ---
-title: "Programmatic Toolchain API (@pact-toolbox/toolchain)"
+title: "Programmatic Toolchain API (@pactbox/toolchain)"
 description: "Embed the Rust Pact 5 compiler, static checker, REPL, LSP server, formatter, TypeScript codegen, in-process multi-chain network, and multi-worker test host in Node or WebAssembly."
 ---
 
-# Programmatic Toolchain API (`@pact-toolbox/toolchain` & `@pact-toolbox/toolchain-wasm`)
+# Programmatic Toolchain API (`@pactbox/toolchain` & `@pactbox/toolchain-wasm`)
 
-While [`@pact-toolbox/wasm` and `@pact-toolbox/node`](/sdk/runtime) stay lean and compiler-free for end-user dApps, **`@pact-toolbox/toolchain`** (Node/Bun native addon) and **`@pact-toolbox/toolchain-wasm`** (Browser/Worker/Deno WASM) expose the full Rust Pact 5 compiler, static type checker, REPL with coverage, JSON-RPC Language Server, formatter, TypeScript codegen, scaffolding engine, and in-process multi-chain Chainweb simulator.
+While [`@pactbox/wasm` and `@pactbox/node`](/sdk/runtime) stay lean and compiler-free for end-user dApps, **`@pactbox/toolchain`** (Node/Bun native addon) and **`@pactbox/toolchain-wasm`** (Browser/Worker/Deno WASM) expose the full Rust Pact 5 compiler, static type checker, REPL with coverage, JSON-RPC Language Server, formatter, TypeScript codegen, scaffolding engine, and in-process multi-chain Chainweb simulator.
 
-| Capability | `@pact-toolbox/toolchain` (Node/Bun) | `@pact-toolbox/toolchain-wasm` (Browser/Worker/Deno) |
+| Capability | `@pactbox/toolchain` (Node/Bun) | `@pactbox/toolchain-wasm` (Browser/Worker/Deno) |
 | --- | --- | --- |
 | `Playground` (in-memory FS, REPL, checker, codegen, deploy, local network) | Yes | Yes |
 | `LanguageServer` (JSON-RPC 2.0 LSP) | Yes | Yes |
@@ -21,10 +21,10 @@ While [`@pact-toolbox/wasm` and `@pact-toolbox/node`](/sdk/runtime) stay lean an
 
 ```bash
 # Node.js / Bun tooling, custom CLIs, codegen scripts, and test hosts
-npm install -D @pact-toolbox/toolchain
+npm install -D @pactbox/toolchain
 
 # Browser IDEs, docs sandboxes, Web Workers, and Deno
-npm install @pact-toolbox/toolchain-wasm
+npm install @pactbox/toolchain-wasm
 ```
 
 ## `Playground`: In-Memory Workspace, REPL, Checker, Codegen & Network
@@ -32,8 +32,8 @@ npm install @pact-toolbox/toolchain-wasm
 `Playground` holds an isolated virtual filesystem, Pact 5 REPL, static type checker, TypeScript code generator, deployment engine, and in-process multi-chain Chainweb network. Call `pg.free()` (or use `using pg = new Playground()` with `Symbol.dispose`) to release native/WASM memory when finished.
 
 ```ts
-import { Playground, format } from "@pact-toolbox/toolchain";
-// Identical code works with "@pact-toolbox/toolchain-wasm"
+import { Playground, format } from "@pactbox/toolchain";
+// Identical code works with "@pactbox/toolchain-wasm"
 
 using pg = new Playground();
 
@@ -112,10 +112,10 @@ const replRes = pg.eval("(+ 40 2)");
 
 ## `LanguageServer`: In-Process Pact LSP
 
-`LanguageServer` runs the full Rust Pact 5 Language Server (`kda-pact-lsp`) one JSON-RPC 2.0 message at a time—providing diagnostics, hover docs, completions, go-to-definition, document symbols, code lenses, and formatting inside a browser Web Worker or editor host.
+`LanguageServer` runs the full Rust Pact 5 Language Server (`pactbox-lsp`) one JSON-RPC 2.0 message at a time—providing diagnostics, hover docs, completions, go-to-definition, document symbols, code lenses, and formatting inside a browser Web Worker or editor host.
 
 ```ts
-import { LanguageServer } from "@pact-toolbox/toolchain-wasm";
+import { LanguageServer } from "@pactbox/toolchain-wasm";
 
 using lsp = new LanguageServer();
 
@@ -132,7 +132,7 @@ const notifications = lsp.idle();
 
 ## Pure Top-Level Functions (Node & WASM)
 
-All of these functions work identically in `@pact-toolbox/toolchain` and `@pact-toolbox/toolchain-wasm`:
+All of these functions work identically in `@pactbox/toolchain` and `@pactbox/toolchain-wasm`:
 
 ```ts
 import {
@@ -150,7 +150,7 @@ import {
   keygen,
   takePanic,
   version,
-} from "@pact-toolbox/toolchain";
+} from "@pactbox/toolchain";
 
 // Format Pact or .repl source (width defaults to 80)
 const formatted = format("(defun f (x) (+ x 1))", false, 80);
@@ -186,9 +186,9 @@ const kp = keygen("ED25519");
 console.log("Toolchain version:", version());
 ```
 
-## Node-Only Host, Project & CLI APIs (`@pact-toolbox/toolchain`)
+## Node-Only Host, Project & CLI APIs (`@pactbox/toolchain`)
 
-These functions access the filesystem, loopback networking, or external processes and are available only in `@pact-toolbox/toolchain` on Node/Bun:
+These functions access the filesystem, loopback networking, or external processes and are available only in `@pactbox/toolchain` on Node/Bun:
 
 ```ts
 import {
@@ -198,13 +198,13 @@ import {
   testTarget,
   testTimeouts,
   TEST_TARGET_ENV,
-} from "@pact-toolbox/toolchain";
+} from "@pactbox/toolchain";
 
 // 1. Read resolved pact.toml metadata, networks, contracts, and dev secret keys
 const info = projectInfo(process.cwd());
 console.log(info.name, info.codegenOut, Object.keys(info.networks));
 
-// 2. Start a multi-worker test network host (used internally by @pact-toolbox/vitest & @pact-toolbox/rstest)
+// 2. Start a multi-worker test network host (used internally by @pactbox/vitest & @pactbox/rstest)
 const host = await startHost({
   root: process.cwd(),
   // network: "local",
@@ -225,7 +225,7 @@ Pact `@model` formal verification invokes an external SMT solver (Z3 or CVC5) ov
 
 ## Error Classes
 
-`@pact-toolbox/toolchain` and `@pact-toolbox/toolchain-wasm` translate Rust error tags into structured subclasses of `PactToolboxError`:
+`@pactbox/toolchain` and `@pactbox/toolchain-wasm` translate Rust error tags into structured subclasses of `PactboxError`:
 
 - `ToolchainError` — project manifest, deploy, local network, codegen, or Node-only API failure.
 - `SignatureError` — signature verification failure (includes `publicKey`).

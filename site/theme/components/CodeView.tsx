@@ -124,9 +124,9 @@ const TS_KEYWORDS = new Set([
 const BASH_KEYWORDS = new Set([
   'pact',
   'pactup',
-  'kda-chainweb-node',
-  'kda-chainweb-miner',
-  'kda-chainweb-indexer',
+  'pactbox-chainweb-node',
+  'pactbox-chainweb-miner',
+  'pactbox-chainweb-indexer',
   'cargo',
   'npx',
   'npm',

@@ -296,7 +296,7 @@ Verification of todos.todos succeeded
 ```
 
 :::info Catching Real Bugs with VM Counterexample Replay
-Try temporarily deleting `(enforce-priority priority)` from `set-priority` and re-running `pact verify pact/todos.repl`. Z3 immediately finds a counterexample (`priority = 0`), replays it in the real Pact 5 VM (`kda-pact-vm`), and prints a **Confirmed** program trace showing the exact arguments and database state that broke the `defschema todo` invariant. Put `(enforce-priority priority)` back once you've seen it in action!
+Try temporarily deleting `(enforce-priority priority)` from `set-priority` and re-running `pact verify pact/todos.repl`. Z3 immediately finds a counterexample (`priority = 0`), replays it in the real Pact 5 VM (`pactbox-vm`), and prints a **Confirmed** program trace showing the exact arguments and database state that broke the `defschema todo` invariant. Put `(enforce-priority priority)` back once you've seen it in action!
 :::
 
 Next, regenerate the TypeScript bindings so `setPriority` and the new `priority: bigint` field appear on the `Todo` type, and run the full test suite (both `.repl` and Vitest):
@@ -311,7 +311,7 @@ pact test
 - `pact test --repl --gas-report` executed `pact/todos.repl` with the Chainweb table gas model so you can spot expensive operations (like `select`) early.
 - `pact verify` symbolically executed every function in `todos.todos`, encoded all invariants and properties to SMT-LIB2, proved them `UNSAT` with Z3, and confirmed zero violations.
 - `pact codegen` inspected your updated `todos` module interface and refreshed `src/pact/todos.ts` with the new `priority: bigint` field, `setPriority(...)` builder, and `TODO_PRIORITY_SET` event matcher.
-- `pact test` ran both the `.repl` suite and `tests/todos.test.ts` on an isolated, per-worker Chainweb fork via `@pact-toolbox/vitest`.
+- `pact test` ran both the `.repl` suite and `tests/todos.test.ts` on an isolated, per-worker Chainweb fork via `@pactbox/vitest`.
 
 ---
 
@@ -350,11 +350,11 @@ With both `pact dev` and `npm run dev` running, edit `pact/todos.pact` and save.
 
 ## Step 5: Wire the New `setPriority` Mutation in React
 
-Open `src/dapp/useTodos.ts`. Notice how clean the generated module integration is with `@pact-toolbox/react`:
+Open `src/dapp/useTodos.ts`. Notice how clean the generated module integration is with `@pactbox/react`:
 
 ```ts
-import { useAccount, useBalance, useLocalRead, useSendTransaction } from "@pact-toolbox/react";
-import { type Transaction, keyset } from "@pact-toolbox/wasm";
+import { useAccount, useBalance, useLocalRead, useSendTransaction } from "@pactbox/react";
+import { type Transaction, keyset } from "@pactbox/wasm";
 
 import { coin, todos } from "../pact/index.js";
 import type { Todo } from "../pact/todos.js";

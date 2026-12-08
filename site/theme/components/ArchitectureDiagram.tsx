@@ -3,7 +3,7 @@ import { Link } from '@rspress/core/theme';
 const TOP_SURFACES = [
   { label: 'pact CLI & pactup', sub: '30 subcommands · REPL · deploy' },
   { label: 'Pact LSP & Formatter', sub: '199 builtin docs · diagnostics' },
-  { label: 'TypeScript & Wallet SDKs', sub: '@pact-toolbox/* · 297 KB wasm' },
+  { label: 'TypeScript & Wallet SDKs', sub: '@pactbox/* · 297 KB wasm' },
   { label: 'Browser Playground', sub: '7 starters · ZK & EVM workers' },
 ];
 
@@ -79,7 +79,7 @@ export function ArchitectureDiagram() {
               className="kda-arch-svg"
               aria-hidden="true"
             >
-              <title>Surfaces converging into the kadena-rs Core Rust Engine</title>
+              <title>Surfaces converging into the PactBox Core Rust Engine</title>
               <path
                 d="M 125 0 C 125 32, 455 22, 455 58"
                 className="kda-arch-path"
@@ -120,7 +120,7 @@ export function ArchitectureDiagram() {
             <div className="kda-arch-core-head">
               <span className="kda-arch-core-tag">02 · CORE RUST ENGINE</span>
               <h3 className="kda-arch-core-title">
-                <code>kda-pact-*</code> &amp; <code>kda-chainweb-*</code>{' '}
+                <code>pactbox-*</code> &amp; <code>pactbox-chainweb-*</code>{' '}
                 Deterministic Pipeline
               </h3>
               <p className="kda-arch-core-sub">

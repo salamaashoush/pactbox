@@ -5,13 +5,13 @@ description: "Run Chainweb Revolution's 98-chain d4k4 topology (evm-development 
 
 # Chainweb Revolution EVM
 
-Chainweb Revolution decouples Chainweb consensus from execution behind a pluggable payload provider seam (`kda-chainweb-provider`). On the 98-chain `d4k4` Revolution networks (`evm-development` and `evm-testnet`), Pact 5 chains, Ethereum Prague EVM chains, and lightweight Minimal chains share one braided Proof-of-Work cut.
+Chainweb Revolution decouples Chainweb consensus from execution behind a pluggable payload provider seam (`pactbox-chainweb-provider`). On the 98-chain `d4k4` Revolution networks (`evm-development` and `evm-testnet`), Pact 5 chains, Ethereum Prague EVM chains, and lightweight Minimal chains share one braided Proof-of-Work cut.
 
-`kadena-rs` supports three EVM execution backends sharing the same 21-field Prague header/RLP/Merkle codecs and Kadena precompile rules:
+PactBox supports three EVM execution backends sharing the same 21-field Prague header/RLP/Merkle codecs and Kadena precompile rules:
 
-1. **Embedded stock `reth v2.11.0`** (`kda-chainweb-reth`) — runs directly inside `kda-chainweb-node` with zero sidecar processes.
-2. **External HTTP+JWT Engine API** (`kda-chainweb-evm`, `engine-client` feature) — connects `kda-chainweb-node` to any external Engine API client (`reth`, `geth`, etc.).
-3. **Pure-Rust `evm2` simulator** (`kda-chainweb-evm` `sim` feature & `kda-pact-evm-wasm`) — powers instant local `pact devnet start --evm` and the lazy-loaded browser Playground EVM simulator with standard Ethereum JSON-RPC 2.0.
+1. **Embedded stock `reth v2.11.0`** (`pactbox-chainweb-reth`) — runs directly inside `pactbox-chainweb-node` with zero sidecar processes.
+2. **External HTTP+JWT Engine API** (`pactbox-chainweb-evm`, `engine-client` feature) — connects `pactbox-chainweb-node` to any external Engine API client (`reth`, `geth`, etc.).
+3. **Pure-Rust `evm2` simulator** (`pactbox-chainweb-evm` `sim` feature & `pactbox-evm-wasm`) — powers instant local `pact devnet start --evm` and the lazy-loaded browser Playground EVM simulator with standard Ethereum JSON-RPC 2.0.
 
 ## All 7 Chainweb Networks
 
@@ -34,9 +34,9 @@ flowchart TB
   Cut --> EVM["Chains 20–24: EVM Provider (5 Chains)<br/>evm-development: 1789..1793 · evm-testnet: 5920..5924"]
   Cut --> Minimal["Chains 25–97: Minimal Provider<br/>(73 Lightweight Chains · Redeem Target)"]
 
-  EVM --> Embedded["Embedded stock reth v2.11.0<br/>(kda-chainweb-reth · Default)"]
-  EVM --> External["External Engine API (HTTP + HS256 JWT)<br/>(kda-chainweb-evm :: HttpEngineClient)"]
-  EVM --> Sim["Pure-Rust evm2 Simulator<br/>(pact devnet --evm &amp; kda-pact-evm-wasm)"]
+  EVM --> Embedded["Embedded stock reth v2.11.0<br/>(pactbox-chainweb-reth · Default)"]
+  EVM --> External["External Engine API (HTTP + HS256 JWT)<br/>(pactbox-chainweb-evm :: HttpEngineClient)"]
+  EVM --> Sim["Pure-Rust evm2 Simulator<br/>(pact devnet --evm &amp; pactbox-evm-wasm)"]
 ```
 
 ### EVM Chain ID Mapping
@@ -53,11 +53,11 @@ Every EVM chain starts at genesis timestamp `2025-06-13T17:17:30Z` (`0x684c5d2a`
 
 ## Kadena `0x420` Precompile & System Contracts
 
-All three EVM execution engines (`kda-chainweb-reth`, external Kadena-patched clients, and the pure-Rust `sim` / `evm2` simulator) install the full Prague base precompile set plus Kadena's custom SHA-512/256 precompile:
+All three EVM execution engines (`pactbox-chainweb-reth`, external Kadena-patched clients, and the pure-Rust `sim` / `evm2` simulator) install the full Prague base precompile set plus Kadena's custom SHA-512/256 precompile:
 
 | Constant | Address | Details |
 | --- | --- | --- |
-| `SHA512_256_PRECOMPILE_ADDRESS` | `0x0000000000000000000000000000000000000420` | Computes `SHA-512/256` (Chainweb's Merkle tree hash) via `kda_pact_crypto::sha512_256`. Gas formula: `60 + 12 * ceil(input_len / 32)`. |
+| `SHA512_256_PRECOMPILE_ADDRESS` | `0x0000000000000000000000000000000000000420` | Computes `SHA-512/256` (Chainweb's Merkle tree hash) via `pactbox_crypto::sha512_256`. Gas formula: `60 + 12 * ceil(input_len / 32)`. |
 | `CHAIN_ID_CONTRACT` | `0x9b02c3e2df42533e0fd166798b5a616f59dbd2cc` | Stores the Chainweb `ChainId` (`20..24`) in slot `0` (`keccak256("/Chainweb/Chain/Id/")`). |
 | `EIP4788_CONTRACT` | `0x000F3df6D732807Ef1319fB7B8bB8522d0Beac02` | Beacon block roots system contract (stores Chainweb parent roots). |
 | `EIP2935_CONTRACT` | `0x0000F90827F1C53a10cb7A02335B175320002935` | Historical block hashes system contract. |
@@ -66,9 +66,9 @@ All three EVM execution engines (`kda-chainweb-reth`, external Kadena-patched cl
 
 ## Running with Embedded `reth v2.11.0`
 
-`kda-chainweb-node` compiles with the `evm` Cargo feature enabled by default, linking `kda-chainweb-reth` (stock `paradigmxyz/reth v2.11.0` with `KadenaExecutorBuilder` injecting the `0x420` precompile). Pass `--no-default-features` if you want a smaller Pact-only node binary without `reth`.
+`pactbox-chainweb-node` compiles with the `evm` Cargo feature enabled by default, linking `pactbox-chainweb-reth` (stock `paradigmxyz/reth v2.11.0` with `KadenaExecutorBuilder` injecting the `0x420` precompile). Pass `--no-default-features` if you want a smaller Pact-only node binary without `reth`.
 
-Multiple embedded EVM chains inside one `kda-chainweb-node` process share a single `EmbeddedRethRuntime` (one Tokio runtime and one set of Rayon pools), with tuned per-chain defaults so all five EVM chains fit comfortably in one process:
+Multiple embedded EVM chains inside one `pactbox-chainweb-node` process share a single `EmbeddedRethRuntime` (one Tokio runtime and one set of Rayon pools), with tuned per-chain defaults so all five EVM chains fit comfortably in one process:
 - Per-chain MDBX virtual address-space cap: **64 GiB** (`DEFAULT_MDBX_MAX_SIZE`, down from reth's 8 TiB default)
 - Per-chain cross-block state cache: **256 MiB** (`DEFAULT_CROSS_BLOCK_CACHE_MB`, ~1.25 GiB total across 5 chains)
 - `eth_getProof` block window: **1024** blocks (`DEFAULT_ETH_PROOF_WINDOW`)
@@ -76,7 +76,7 @@ Multiple embedded EVM chains inside one `kda-chainweb-node` process share a sing
 ### Quick Launch (All 5 Embedded EVM Chains)
 
 ```bash
-kda-chainweb-node run \
+pactbox-chainweb-node run \
   --chainweb-version evm-development \
   --database-directory ./data/evm-dev \
   --enable-evm \
@@ -91,7 +91,7 @@ Use `--disable-evm` to follow EVM chain headers without executing EVM payloads.
 
 ## Connecting External Engine API Clients (HTTP + JWT)
 
-To drive external execution clients instead of embedded `reth`, supply `engineUri` and a 64-character hex `engineJwtSecret` per chain. `HttpEngineClient` mints standard HS256 JWT tokens (`iat` claim) via `kda-pact-crypto`'s `hmac_sha256` and drives `engine_newPayloadV4`, `engine_forkchoiceUpdatedV3`, `engine_getPayloadV4`, `eth_chainId`, `eth_getBlockByNumber`, `eth_syncing`, and `eth_getLogs`.
+To drive external execution clients instead of embedded `reth`, supply `engineUri` and a 64-character hex `engineJwtSecret` per chain. `HttpEngineClient` mints standard HS256 JWT tokens (`iat` claim) via `pactbox-crypto`'s `hmac_sha256` and drives `engine_newPayloadV4`, `engine_forkchoiceUpdatedV3`, `engine_getPayloadV4`, `eth_chainId`, `eth_getBlockByNumber`, `eth_syncing`, and `eth_getLogs`.
 
 ### YAML Configuration (`chainweb.payloadProviders`)
 
@@ -135,12 +135,12 @@ chainweb:
 | `--default-redeem-account` | `<base64url>` | Default base64url redeem account for Minimal payload provider chains. |
 
 :::warning Sensitive Field Masking on `GET /config`
-When `GET /config` is served on the P2P API, `kda-chainweb-node` automatically masks `payloadProviders.default.redeemAccount` (empty string), every EVM chain's `engineJwtSecret` (64 zeros), and `minerAddress` (`null`).
+When `GET /config` is served on the P2P API, `pactbox-chainweb-node` automatically masks `payloadProviders.default.redeemAccount` (empty string), every EVM chain's `engineJwtSecret` (64 zeros), and `minerAddress` (`null`).
 :::
 
 ## Pure-Rust `evm2` Simulator & Local Devnet (`pact devnet --evm`)
 
-For fast local testing and browser execution without MDBX or `reth` disk overhead, `kda-chainweb-evm`'s `sim` feature implements an in-memory Prague EVM executor (`SimEvmChain`) over `evm2::block::ethereum::EthBlockExecutor`. It also compiles to WebAssembly in the isolated `kda-pact-evm-wasm` crate (`EvmSimulator`), keeping `evm2` and `alloy` completely out of the Pact-only browser bundles (`@pact-toolbox/wasm` stays under 307,200 bytes gzipped).
+For fast local testing and browser execution without MDBX or `reth` disk overhead, `pactbox-chainweb-evm`'s `sim` feature implements an in-memory Prague EVM executor (`SimEvmChain`) over `evm2::block::ethereum::EthBlockExecutor`. It also compiles to WebAssembly in the isolated `pactbox-evm-wasm` crate (`EvmSimulator`), keeping `evm2` and `alloy` completely out of the Pact-only browser bundles (`@pactbox/wasm` stays under 307,200 bytes gzipped).
 
 Launch a full 98-chain local Revolution devnet in one command:
 
@@ -172,7 +172,7 @@ curl -sS -X POST http://127.0.0.1:1848/evm/20 \
 
 ## Cross-Chain EVM SPV Event Proofs
 
-Chainweb Revolution bridges EVM chains via `CrosschainInitialized` event logs decoded by `kda_chainweb_evm::spv`:
+Chainweb Revolution bridges EVM chains via `CrosschainInitialized` event logs decoded by `pactbox_chainweb_evm::spv`:
 
 - **Event signature**: `CrosschainInitialized(uint32,address,uint64,bytes)`
 - **Topic 0 (`CROSSCHAIN_INITIALIZED_TOPIC`)**: `0x9d2528c24edd576da7816ca2bdaa28765177c54b32fb18e2ca18567fbc2a9550`

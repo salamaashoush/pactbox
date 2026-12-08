@@ -3,11 +3,11 @@ title: "ZK & Pairing Builtins"
 description: "BN254 elliptic curve operations (`point-add`, `scalar-mult`, `pairing-check`) powering on-chain Groth16 verification."
 ---
 
-<!-- Auto-generated from crates/kda-pact-repl/docs/builtins/ZK/ by site/scripts/generate-pact-reference.mjs. Do not edit by hand. -->
+<!-- Auto-generated from crates/pactbox-repl/docs/builtins/ZK/ by site/scripts/generate-pact-reference.mjs. Do not edit by hand. -->
 
 # ZK & Pairing Builtins
 
-BN254 elliptic curve operations (`point-add`, `scalar-mult`, `pairing-check`) powering on-chain Groth16 verification. Generated directly from `crates/kda-pact-repl/docs/builtins/ZK/` — the exact documentation embedded in `pact repl`, `pact doc`, and the Pact 5 language server.
+BN254 elliptic curve operations (`point-add`, `scalar-mult`, `pairing-check`) powering on-chain Groth16 verification. Generated directly from `crates/pactbox-repl/docs/builtins/ZK/` — the exact documentation embedded in `pact repl`, `pact doc`, and the Pact 5 language server.
 
 > **3 documented functions** in this category. Run `pact doc <name>` in your terminal or hover any symbol in your editor to inspect the same reference inline.
 

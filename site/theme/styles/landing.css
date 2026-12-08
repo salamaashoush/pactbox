@@ -1,5 +1,5 @@
 /* ==========================================================================
-   kadena-rs Landing Page — "Kadena Emerald & Braided Cyan"
+   PactBox Landing Page — "Emerald & Braided Cyan"
    Pure semantic CSS custom properties · Zero Tailwind · Full Light & Dark
    ========================================================================== */
 
@@ -2869,6 +2869,15 @@ html.dark .kda-wallet-frame {
 
 .kda-footer-link:hover {
   color: var(--kda-emerald);
+}
+
+.kda-footer-notice {
+  margin: 22px 0 0;
+  padding-top: 18px;
+  border-top: 1px solid var(--kda-border);
+  font-size: 0.76rem;
+  line-height: 1.55;
+  color: var(--kda-ink-subtle);
 }
 
 /* ==========================================================================

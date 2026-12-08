@@ -233,7 +233,7 @@ pact test --repl
 
 ### 2. Vitest Integration Testing with `time.advance(...)` and `snapshot`
 
-Open `tests/escrow.test.ts`. Notice how `pact codegen` generates typed `.pact.trade`, `.pact.trade.continue(pactId, 1)`, and `.pact.trade.rollback(pactId, 0)` builders, while `@pact-toolbox/vitest` injects `{ accounts, client, network, time, snapshot }`:
+Open `tests/escrow.test.ts`. Notice how `pact codegen` generates typed `.pact.trade`, `.pact.trade.continue(pactId, 1)`, and `.pact.trade.rollback(pactId, 0)` builders, while `@pactbox/vitest` injects `{ accounts, client, network, time, snapshot }`:
 
 ```ts
     const earlyCmd = alice.sign(
@@ -354,7 +354,7 @@ pact test
 
 ## Step 3: Build & Test a 20-Chain Cross-Chain SPV Transfer in `.repl`
 
-Now let's go multi-chain across the full **20-chain Chainweb topology (`"twenty"`)**. Unlike legacy REPLs that required hand-mocked SPV payloads, `kadena-rs` embeds the genuine Chainweb header-braiding simulator right inside `.repl` scripts.
+Now let's go multi-chain across the full **20-chain Chainweb topology (`"twenty"`)**. Unlike legacy REPLs that required hand-mocked SPV payloads, PactBox embeds the genuine Chainweb header-braiding simulator right inside `.repl` scripts.
 
 Create a new test script `pact/crosschain-spv.repl` that:
 

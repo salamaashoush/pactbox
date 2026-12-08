@@ -7,7 +7,7 @@ description: Write one privacy-preserving Pact 5 module targeting both Kadena BN
 
 Zero-knowledge applications usually force you into two different languages—one DSL for circuits and another for on-chain contracts—and then force a complete rewrite if you target a second privacy network.
 
-In `kadena-rs`, **one Pact 5 module** compiles directly to both:
+In PactBox, **one Pact 5 module** compiles directly to both:
 
 1. **Kadena ZK (`kadena-zk`)** — BN254 (`alt_bn128`) Groth16 circuits, proving/verifying keys, and a hardened pure-Pact 5.4.1 verifier module backed by Kadena's native `pairing-check` primitive.
 2. **Midnight (`midnight`)** — Direct Pact 5 lowering to canonical RFC 8949 CBOR **`MoonIr`** (`contract.mpir`) with **zero JavaScript and zero `.compact` intermediates**.
@@ -329,7 +329,7 @@ build-midnight/
             └── contract-manifest.json   # SHA-256 manifest certifying every emitted file
 ```
 
-Notice there are **zero `.compact` files and zero `.js` intermediates**—`kda-pact-target-midnight` lowered your Pact 5 AST directly into `MoonIr` CBOR!
+Notice there are **zero `.compact` files and zero `.js` intermediates**—`pactbox-target-midnight` lowered your Pact 5 AST directly into `MoonIr` CBOR!
 
 ### Launch a Local Midnight Devnet (`pact devnet midnight`)
 

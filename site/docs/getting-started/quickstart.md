@@ -9,7 +9,7 @@ In this walkthrough you will scaffold a full-stack Pact 5 todo application, run 
 
 ## 1. Scaffold a Full-Stack Project
 
-Create a new app project using the `todo` starter template (either with `pact new` or `npx create-pact-toolbox-app`):
+Create a new app project using the `todo` starter template (either with `pact new` or `npx create-pactbox-app`):
 
 ```bash
 pact new my-todo --app --template todo --yes
@@ -38,8 +38,8 @@ my-todo/
 │       └── ui.tsx             # Shared UI primitives
 ├── tests/
 │   └── my-todo.test.ts        # Vitest integration suite against an isolated Chainweb fork
-├── vite.config.ts             # Vite + pactToolbox() plugin
-├── vitest.config.ts           # Vitest + pactToolbox() test plugin
+├── vite.config.ts             # Vite + pactbox() plugin
+├── vitest.config.ts           # Vitest + pactbox() test plugin
 └── package.json
 ```
 
@@ -161,7 +161,7 @@ npm run dev
 # (or pnpm dev / bun run dev)
 ```
 
-Behind the scenes, `@pact-toolbox/unplugin/vite` (`pactToolbox()` in `vite.config.ts`) orchestrates the entire local stack automatically:
+Behind the scenes, `@pactbox/unplugin/vite` (`pactbox()` in `vite.config.ts`) orchestrates the entire local stack automatically:
 
 ```mermaid
 flowchart LR
@@ -169,7 +169,7 @@ flowchart LR
   Dev --> Chain["10-chain local Chainweb<br/>development genesis + alice & bob"]
   Dev --> Deploy["Auto-redeploy & upgrade"]
   Deploy --> Codegen["Regenerate src/pact/*.ts"]
-  Codegen --> HMR["Vite HMR + virtual:pact-toolbox/network"]
+  Codegen --> HMR["Vite HMR + virtual:pactbox/network"]
   HMR --> Browser["Browser App + Floating Dev Wallet"]
 ```
 
@@ -191,8 +191,8 @@ When `pact dev` starts, it:
 Open `src/dapp/useTodos.ts` to see how clean frontend integration is with the bindings `pact codegen` produced from `pact/my-todo.pact`:
 
 ```ts
-import { useAccount, useLocalRead, useSendTransaction } from "@pact-toolbox/react";
-import { keyset } from "@pact-toolbox/wasm";
+import { useAccount, useLocalRead, useSendTransaction } from "@pactbox/react";
+import { keyset } from "@pactbox/wasm";
 import { coin, myTodo } from "../pact/index.js";
 
 // 1. Reactive read via /local (automatically refreshes on contract redeploy)

@@ -3,11 +3,11 @@ title: "Keysets"
 description: "Defining, reading, enforcing, and evaluating threshold keyset predicates (`keys-all`, `keys-any`, `keys-2`)."
 ---
 
-<!-- Auto-generated from crates/kda-pact-repl/docs/builtins/Keysets/ by site/scripts/generate-pact-reference.mjs. Do not edit by hand. -->
+<!-- Auto-generated from crates/pactbox-repl/docs/builtins/Keysets/ by site/scripts/generate-pact-reference.mjs. Do not edit by hand. -->
 
 # Keysets
 
-Defining, reading, enforcing, and evaluating threshold keyset predicates (`keys-all`, `keys-any`, `keys-2`). Generated directly from `crates/kda-pact-repl/docs/builtins/Keysets/` — the exact documentation embedded in `pact repl`, `pact doc`, and the Pact 5 language server.
+Defining, reading, enforcing, and evaluating threshold keyset predicates (`keys-all`, `keys-any`, `keys-2`). Generated directly from `crates/pactbox-repl/docs/builtins/Keysets/` — the exact documentation embedded in `pact repl`, `pact doc`, and the Pact 5 language server.
 
 > **5 documented functions** in this category. Run `pact doc <name>` in your terminal or hover any symbol in your editor to inspect the same reference inline.
 

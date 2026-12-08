@@ -25,7 +25,7 @@ const WALLET_UI_VIEWS: readonly WalletUiView[] = [
     label: 'Connect Modal',
     lightImage: '/screenshots/wallet-connect-light.png',
     darkImage: '/screenshots/wallet-connect-dark.png',
-    alt: 'Shadow DOM Connect Modal from @pact-toolbox/wallet-ui showing Playground Dev Wallet, eckoWALLET, and Chainweaver',
+    alt: 'Shadow DOM Connect Modal from @pactbox/wallet-ui showing Playground Dev Wallet, eckoWALLET, and Chainweaver',
     caption: 'Zero-CSS-leak ConnectDialog with automatic EIP-6963 discovery.',
   },
   {
@@ -33,7 +33,7 @@ const WALLET_UI_VIEWS: readonly WalletUiView[] = [
     label: 'Dev Wallet',
     lightImage: '/screenshots/wallet-dev-light.png',
     darkImage: '/screenshots/wallet-dev-dark.png',
-    alt: 'Shadow DOM Dev Wallet panel from @pact-toolbox/wallet-ui/dev showing pre-funded accounts, balances, and signing history',
+    alt: 'Shadow DOM Dev Wallet panel from @pactbox/wallet-ui/dev showing pre-funded accounts, balances, and signing history',
     caption: 'Isolated Web Worker keystore with Ed25519 & SLH-DSA signing.',
   },
 ];
@@ -91,7 +91,7 @@ export function SdkStackSection() {
     <section className="kda-section kda-section-alt" id="sdk-stack">
       <div className="kda-container">
         <div className="kda-section-header">
-          <span className="kda-eyebrow">@pact-toolbox/* Layered Stack</span>
+          <span className="kda-eyebrow">@pactbox/* Layered Stack</span>
           <h2 className="kda-section-title">
             From 297 KB Wasm runtime to Shadow DOM wallets and 5 bundlers.
           </h2>
@@ -188,7 +188,7 @@ export function SdkStackSection() {
             <div className="kda-wallet-bar">
               <div className="kda-wallet-chrome">
                 <span className="kda-wallet-pkg">
-                  @pact-toolbox/wallet-ui · Shadow DOM
+                  @pactbox/wallet-ui · Shadow DOM
                 </span>
                 <span className="kda-wallet-eip-pill">EIP-6963</span>
               </div>

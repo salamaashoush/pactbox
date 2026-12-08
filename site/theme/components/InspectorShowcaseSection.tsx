@@ -52,7 +52,7 @@ const ZK_CHECKS = [
   },
   {
     stage: 'midnight Target',
-    detail: 'MoonIr lowered via kda-pact-target-midnight',
+    detail: 'MoonIr lowered via pactbox-target-midnight',
     status: 'Emitted',
     tone: 'cyan' as const,
   },
@@ -114,7 +114,7 @@ function InspectorTelemetry({ id }: { id: InspectorTab['id'] }) {
             </div>
             <p className="kda-finding-text">
               Every SMT counterexample from <code>Z3</code> or <code>cvc5</code>{' '}
-              is re-executed directly inside <code>kda-pact-vm</code> and tagged{' '}
+              is re-executed directly inside <code>pactbox-vm</code> and tagged{' '}
               <code>Confirmed</code> when the concrete run breaks the property
               or <code>Diverged</code> when an over-approximation caused it.
             </p>
@@ -122,7 +122,7 @@ function InspectorTelemetry({ id }: { id: InspectorTab['id'] }) {
         </div>
 
         <div className="kda-telemetry-footer">
-          <span>kda-pact-verify · SMT-LIB2 export (--smt-dir)</span>
+          <span>pactbox-verify · SMT-LIB2 export (--smt-dir)</span>
           <span>pact verify --solver z3 | cvc5</span>
         </div>
       </div>
@@ -164,7 +164,7 @@ function InspectorTelemetry({ id }: { id: InspectorTab['id'] }) {
             <div className="kda-stat-card">
               <span className="kda-stat-k">Circuit IR</span>
               <span className="kda-stat-v">R1CS + ACIR</span>
-              <span className="kda-stat-sub">kda-pact-zk-ir</span>
+              <span className="kda-stat-sub">pactbox-zk-ir</span>
             </div>
             <div className="kda-stat-card">
               <span className="kda-stat-k">L1 Verifier</span>
@@ -174,7 +174,7 @@ function InspectorTelemetry({ id }: { id: InspectorTab['id'] }) {
             <div className="kda-stat-card">
               <span className="kda-stat-k">Midnight</span>
               <span className="kda-stat-v">MoonIr</span>
-              <span className="kda-stat-sub">kda-pact-target-midnight</span>
+              <span className="kda-stat-sub">pactbox-target-midnight</span>
             </div>
           </div>
         </div>

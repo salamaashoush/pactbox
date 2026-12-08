@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
- * Source-anchored documentation integrity and drift checker for kadena-rs.
+ * Source-anchored documentation integrity and drift checker for PactBox.
  *
  * Verifies:
  *  1. Every sidebar route resolves to an existing doc file and no orphan docs exist.
  *  2. Every internal markdown link and `#anchor` resolves.
- *  3. All 30 `pact` CLI subcommands from `crates/kda-pact-cli/src/lib.rs` appear in `site/docs/reference/cli.md`.
- *  4. All 7 starter templates from `crates/kda-pact-project/src/scaffold.rs` are documented in `site/docs/getting-started/templates.md`.
- *  5. All 199 builtin docs in `crates/kda-pact-repl/docs/` are present in `site/docs/reference/pact-builtins/`.
+ *  3. All 30 `pact` CLI subcommands from `crates/pactbox-cli/src/lib.rs` appear in `site/docs/reference/cli.md`.
+ *  4. All 7 starter templates from `crates/pactbox-project/src/scaffold.rs` are documented in `site/docs/getting-started/templates.md`.
+ *  5. All 199 builtin docs in `crates/pactbox-repl/docs/` are present in `site/docs/reference/pact-builtins/`.
  *  6. Root `README.md` and every npm package under `packages/` has a `README.md`.
  *  7. Banned stale/inaccurate API references do not creep into docs or READMEs.
  */
@@ -226,8 +226,8 @@ if (fs.existsSync(templatesDocPath)) {
   errors.push('Missing site/docs/getting-started/templates.md');
 }
 
-// 5. Verify generated Pact 5 Builtins Reference covers all 199 files from crates/kda-pact-repl/docs/
-const sourceBuiltinFiles = walk(path.join(REPO_ROOT, 'crates/kda-pact-repl/docs'), ['.md']);
+// 5. Verify generated Pact 5 Builtins Reference covers all 199 files from crates/pactbox-repl/docs/
+const sourceBuiltinFiles = walk(path.join(REPO_ROOT, 'crates/pactbox-repl/docs'), ['.md']);
 const generatedBuiltinsDir = path.join(DOCS_DIR, 'reference/pact-builtins');
 if (fs.existsSync(generatedBuiltinsDir)) {
   const generatedAll = walk(generatedBuiltinsDir, ['.md'])
@@ -259,7 +259,7 @@ const NPM_PACKAGE_DIRS = [
   'runtime', 'toolchain', 'react', 'wallet', 'wallet-ecko',
   'wallet-chainweaver', 'wallet-walletconnect', 'wallet-magic',
   'wallet-dev', 'dev-wallet', 'wallet-ui', 'unplugin',
-  'test', 'vitest', 'rstest', 'create-pact-toolbox-app',
+  'test', 'vitest', 'rstest', 'create-pactbox-app',
 ];
 for (const dir of NPM_PACKAGE_DIRS) {
   const p = path.join(REPO_ROOT, 'packages', dir, 'README.md');
@@ -270,9 +270,12 @@ for (const dir of NPM_PACKAGE_DIRS) {
 
 // 7. Check for banned stale/inaccurate API references
 const BANNED_PATTERNS = [
-  { re: /@pact-toolbox\/unplugin\/(esbuild|rollup)\b/, reason: 'esbuild/rollup unplugin entrypoints do not exist' },
-  { re: /\bkda-pact-wasm\b/, reason: 'retired crate name; use kda-pact-runtime-wasm or kda-pact-toolchain-wasm' },
-  { re: /import\s*\{[^}]*\bpactToolbox\b[^}]*\}\s*from\s*['"]@pact-toolbox\/unplugin\/rsbuild['"]/, reason: 'rsbuild entrypoint exports pluginPactToolbox, not pactToolbox' },
+  { re: /@pactbox\/unplugin\/(esbuild|rollup)\b/, reason: 'esbuild/rollup unplugin entrypoints do not exist' },
+  { re: /\bkda-pact-/, reason: 'retired crate prefix; use pactbox-*' },
+  { re: /\bkda-chainweb-/, reason: 'retired crate prefix; use pactbox-chainweb-*' },
+  { re: /\bpactbox-wasm\b/, reason: 'retired crate name; use pactbox-runtime-wasm or pactbox-toolchain-wasm' },
+  { re: /@pact-toolbox\//, reason: 'retired npm scope; use @pactbox/*' },
+  { re: /import\s*\{[^}]*\bpactbox\b[^}]*\}\s*from\s*['"]@pactbox\/unplugin\/rsbuild['"]/, reason: 'rsbuild entrypoint exports pluginPactbox, not pactbox' },
 ];
 
 const filesToScan = [

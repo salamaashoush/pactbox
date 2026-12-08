@@ -19,11 +19,11 @@ Heavy Rust WASM modules are isolated into dedicated Web Workers so editor typing
 flowchart LR
   UI["Main UI\n(Monaco Editor, REPL, Modules, Deploy, Analysis)"]
 
-  UI <-->|"JSON-RPC 2.0"| LSP["lsp.worker.ts\n(@pact-toolbox/toolchain-wasm LanguageServer)"]
-  UI <-->|"RPC"| Session["session.worker.ts\n(@pact-toolbox/toolchain-wasm Playground)"]
-  UI <-->|"Argon2id + Sign"| Wallet["Dev Wallet Worker\n(@pact-toolbox/dev-wallet/worker)"]
-  UI -.->|"Lazy (kadena-zk / midnight)"| ZK["zk.worker.ts\n(kda-pact-zk-wasm)"]
-  UI -.->|"Lazy (EVM chains 20-24)"| EVM["EvmSimulator\n(kda-pact-evm-wasm)"]
+  UI <-->|"JSON-RPC 2.0"| LSP["lsp.worker.ts\n(@pactbox/toolchain-wasm LanguageServer)"]
+  UI <-->|"RPC"| Session["session.worker.ts\n(@pactbox/toolchain-wasm Playground)"]
+  UI <-->|"Argon2id + Sign"| Wallet["Dev Wallet Worker\n(@pactbox/dev-wallet/worker)"]
+  UI -.->|"Lazy (kadena-zk / midnight)"| ZK["zk.worker.ts\n(pactbox-zk-wasm)"]
+  UI -.->|"Lazy (EVM chains 20-24)"| EVM["EvmSimulator\n(pactbox-evm-wasm)"]
   UI <-->|"postMessage Bridge"| Preview["Sandboxed Preview iframe\n(esbuild-wasm + React dApp)"]
   Preview -.->|"RPC via Bridge"| Session
   Preview -.->|"EIP-6963 / kda_requestQuickSign"| Wallet
@@ -31,7 +31,7 @@ flowchart LR
 
 ## Zero-Drift Starter Templates & Examples
 
-Every project template in the Playground is generated live in the browser by calling `scaffoldWith` in `@pact-toolbox/toolchain-wasm`—the **exact same Rust generator** that powers `pact new` and `npx create-pact-toolbox-app`. Projects you build in the Playground export directly to your local machine with zero drift.
+Every project template in the Playground is generated live in the browser by calling `scaffoldWith` in `@pactbox/toolchain-wasm`—the **exact same Rust generator** that powers `pact new` and `npx create-pactbox-app`. Projects you build in the Playground export directly to your local machine with zero drift.
 
 ### Full-Stack App & Contract Templates
 
@@ -80,14 +80,14 @@ The docked `pact>` console connects to the in-browser `Playground` session with:
 When a workspace contains a frontend entrypoint (`src/main.tsx`, `src/index.tsx`, `src/App.tsx`, `src/app/page.tsx`, `src/main.ts`, or `src/index.ts` — note that `src/dapp/AppView.tsx` is opened as the initial editor tab, not a preview trigger), the Playground automatically:
 
 1. Runs `codegen({ runtime: "wasm" })` to generate typed Pact bindings (`src/pact/*`).
-2. Bundles the project live in the browser with `esbuild-wasm` using hosted `@pact-toolbox/*` packages.
-3. Mounts the app inside a sandboxed preview iframe wired via `pactPreviewAdapter`, bridging `virtual:pact-toolbox/network`, Chainweb HTTP calls, `onDeployed` invalidation, and EIP-6963 wallet requests directly to the Playground's live local network and Dev Wallet.
+2. Bundles the project live in the browser with `esbuild-wasm` using hosted `@pactbox/*` packages.
+3. Mounts the app inside a sandboxed preview iframe wired via `pactPreviewAdapter`, bridging `virtual:pactbox/network`, Chainweb HTTP calls, `onDeployed` invalidation, and EIP-6963 wallet requests directly to the Playground's live local network and Dev Wallet.
 
 ![Live React and TypeScript dApp preview running side-by-side with Pact contracts in the Browser Playground](/screenshots/playground-preview.png)
 
 ### Built-In Dev Wallet & External Wallets
 
-- **Wallet View (`⇧⌘K`)**: Embeds [`@pact-toolbox/wallet-ui/dev`](/sdk/wallets) over [`@pact-toolbox/dev-wallet`](/sdk/wallets) to manage pre-funded development accounts, create/import Argon2id-sealed Ed25519 or post-quantum SLH-DSA keys, fund accounts, send same-chain or cross-chain KDA transfers, and inspect balances across chains.
+- **Wallet View (`⇧⌘K`)**: Embeds [`@pactbox/wallet-ui/dev`](/sdk/wallets) over [`@pactbox/dev-wallet`](/sdk/wallets) to manage pre-funded development accounts, create/import Argon2id-sealed Ed25519 or post-quantum SLH-DSA keys, fund accounts, send same-chain or cross-chain KDA transfers, and inspect balances across chains.
 - **External Wallets**: On remote networks (`testnet06` / `mainnet01`), connect eckoWALLET or Chainweaver directly from the Wallet Picker. The Rust `mainnet01` gate guarantees the built-in Dev Wallet never signs for `mainnet01`.
 
 ![Built-in Dev Wallet view managing local accounts, multi-chain balances, and sealed keys in the Browser Playground](/screenshots/playground-wallet.png)
@@ -99,17 +99,17 @@ The **Target Picker** stays independent from the active network so you can analy
 | Target | Curve & Proof System | Storage Model | Browser WASM Behavior |
 | --- | --- | --- | --- |
 | **Kadena** (`kadena`, default) | Arbitrary precision (standard Pact 5.4.1) | Relational tables | Zero ZK/EVM bytes loaded; `zk.worker.ts` is never spawned. |
-| **Kadena ZK** (`kadena-zk`) | BN254 (`254-bit Fr`) Groth16 | Tables + Shielded Pool | Lazily spawns `zk.worker.ts` (`LazyZkClient`) to inspect `@model` directives, `zk.*` intrinsics, circuits, and compile artifacts via optional `kda-pact-zk-wasm`. |
+| **Kadena ZK** (`kadena-zk`) | BN254 (`254-bit Fr`) Groth16 | Tables + Shielded Pool | Lazily spawns `zk.worker.ts` (`LazyZkClient`) to inspect `@model` directives, `zk.*` intrinsics, circuits, and compile artifacts via optional `pactbox-zk-wasm`. |
 | **Midnight** (`midnight`) | BLS12-381 (`255-bit Fr`) PLONK / ZKIR v3.2 | Impact VM ADTs (`HistoricMerkleTree`, `Set`, `Counter`, `Map`) | Lazily compiles and audits privacy/taint rules (`zk-taint-leak`, `zk-unbounded`, `target-incompatible`) in `zk.worker.ts`. |
 
-For **Chainweb Revolution EVM** (chains 20–24 on `evm-development` / `evm-testnet`, see [Revolution EVM](/chainweb/revolution-evm)), `playground/src/pact/evm-client.ts` lazily probes and loads the isolated `kda-pact-evm-wasm` bundle on demand (`createEvmWasmProvider`) or connects over JSON-RPC 2.0 to `pact devnet start --evm` (`createEvmHttpProvider`), exposing an EIP-1193 provider compatible with `viem`'s `custom(provider)` transport.
+For **Chainweb Revolution EVM** (chains 20–24 on `evm-development` / `evm-testnet`, see [Revolution EVM](/chainweb/revolution-evm)), `playground/src/pact/evm-client.ts` lazily probes and loads the isolated `pactbox-evm-wasm` bundle on demand (`createEvmWasmProvider`) or connects over JSON-RPC 2.0 to `pact devnet start --evm` (`createEvmHttpProvider`), exposing an EIP-1193 provider compatible with `viem`'s `custom(provider)` transport.
 
 ## Running the Playground Locally from Source
 
-From the `kadena-rs` repository root:
+From the `pactbox` repository root:
 
 ```bash
-# 1. Build @pact-toolbox/toolchain-wasm
+# 1. Build @pactbox/toolchain-wasm
 just wasm
 
 # 2. Install playground dependencies and start Vite dev server

@@ -5,7 +5,7 @@ description: "Complete schema, validation rules, default values, and secret-key 
 
 # Manifest Schema (`pact.toml`)
 
-`pact.toml` is the declarative manifest for Pact projects and reusable Pact packages, validated statically with exact line and column diagnostics by `kda-pact-project` (`crates/kda-pact-project/src/manifest.rs` and `decode.rs`).
+`pact.toml` is the declarative manifest for Pact projects and reusable Pact packages, validated statically with exact line and column diagnostics by `pactbox-project` (`crates/pactbox-project/src/manifest.rs` and `decode.rs`).
 
 A valid manifest MUST define `[project]`, `[package]`, or both. Unknown keys anywhere in the manifest are rejected immediately so typos never fail silently at deploy time.
 
@@ -124,7 +124,7 @@ Controls `pact codegen` TypeScript descriptor output.
 | --- | --- | --- | --- |
 | `out` | string | `"src/pact"` | Output directory relative to `pact.toml`. |
 | `modules` | `string[]` | `[]` | Additional dependency modules (`"module"` or `"namespace.module"`) to emit alongside the project's own modules. |
-| `runtime` | `"wasm"` \| `"node"` | `"wasm"` | Runtime package imported by generated code (`@pact-toolbox/wasm` or `@pact-toolbox/node`). |
+| `runtime` | `"wasm"` \| `"node"` | `"wasm"` | Runtime package imported by generated code (`@pactbox/wasm` or `@pactbox/node`). |
 
 ```toml
 [codegen]

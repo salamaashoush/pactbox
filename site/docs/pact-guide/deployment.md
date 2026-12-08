@@ -7,7 +7,7 @@ description: Deploy and upgrade Pact 5 contracts across multi-chain Chainweb net
 
 Deploying smart contracts across a multi-chain Chainweb network is unforgiving: a contract may need to land on 20 chains in dependency order, define a principal namespace before any keyset or module, avoid breaking downstream callers on upgrades, and recover cleanly if a network outage interrupts a run halfway through.
 
-`pact deploy` replaces ad-hoc shell scripts with a deterministic, crash-resumable **deploy engine** (`kda-pact-project`). Every run probes live chain state via `/local`, validates gas and upgrade safety before sending a single transaction, records every prepared command in an append-only journal before broadcast, and skips anything already in place.
+`pact deploy` replaces ad-hoc shell scripts with a deterministic, crash-resumable **deploy engine** (`pactbox-project`). Every run probes live chain state via `/local`, validates gas and upgrade safety before sending a single transaction, records every prepared command in an append-only journal before broadcast, and skips anything already in place.
 
 ## How the Deploy Engine Works
 

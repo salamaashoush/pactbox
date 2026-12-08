@@ -3,11 +3,11 @@ title: "General Builtins"
 description: "Core Pact 5 functions for lists, strings, objects, math, hashing, Base64, namespaces, defpacts, modules, and principals."
 ---
 
-<!-- Auto-generated from crates/kda-pact-repl/docs/builtins/General/ by site/scripts/generate-pact-reference.mjs. Do not edit by hand. -->
+<!-- Auto-generated from crates/pactbox-repl/docs/builtins/General/ by site/scripts/generate-pact-reference.mjs. Do not edit by hand. -->
 
 # General Builtins
 
-Core Pact 5 functions for lists, strings, objects, math, hashing, Base64, namespaces, defpacts, modules, and principals. Generated directly from `crates/kda-pact-repl/docs/builtins/General/` — the exact documentation embedded in `pact repl`, `pact doc`, and the Pact 5 language server.
+Core Pact 5 functions for lists, strings, objects, math, hashing, Base64, namespaces, defpacts, modules, and principals. Generated directly from `crates/pactbox-repl/docs/builtins/General/` — the exact documentation embedded in `pact repl`, `pact doc`, and the Pact 5 language server.
 
 > **65 documented functions** in this category. Run `pact doc <name>` in your terminal or hover any symbol in your editor to inspect the same reference inline.
 

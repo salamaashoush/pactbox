@@ -145,20 +145,20 @@ export const INSTALL_METHODS: readonly InstallMethod[] = [
   {
     id: 'scaffold',
     label: 'Scaffold App',
-    command: 'npx create-pact-toolbox-app my-app --template todo',
+    command: 'npx create-pactbox-app my-app --template todo',
     note: 'Generates contracts, .repl & Vitest tests, devnet wiring, and a React UI.',
   },
   {
     id: 'cargo',
     label: 'Cargo',
-    command: 'cargo install --path crates/kda-pact-cli',
+    command: 'cargo install --path crates/pactbox-cli',
     note: 'Builds the native Rust 2024 pact CLI directly from source.',
   },
   {
     id: 'sdk',
     label: 'TypeScript SDK',
     command:
-      'npm install @pact-toolbox/wasm @pact-toolbox/react @pact-toolbox/wallet',
+      'npm install @pactbox/wasm @pactbox/react @pactbox/wallet',
     note: '297 KB gzipped SIMD128 runtime, React hooks, and Shadow DOM wallet stack.',
   },
 ];
@@ -199,8 +199,8 @@ export const HERO_CODE_TABS: readonly HeroCodeTab[] = [
     filename: 'src/App.tsx',
     language: 'ts',
     code: `import { PactProvider, ConnectButton, useLocalRead, useSendTransaction }
-  from "@pact-toolbox/react";
-import { network, chains, onDeployed } from "virtual:pact-toolbox/network";
+  from "@pactbox/react";
+import { network, chains, onDeployed } from "virtual:pactbox/network";
 import { todos } from "./pact/todos";
 
 function TodoBoard() {
@@ -287,7 +287,7 @@ packages = ["marmalade-v2"]`,
 pact devnet start --evm --post-quantum
 
 # Or run a full production Chainweb node with embedded reth v2.11.0
-kda-chainweb-node run \\
+pactbox-chainweb-node run \\
   --chainweb-version evm-development \\
   --database-directory ./data/chainweb`,
     terminalCmd: 'pact devnet status',
@@ -376,13 +376,13 @@ pact deploy --network testnet    # journaled multi-chain deployment`,
     eyebrow: 'Surface 02 · Frontend & Testing',
     title: 'TypeScript & Wallet Stack',
     drawerTitle: 'Typed runtime, React hooks, Shadow DOM wallets, and bundlers.',
-    tagline: '@pact-toolbox/wasm, react, wallet-ui, unplugin, vitest, rstest',
+    tagline: '@pactbox/wasm, react, wallet-ui, unplugin, vitest, rstest',
     description:
       'Build web and Node.js dApps against the exact same Rust Pact 5 & crypto core compiled to SIMD128 WebAssembly. Pair zero-style-leak Shadow DOM wallet modals with live hot-redeploy bundler plugins.',
     highlights: [
       {
         title: '297 KB SIMD128 Runtime',
-        detail: '@pact-toolbox/wasm & @pact-toolbox/node share one Rust bindings API.',
+        detail: '@pactbox/wasm & @pactbox/node share one Rust bindings API.',
       },
       {
         title: 'Shadow DOM Wallet UI',
@@ -390,25 +390,25 @@ pact deploy --network testnet    # journaled multi-chain deployment`,
       },
       {
         title: '5 Bundler Integrations',
-        detail: 'Vite, Rsbuild (pluginPactToolbox), Next.js (withPactToolbox), Rspack, webpack.',
+        detail: 'Vite, Rsbuild (pluginPactbox), Next.js (withPactbox), Rspack, webpack.',
       },
       {
         title: 'Vitest & Rstest Runners',
         detail: 'Isolated chain fixtures and Pact-aware matchers for end-to-end JS suites.',
       },
     ],
-    cliCommand: 'npm install @pact-toolbox/wasm @pact-toolbox/react @pact-toolbox/wallet-ui',
+    cliCommand: 'npm install @pactbox/wasm @pactbox/react @pactbox/wallet-ui',
     filename: 'rsbuild.config.ts',
     language: 'ts',
     code: `import { defineConfig } from "@rsbuild/core";
 import { pluginReact } from "@rsbuild/plugin-react";
-import { pluginPactToolbox } from "@pact-toolbox/unplugin/rsbuild";
+import { pluginPactbox } from "@pactbox/unplugin/rsbuild";
 
 export default defineConfig({
   plugins: [
     pluginReact(),
-    // Auto-wires virtual:pact-toolbox/network, dev-wallet, and secret-leak scan
-    pluginPactToolbox(),
+    // Auto-wires virtual:pactbox/network, dev-wallet, and secret-leak scan
+    pluginPactbox(),
   ],
 });`,
     links: [
@@ -432,7 +432,7 @@ export default defineConfig({
       },
       {
         title: 'Dedicated Wasm Modules',
-        detail: 'kda-pact-toolchain-wasm, kda-pact-zk-wasm, kda-pact-evm-wasm, dev-wallet-wasm.',
+        detail: 'pactbox-toolchain-wasm, pactbox-zk-wasm, pactbox-evm-wasm, dev-wallet-wasm.',
       },
       {
         title: 'Worker-Isolated Signing',
@@ -448,11 +448,11 @@ export default defineConfig({
     language: 'toml',
     code: `# Browser Playground Wasm crates (compiled with wasm32 + simd128)
 [wasm_modules]
-runtime   = "kda-pact-runtime-wasm"     # 297 KB gzipped (< 300 KiB budget)
-toolchain = "kda-pact-toolchain-wasm"   # compiler, typechecker, LSP, codegen
-devwallet = "kda-pact-dev-wallet-wasm"  # Ed25519 + SLH-DSA worker signer
-zk        = "kda-pact-zk-wasm"          # BN254 Groth16 prover & verifier
-evm       = "kda-pact-evm-wasm"         # isolated browser EVM simulator`,
+runtime   = "pactbox-runtime-wasm"     # 297 KB gzipped (< 300 KiB budget)
+toolchain = "pactbox-toolchain-wasm"   # compiler, typechecker, LSP, codegen
+devwallet = "pactbox-dev-wallet-wasm"  # Ed25519 + SLH-DSA worker signer
+zk        = "pactbox-zk-wasm"          # BN254 Groth16 prover & verifier
+evm       = "pactbox-evm-wasm"         # isolated browser EVM simulator`,
     links: [
       { label: 'Browser Playground IDE', href: '/sdk/playground' },
       { label: 'Programmatic Toolchain API', href: '/sdk/toolchain-api' },
@@ -464,7 +464,7 @@ evm       = "kda-pact-evm-wasm"         # isolated browser EVM simulator`,
     eyebrow: 'Surface 04 · Consensus & Indexing',
     title: 'Chainweb Infrastructure',
     drawerTitle: 'Production multi-chain Pact + EVM nodes, GPU/Stratum miners, and GraphQL indexers.',
-    tagline: 'kda-chainweb-node, kda-chainweb-miner, kda-chainweb-indexer, reth v2.11.0',
+    tagline: 'pactbox-chainweb-node, pactbox-chainweb-miner, pactbox-chainweb-indexer, reth v2.11.0',
     description:
       'Operate validating mainnet01, testnet04, testnet06, and hybrid Pact + EVM networks with native Rust binaries. Backed by RocksDB 10.4.2 with Haskell SQLite snapshot import, GPU/Stratum mining, and a real-time GraphQL + REST indexer.',
     highlights: [
@@ -497,9 +497,9 @@ pact devnet time --advance 86400
 pact devnet revert "$SNAP"
 
 # Production stack binaries
-kda-chainweb-node run --chainweb-version mainnet01 --database-directory /var/lib/chainweb
-kda-chainweb-miner --node 127.0.0.1:1848 --worker gpu --public-key <pubkey>
-kda-chainweb-indexer --chainweb-version mainnet01 --node http://127.0.0.1:1848 \\
+pactbox-chainweb-node run --chainweb-version mainnet01 --database-directory /var/lib/chainweb
+pactbox-chainweb-miner --node 127.0.0.1:1848 --worker gpu --public-key <pubkey>
+pactbox-chainweb-indexer --chainweb-version mainnet01 --node http://127.0.0.1:1848 \\
   --indexer-database ./indexer.sqlite --service-port 3000`,
     links: [
       { label: 'Production Operator Runbook', href: '/chainweb/operators' },
@@ -515,8 +515,8 @@ export const PLAYGROUND_SHOWCASE_VIEWS: readonly PlaygroundShowcaseView[] = [
     label: 'Live dApp & Deploy',
     lightImage: '/screenshots/playground-preview-light.png',
     darkImage: '/screenshots/playground-preview-dark.png',
-    alt: 'kadena-rs Browser Playground showing the Todo List React + Vite live preview and multi-chain deploy plan',
-    windowTitle: 'playground.kadena-rs · Todo List (React + Vite)',
+    alt: 'PactBox Browser Playground showing the Todo List React + Vite live preview and multi-chain deploy plan',
+    windowTitle: 'playground.pactbox · Todo List (React + Vite)',
     statusBadge: 'WASM SIMD128 · 0 INSTALL',
     caption:
       'Live multi-chain deploy plan, real-time React dApp preview, and zero-drift starter parity running 100% in WebAssembly.',
@@ -526,8 +526,8 @@ export const PLAYGROUND_SHOWCASE_VIEWS: readonly PlaygroundShowcaseView[] = [
     label: 'Pact 5 Editor & REPL',
     lightImage: '/screenshots/playground-pact-repl-light.png',
     darkImage: '/screenshots/playground-pact-repl-dark.png',
-    alt: 'kadena-rs Browser Playground showing Monaco editor with Pact 5 LSP diagnostics and interactive REPL',
-    windowTitle: 'playground.kadena-rs · Monaco + Pact 5 LSP + REPL',
+    alt: 'PactBox Browser Playground showing Monaco editor with Pact 5 LSP diagnostics and interactive REPL',
+    windowTitle: 'playground.pactbox · Monaco + Pact 5 LSP + REPL',
     statusBadge: '10 CHAINS · 12 MODULES',
     caption:
       'In-browser Monaco editor with pact lsp diagnostics, hover docs from all 199 builtins, interactive REPL execution, and live gas & coverage analysis.',
@@ -537,8 +537,8 @@ export const PLAYGROUND_SHOWCASE_VIEWS: readonly PlaygroundShowcaseView[] = [
     label: 'Dev Wallet & Transactions',
     lightImage: '/screenshots/playground-wallet-light.png',
     darkImage: '/screenshots/playground-wallet-dark.png',
-    alt: 'kadena-rs Browser Playground showing Dev Wallet accounts and multi-chain transaction explorer',
-    windowTitle: 'playground.kadena-rs · Multi-Chain Transactions & Signer',
+    alt: 'PactBox Browser Playground showing Dev Wallet accounts and multi-chain transaction explorer',
+    windowTitle: 'playground.pactbox · Multi-Chain Transactions & Signer',
     statusBadge: '12 DEV ACCOUNTS · EIP-6963',
     caption:
       'Instant switching across pre-funded accounts (alice, bob, sender00–sender09), one-click faucet funding, and live transaction inspection across chains 0–9.',
@@ -724,9 +724,9 @@ export const SDK_STACK_TABS: readonly SdkLayerTab[] = [
     filename: 'client.ts',
     language: 'ts',
     summary:
-      'Single Rust bindings API compiled to WebAssembly (@pact-toolbox/wasm) and native N-API (@pact-toolbox/node). Builds, hashes, signs Ed25519, and verifies Ed25519 + SLH-DSA commands with zero runtime drift.',
+      'Single Rust bindings API compiled to WebAssembly (@pactbox/wasm) and native N-API (@pactbox/node). Builds, hashes, signs Ed25519, and verifies Ed25519 + SLH-DSA commands with zero runtime drift.',
     code: `import { createClient, network, Transaction, capability }
-  from "@pact-toolbox/wasm";
+  from "@pactbox/wasm";
 
 const net = network("mainnet01", { url: "https://api.chainweb-community.org" });
 const client = createClient(net);
@@ -738,7 +738,7 @@ const tx = Transaction.exec('(coin.get-balance "alice")')
 const res = await client.local(tx.build(net));
 if (res.result.status === "success") console.log("Balance:", res.result.data);`,
     footerNote:
-      'Ed25519 signing + SLH-DSA verify in WASM · SLH-DSA signing in @pact-toolbox/node & dev-wallet',
+      'Ed25519 signing + SLH-DSA verify in WASM · SLH-DSA signing in @pactbox/node & dev-wallet',
     docLabel: 'Runtime SDK Guide',
     docHref: '/sdk/runtime',
   },
@@ -751,8 +751,8 @@ if (res.result.status === "success") console.log("Balance:", res.result.data);`,
     summary:
       'Declarative React 19 provider and hooks backed by useSyncExternalStore. Mutations and hot-redeploy events automatically increment chainRevision to refresh useBalance and useLocalRead queries.',
     code: `import { useAccount, useBalance, useSendTransaction, ConnectButton }
-  from "@pact-toolbox/react";
-import { Transaction, capability } from "@pact-toolbox/wasm";
+  from "@pactbox/react";
+import { Transaction, capability } from "@pactbox/wasm";
 
 export function TransferCard() {
   const { address, publicKey } = useAccount();
@@ -781,12 +781,12 @@ export function TransferCard() {
     language: 'ts',
     summary:
       'Zero-CSS-leak Shadow DOM modal and button components with 6 built-in theme presets (default, midnight, kadena, emerald, violet, minimal) and adapters for Ecko, Chainweaver, WalletConnect, Magic, and Dev Wallet.',
-    code: `import { eckoWallet } from "@pact-toolbox/wallet-ecko";
-import { chainweaverWallet } from "@pact-toolbox/wallet-chainweaver";
-import { walletConnectWallet } from "@pact-toolbox/wallet-walletconnect";
-import { magicWallet } from "@pact-toolbox/wallet-magic";
-import { devWalletAdapter } from "@pact-toolbox/wallet-dev";
-import type { DevWallet } from "@pact-toolbox/dev-wallet";
+    code: `import { eckoWallet } from "@pactbox/wallet-ecko";
+import { chainweaverWallet } from "@pactbox/wallet-chainweaver";
+import { walletConnectWallet } from "@pactbox/wallet-walletconnect";
+import { magicWallet } from "@pactbox/wallet-magic";
+import { devWalletAdapter } from "@pactbox/wallet-dev";
+import type { DevWallet } from "@pactbox/dev-wallet";
 
 export const createWallets = (devWallet: DevWallet) => [
   eckoWallet(),
@@ -806,18 +806,18 @@ export const createWallets = (devWallet: DevWallet) => [
     filename: 'bundlers.ts',
     language: 'ts',
     summary:
-      'Drop-in plugins for Vite, Rsbuild, Next.js (Turbopack + webpack), Rspack, and webpack. Auto-spawns pact dev, exposes virtual:pact-toolbox/network, hot-redeploys contracts, and scans production builds to block dev secret leaks.',
-    code: `// Vite / Rspack / webpack -> pactToolbox()
-import { pactToolbox } from "@pact-toolbox/unplugin/vite";
+      'Drop-in plugins for Vite, Rsbuild, Next.js (Turbopack + webpack), Rspack, and webpack. Auto-spawns pact dev, exposes virtual:pactbox/network, hot-redeploys contracts, and scans production builds to block dev secret leaks.',
+    code: `// Vite / Rspack / webpack -> pactbox()
+import { pactbox } from "@pactbox/unplugin/vite";
 
-// Rsbuild -> pluginPactToolbox()
-import { pluginPactToolbox } from "@pact-toolbox/unplugin/rsbuild";
+// Rsbuild -> pluginPactbox()
+import { pluginPactbox } from "@pactbox/unplugin/rsbuild";
 
-// Next.js (Turbopack + webpack) -> withPactToolbox()
-import { withPactToolbox } from "@pact-toolbox/unplugin/next";
+// Next.js (Turbopack + webpack) -> withPactbox()
+import { withPactbox } from "@pactbox/unplugin/next";
 
-export default withPactToolbox({ reactStrictMode: true });`,
-    footerNote: 'Supported: Vite · Rsbuild (pluginPactToolbox) · Next.js · Rspack · webpack',
+export default withPactbox({ reactStrictMode: true });`,
+    footerNote: 'Supported: Vite · Rsbuild (pluginPactbox) · Next.js · Rspack · webpack',
     docLabel: 'Bundler Plugins Guide',
     docHref: '/sdk/bundlers',
   },
@@ -828,8 +828,8 @@ export default withPactToolbox({ reactStrictMode: true });`,
     filename: 'escrow.test.ts',
     language: 'ts',
     summary:
-      'First-class JavaScript test harnesses for Vitest (@pact-toolbox/vitest) and Rstest (@pact-toolbox/rstest) with cached snapshot fixtures and Pact-aware assertion matchers.',
-    code: `import { describe, test, expect, defineFixture } from "@pact-toolbox/vitest";
+      'First-class JavaScript test harnesses for Vitest (@pactbox/vitest) and Rstest (@pactbox/rstest) with cached snapshot fixtures and Pact-aware assertion matchers.',
+    code: `import { describe, test, expect, defineFixture } from "@pactbox/vitest";
 import { escrow } from "../src/pact/index.js";
 
 const escrowFixture = defineFixture("escrow", async ({ client, accounts }) => {
@@ -847,7 +847,7 @@ describe("escrow defpact", () => {
     expect(res).toEmit(escrow.event.ESCROW_RELEASED);
   });
 });`,
-    footerNote: 'Works identically with @pact-toolbox/vitest and @pact-toolbox/rstest',
+    footerNote: 'Works identically with @pactbox/vitest and @pactbox/rstest',
     docLabel: 'JS Test Runners Guide',
     docHref: '/sdk/testing-sdk',
   },
@@ -989,7 +989,7 @@ export const PARITY_GUARANTEES: readonly ParityGuarantee[] = [
 export const CHAINWEB_CARDS: readonly ChainwebCard[] = [
   {
     id: 'node',
-    binary: 'kda-chainweb-node',
+    binary: 'pactbox-chainweb-node',
     badge: 'RocksDB 10.4.2',
     title: 'Multi-Chain Validating Node',
     summary:
@@ -1001,13 +1001,13 @@ export const CHAINWEB_CARDS: readonly ChainwebCard[] = [
       'P2P & Service REST parity with 3.2.1',
     ],
     command:
-      'kda-chainweb-node run --chainweb-version mainnet01 --database-directory /var/lib/chainweb',
+      'pactbox-chainweb-node run --chainweb-version mainnet01 --database-directory /var/lib/chainweb',
     href: '/chainweb/node',
     linkLabel: 'Node Operations Guide',
   },
   {
     id: 'hybrid-evm',
-    binary: 'kda-chainweb-reth',
+    binary: 'pactbox-chainweb-reth',
     badge: 'Pact + EVM · reth v2.11.0',
     title: 'Hybrid Pact & EVM Execution',
     summary:
@@ -1024,7 +1024,7 @@ export const CHAINWEB_CARDS: readonly ChainwebCard[] = [
   },
   {
     id: 'miner',
-    binary: 'kda-chainweb-miner',
+    binary: 'pactbox-chainweb-miner',
     badge: 'CPU · WGSL GPU · Stratum',
     title: 'High-Throughput Miner',
     summary:
@@ -1036,13 +1036,13 @@ export const CHAINWEB_CARDS: readonly ChainwebCard[] = [
       'Direct Chainweb mining work/solve wire API',
     ],
     command:
-      'kda-chainweb-miner --node 127.0.0.1:1848 --worker gpu --public-key <pubkey>',
+      'pactbox-chainweb-miner --node 127.0.0.1:1848 --worker gpu --public-key <pubkey>',
     href: '/chainweb/miner',
     linkLabel: 'Miner Configuration',
   },
   {
     id: 'indexer',
-    binary: 'kda-chainweb-indexer',
+    binary: 'pactbox-chainweb-indexer',
     badge: 'GraphQL + REST · FTS5',
     title: 'Canonical GraphQL Indexer',
     summary:
@@ -1054,7 +1054,7 @@ export const CHAINWEB_CARDS: readonly ChainwebCard[] = [
       'Circulating supply & genesis release tracking',
     ],
     command:
-      'kda-chainweb-indexer --chainweb-version mainnet01 --node http://127.0.0.1:1848 --indexer-database ./indexer.sqlite --service-port 3000',
+      'pactbox-chainweb-indexer --chainweb-version mainnet01 --node http://127.0.0.1:1848 --indexer-database ./indexer.sqlite --service-port 3000',
     href: '/chainweb/indexer',
     linkLabel: 'Indexer & GraphQL API',
   },

@@ -5,7 +5,7 @@ description: "Index canonical Chainweb blocks into SQLite WAL + FTS5 and serve t
 
 # Chainweb Indexer
 
-`kda-chainweb-indexer` indexes the canonical Chainweb blockchain into a single embedded SQLite database (WAL mode + FTS5 trigram full-text search) with zero external database dependencies like Postgres. It serves the **Kadena GraphQL API** (queries and commit-driven WebSocket subscriptions on `/graphql`) and optionally **chainweb-data REST endpoints** (`/txs/...`, `/stats`), plus Prometheus metrics on `/metrics`.
+`pactbox-chainweb-indexer` indexes the canonical Chainweb blockchain into a single embedded SQLite database (WAL mode + FTS5 trigram full-text search) with zero external database dependencies like Postgres. It serves the **Kadena GraphQL API** (queries and commit-driven WebSocket subscriptions on `/graphql`) and optionally **chainweb-data REST endpoints** (`/txs/...`, `/stats`), plus Prometheus metrics on `/metrics`.
 
 ## Deployment Modes
 
@@ -13,8 +13,8 @@ Run the exact same indexer engine in four ways:
 
 | Mode | Command / Config | Source |
 | --- | --- | --- |
-| **Standalone binary** | `kda-chainweb-indexer --chainweb-version mainnet01 --node http://127.0.0.1:1848 --indexer-database index.sqlite` | Polls a remote node's Service REST API (`RemoteSource`). |
-| **Embedded in `kda-chainweb-node`** | `kda-chainweb-node run --enable-indexer --enable-indexer-rest` (or `chainweb.indexer.enabled: true`) | Reads the node's in-process `Backend` directly with zero HTTP hops (`BackendSource`). |
+| **Standalone binary** | `pactbox-chainweb-indexer --chainweb-version mainnet01 --node http://127.0.0.1:1848 --indexer-database index.sqlite` | Polls a remote node's Service REST API (`RemoteSource`). |
+| **Embedded in `pactbox-chainweb-node`** | `pactbox-chainweb-node run --enable-indexer --enable-indexer-rest` (or `chainweb.indexer.enabled: true`) | Reads the node's in-process `Backend` directly with zero HTTP hops (`BackendSource`). |
 | **Local devnet (`pact devnet`)** | `pact devnet start` (enabled by default; disable with `--no-indexer`) | In-process `BackendSource` served alongside the devnet REST API on port `1848`. |
 | **Project dev loop / `pact server`** | `[networks.local] indexer = true` in `pact.toml`, or `pact server --chains --indexer index.sqlite` | In-process `BackendSource` served on the same port. |
 
@@ -49,7 +49,7 @@ Every connection configures `PRAGMA foreign_keys = ON` and `PRAGMA busy_timeout 
 ## Standalone CLI Flags
 
 ```bash
-kda-chainweb-indexer \
+pactbox-chainweb-indexer \
   --chainweb-version mainnet01 \
   --node http://127.0.0.1:1848 \
   --indexer-database /var/lib/kda-indexer/mainnet01.sqlite \
@@ -124,7 +124,7 @@ query RecentTransfers {
 
 ## Opt-In `chainweb-data` REST Endpoints
 
-Pass `--enable-indexer-rest` (standalone or in `kda-chainweb-node`) to mount the six `chainweb-data` REST endpoints over the same SQLite index:
+Pass `--enable-indexer-rest` (standalone or in `pactbox-chainweb-node`) to mount the six `chainweb-data` REST endpoints over the same SQLite index:
 
 | Endpoint | Query Parameters | Purpose |
 | --- | --- | --- |
@@ -143,14 +143,14 @@ Responses match `chainweb-data`'s JSON conventions: aeson-sorted keys, `<coinbas
 
 ## Circulating Supply Calculation
 
-Both GraphQL `networkInfo.coinsInCirculation` and REST `GET /stats` compute circulating KDA deterministically in exact `kda-pact-num` decimal arithmetic:
+Both GraphQL `networkInfo.coinsInCirculation` and REST `GET /stats` compute circulating KDA deterministically in exact `pactbox-num` decimal arithmetic:
 
-1. **Miner rewards**: For every indexed chain from `genesis_height + 1` to its indexed head, sums exact per-height miner rewards across all historical chain-graph transitions (for example the 10-chain to 20-chain transition on `mainnet01` and `testnet04`) using `kda_chainweb_pact::rewards_between`.
-2. **Genesis allocations**: Adds all genesis allocation releases from `kda-chainweb-genesis` whose release timestamp is at or before the latest indexed block time (or sums indexed genesis mints for networks without a release schedule).
+1. **Miner rewards**: For every indexed chain from `genesis_height + 1` to its indexed head, sums exact per-height miner rewards across all historical chain-graph transitions (for example the 10-chain to 20-chain transition on `mainnet01` and `testnet04`) using `pactbox_chainweb_pact::rewards_between`.
+2. **Genesis allocations**: Adds all genesis allocation releases from `pactbox-chainweb-genesis` whose release timestamp is at or before the latest indexed block time (or sums indexed genesis mints for networks without a release schedule).
 
 ## Prometheus Metrics (`GET /metrics`)
 
-Standalone `kda-chainweb-indexer` serves Prometheus 0.0.4 metrics on `GET http://<service-interface>:<service-port>/metrics`:
+Standalone `pactbox-chainweb-indexer` serves Prometheus 0.0.4 metrics on `GET http://<service-interface>:<service-port>/metrics`:
 
 | Metric Name | Type | Labels | Description |
 | --- | --- | --- | --- |
@@ -166,6 +166,6 @@ Standalone `kda-chainweb-indexer` serves Prometheus 0.0.4 metrics on `GET http:/
 
 ## Related Guides
 
-- [Chainweb Node & Operations](/chainweb/node) — Enable `--enable-indexer` directly inside `kda-chainweb-node`.
+- [Chainweb Node & Operations](/chainweb/node) — Enable `--enable-indexer` directly inside `pactbox-chainweb-node`.
 - [Manifest Schema (`pact.toml`)](/reference/manifest) — Enable `indexer = true` on local project networks.
 - [CLI Reference](/reference/cli) — Use `pact devnet start` and `pact server --chains --indexer`.

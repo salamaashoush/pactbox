@@ -3,11 +3,11 @@ title: "SPV Builtins"
 description: "Cross-chain Simple Payment Verification (`verify-spv`) for bridging state across Chainweb chains."
 ---
 
-<!-- Auto-generated from crates/kda-pact-repl/docs/builtins/SPV/ by site/scripts/generate-pact-reference.mjs. Do not edit by hand. -->
+<!-- Auto-generated from crates/pactbox-repl/docs/builtins/SPV/ by site/scripts/generate-pact-reference.mjs. Do not edit by hand. -->
 
 # SPV Builtins
 
-Cross-chain Simple Payment Verification (`verify-spv`) for bridging state across Chainweb chains. Generated directly from `crates/kda-pact-repl/docs/builtins/SPV/` — the exact documentation embedded in `pact repl`, `pact doc`, and the Pact 5 language server.
+Cross-chain Simple Payment Verification (`verify-spv`) for bridging state across Chainweb chains. Generated directly from `crates/pactbox-repl/docs/builtins/SPV/` — the exact documentation embedded in `pact repl`, `pact doc`, and the Pact 5 language server.
 
 > **1 documented functions** in this category. Run `pact doc <name>` in your terminal or hover any symbol in your editor to inspect the same reference inline.
 

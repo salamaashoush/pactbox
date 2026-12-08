@@ -5,7 +5,7 @@ description: "Complete command and flag reference for all 30 pact CLI subcommand
 
 # CLI Reference (`pact` & `pactup`)
 
-This reference documents every subcommand and flag implemented in `pact` (`crates/kda-pact-cli`) and `pactup` (`crates/kda-pactup`). For Chainweb infrastructure binaries, see [Chainweb Node](/chainweb/node), [Chainweb Miner](/chainweb/miner), and [Chainweb Indexer](/chainweb/indexer).
+This reference documents every subcommand and flag implemented in `pact` (`crates/pactbox-cli`) and `pactup` (`crates/pactbox-up`). For Chainweb infrastructure binaries, see [Chainweb Node](/chainweb/node), [Chainweb Miner](/chainweb/miner), and [Chainweb Indexer](/chainweb/indexer).
 
 ## `pact` Overview (30 Subcommands)
 
@@ -413,13 +413,13 @@ pact lsp
 
 ## `pactup` Reference (13 Subcommands)
 
-`pactup` installs, verifies (`SHA256SUMS`), and switches release versions of `pact`, `chainweb-node`, and `kda-chainweb-miner`.
+`pactup` installs, verifies (`SHA256SUMS`), and switches release versions of `pact`, `chainweb-node`, and `pactbox-chainweb-miner`.
 
 ### Global Flag
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--tool <TOOL>` | `pact` | Managed binary: `pact`, `chainweb-node`, or `kda-chainweb-miner`. |
+| `--tool <TOOL>` | `pact` | Managed binary: `pact`, `chainweb-node`, or `pactbox-chainweb-miner`. |
 
 ### All 13 `pactup` Subcommands
 
@@ -440,7 +440,7 @@ pact lsp
 | `completions` | `pactup completions <SHELL>` | Print shell completion definitions. |
 
 ```bash
-# Example: install and activate kda-chainweb-node alongside pact
+# Example: install and activate pactbox-chainweb-node alongside pact
 pactup install latest
 pactup --tool chainweb-node install latest
 eval "$(pactup env --use-on-cd)"

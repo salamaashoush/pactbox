@@ -1,23 +1,23 @@
 ---
 title: Installation & Editor Setup
-description: Install pact and Chainweb binaries with pactup, scaffold via npx create-pact-toolbox-app, build from source with Cargo, configure Z3/cvc5 for formal verification, and set up VS Code or Zed with pact lsp.
+description: Install pact and Chainweb binaries with pactup, scaffold via npx create-pactbox-app, build from source with Cargo, configure Z3/cvc5 for formal verification, and set up VS Code or Zed with pact lsp.
 ---
 
 # Installation & Editor Setup
 
-You can adopt `kadena-rs` through three installation paths depending on your workflow:
+You can adopt PactBox through three installation paths depending on your workflow:
 
-1. **`pactup`** — the official Rust version manager for `pact`, `chainweb-node`, and `kda-chainweb-miner` (recommended for contract and node developers).
-2. **`npx create-pact-toolbox-app`** — zero-global-install scaffolding for JavaScript and TypeScript teams (bundles the native toolchain via `@pact-toolbox/toolchain`).
+1. **`pactup`** — the official Rust version manager for `pact`, `chainweb-node`, and `pactbox-chainweb-miner` (recommended for contract and node developers).
+2. **`npx create-pactbox-app`** — zero-global-install scaffolding for JavaScript and TypeScript teams (bundles the native toolchain via `@pactbox/toolchain`).
 3. **Cargo from source** — for contributors or custom feature flags such as embedded `reth` EVM execution.
 
 ## Option 1: Install with `pactup` (Recommended)
 
-`pactup` downloads prebuilt release archives from GitHub (`salamaashoush/kadena-rs`), verifies every download against `SHA256SUMS`, and manages side-by-side versions for three tools via `--tool`:
+`pactup` downloads prebuilt release archives from GitHub (`salamaashoush/pactbox`), verifies every download against `SHA256SUMS`, and manages side-by-side versions for three tools via `--tool`:
 
 - `pact` (default)
 - `chainweb-node`
-- `kda-chainweb-miner` (alias: `chainweb-miner`)
+- `pactbox-chainweb-miner` (alias: `chainweb-miner`)
 
 Prebuilt binaries are published for five targets:
 
@@ -31,7 +31,7 @@ Prebuilt binaries are published for five targets:
 
 ### Install `pactup` and `pact`
 
-Once `pactup` is on your `PATH` (either from a GitHub release archive or built via `cargo install --path crates/kda-pactup`), install the latest `pact` release and wire your shell environment:
+Once `pactup` is on your `PATH` (either from a GitHub release archive or built via `cargo install --path crates/pactbox-up`), install the latest `pact` release and wire your shell environment:
 
 ```bash
 # Install the latest stable pact release (sets it as default on first install)
@@ -70,7 +70,7 @@ You can also generate shell tab-completions with `pactup completions <bash|zsh|f
 | `pactup ls` / `pactup ls-remote` | List locally installed versions and aliases, or available GitHub releases. |
 | `pactup current` / `pactup which` | Print the active version or its resolved binary path. |
 | `pactup exec [--using <ver>] -- <args>` | Run a specific version without changing the global active version. |
-| `pactup --tool chainweb-node install latest` | Manage `chainweb-node` or `kda-chainweb-miner` with the same subcommands. |
+| `pactup --tool chainweb-node install latest` | Manage `chainweb-node` or `pactbox-chainweb-miner` with the same subcommands. |
 | `pactup uninstall <version>` | Remove an installed version from the local store. |
 
 ### Project Version Pinning & Discovery Order
@@ -94,7 +94,7 @@ When you run `pactup install`, `pactup use`, `pactup exec`, or `cd` into a direc
    ```
 
 :::warning Rust Toolchain Versions Only (No Legacy Haskell Pact 4.x / 5.x)
-`pactup` intentionally rejects major versions `4` and `5` (such as `4.13.0` or `5.4.1`) with an explicit error. Those version numbers belong to legacy Haskell Pact binaries; `kadena-rs` uses its own semantic version line (starting at `0.1.0`, while targeting Pact 5 semantics). If you specifically need archived Haskell binaries, use the archived `kadena-community/pactup`.
+`pactup` intentionally rejects major versions `4` and `5` (such as `4.13.0` or `5.4.1`) with an explicit error. Those version numbers belong to legacy Haskell Pact binaries; PactBox uses its own semantic version line (starting at `0.1.0`, while targeting Pact 5 semantics). If you specifically need archived Haskell binaries, use the archived `kadena-community/pactup`.
 :::
 
 ## Option 2: Zero-Install JS/TS Scaffolding
@@ -102,34 +102,34 @@ When you run `pactup install`, `pactup use`, `pactup exec`, or `cd` into a direc
 If you already have Node.js (or Bun/pnpm/Yarn) and want to create a full-stack dApp immediately without installing global binaries, run:
 
 ```bash
-npx create-pact-toolbox-app my-todo
+npx create-pactbox-app my-todo
 # or with Bun / pnpm:
-bunx create-pact-toolbox-app my-todo
-pnpm dlx create-pact-toolbox-app my-todo
+bunx create-pactbox-app my-todo
+pnpm dlx create-pactbox-app my-todo
 ```
 
-`create-pact-toolbox-app` delegates directly to `pact new` inside `@pact-toolbox/toolchain` (which ships native Node bindings for the Rust CLI) and defaults to `--app`. It accepts every `pact new` flag (`--template`, `--framework`, `--bundler`, `--test`, `--pm`, `--contracts`, `--no-install`, `--no-git`, `--force`, `-y`/`--yes`).
+`create-pactbox-app` delegates directly to `pact new` inside `@pactbox/toolchain` (which ships native Node bindings for the Rust CLI) and defaults to `--app`. It accepts every `pact new` flag (`--template`, `--framework`, `--bundler`, `--test`, `--pm`, `--contracts`, `--no-install`, `--no-git`, `--force`, `-y`/`--yes`).
 
 ## Option 3: Build from Source with Cargo
 
 Building from source requires **Rust 1.97.0 or newer** (`rust-version = "1.97.0"`, Rust 2024 edition).
 
 ```bash
-git clone https://github.com/salamaashoush/kadena-rs.git
-cd kadena-rs
+git clone https://github.com/salamaashoush/pactbox.git
+cd pactbox
 
 # Install the `pact` CLI (includes REPL, test runner, formatter, verifier, devnet, LSP)
-cargo install --path crates/kda-pact-cli
+cargo install --path crates/pactbox-cli
 
 # Optionally install pactup, the Chainweb node, miner, and indexer
-cargo install --path crates/kda-pactup
-cargo install --path crates/kda-chainweb-node
-cargo install --path crates/kda-chainweb-miner
-cargo install --path crates/kda-chainweb-indexer
+cargo install --path crates/pactbox-up
+cargo install --path crates/pactbox-chainweb-node
+cargo install --path crates/pactbox-chainweb-miner
+cargo install --path crates/pactbox-chainweb-indexer
 ```
 
 :::tip Browser WASM Packages Require WebAssembly SIMD128
-Every `wasm32` build in `kadena-rs` enables `simd128` (configured in `.cargo/config.toml`), which halves SHA-256 cost for post-quantum SLH-DSA in the browser. All evergreen browsers (Chrome, Firefox, Edge, Safari 16.4+) support WebAssembly SIMD.
+Every `wasm32` build in PactBox enables `simd128` (configured in `.cargo/config.toml`), which halves SHA-256 cost for post-quantum SLH-DSA in the browser. All evergreen browsers (Chrome, Firefox, Edge, Safari 16.4+) support WebAssembly SIMD.
 :::
 
 ## Optional: SMT Solvers for Formal Verification (`pact verify`)
