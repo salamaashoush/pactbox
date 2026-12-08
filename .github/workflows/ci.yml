@@ -73,6 +73,7 @@ jobs:
             packages/runtime/dist/wasm \
             packages/test/dist \
             packages/toolchain/dist/wasm \
+            packages/unplugin/dist \
             packages/wallet/dist \
             packages/wallet-chainweaver/dist \
             packages/wallet-dev/dist \

@@ -1,8 +1,8 @@
-import { blueTheme, neutralTheme } from "@barqjs/arc";
+import { emeraldTheme, neutralTheme } from "@barqjs/arc";
 
 /** An editor's chrome: the IDE scale, whose corners are its own. */
 export const THEME = {
   base: neutralTheme,
-  accent: blueTheme,
+  accent: emeraldTheme,
   scale: "ide",
 } as const;

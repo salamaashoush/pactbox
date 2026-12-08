@@ -22,7 +22,7 @@ it). Read `docs/architecture.md` first, then "Where the work stands" below.
   The reference binary is
   `../kadena-refs/bin/pact-5.4.1/pact` (needs `brew install mpfr`).
 - The moonproof crates resolve from crates.io (`0.3.0`) and `@barqjs/*`
-  from npm (`0.2.0-next.5`); no sibling checkouts are required.
+  from npm (`0.2.0-next.6`); no sibling checkouts are required.
 - `just ready` is the gate. `just conformance` runs the differential tests
   against the reference binary.
 - No `HashMap` iteration, floats, or platform-sized integers on a consensus

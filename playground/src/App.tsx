@@ -59,13 +59,11 @@ import { persisted } from "@barqjs/primitives/storage";
 
 function PactMark() {
   return (
-    <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+    <svg width="15" height="15" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+      <rect x="8.5" y="6.5" width="4.4" height="19" rx="1.4" fill="currentColor" />
       <path
-        d="M3.5 2.5v11M3.5 8l5.5-5.5M6.2 5.3L12.5 13.5"
-        stroke="currentColor"
-        stroke-width="2"
-        stroke-linecap="round"
-        stroke-linejoin="round"
+        d="M12.9 6.5H19.4C22.4 6.5 24.6 8.6 24.6 11.6V13.3C24.6 16.3 22.4 18.4 19.4 18.4H12.9V14.5H18.9C20 14.5 20.7 13.8 20.7 12.8V12.1C20.7 11.1 20 10.4 18.9 10.4H12.9V6.5Z"
+        fill="currentColor"
       />
     </svg>
   );
@@ -88,6 +86,8 @@ function Playground() {
   const [fundAccount, setFundAccount] = createSignal<string | undefined>();
   // Assigned once the playground exists; the playground calls into it only after.
   let pact: PactDomain;
+  let tsService: ReturnType<typeof serveTypeScript> | undefined;
+  const pendingDecls: Record<string, string> = {};
   const playground = createPlayground({
     id: "pact-playground",
     root: ROOT_URI,
@@ -201,6 +201,7 @@ function Playground() {
     ],
     preview: {
       origin: PREVIEW_ORIGIN,
+      wasmURL: `${import.meta.env.BASE_URL}esbuild.wasm`,
       present: (files) => appEntryOf(files.files()) !== undefined,
       adapter: pactPreviewAdapter(
         {
@@ -216,14 +217,23 @@ function Playground() {
         PREVIEW_ORIGIN,
       ),
       npm: async () => ({ packages: await pactboxPackages() }),
+      onDeclarations: (decls) => {
+        if (tsService !== undefined) tsService.addDeclarations(decls);
+        else Object.assign(pendingDecls, decls);
+      },
+    },
+    terminal: {
+      label: "Terminal",
+      content: () => <TerminalPanel fs={playground.fs} pact={pact} />,
     },
     settings,
     onOpen: (project) => pact.opened(project),
   });
   pact = pactDomain(playground, settings, target);
   const { fs } = playground;
-  const stopTypeScript = serveTypeScript(fs);
-  onCleanup(stopTypeScript);
+  tsService = serveTypeScript(fs);
+  if (Object.keys(pendingDecls).length > 0) tsService.addDeclarations(pendingDecls);
+  onCleanup(() => tsService?.dispose());
   const client = playground.client as MonacoLanguageClient;
 
   const views: readonly WorkbenchView[] = [
@@ -316,12 +326,6 @@ function Playground() {
 
   function panels(): WorkbenchPanel[] {
     return [
-      {
-        id: "terminal",
-        label: "Terminal",
-        keys: "ctrl+`",
-        content: () => <TerminalPanel fs={fs} pact={pact} />,
-      },
       {
         id: "transactions",
         label: "Transactions",
