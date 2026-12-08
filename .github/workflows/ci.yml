@@ -24,8 +24,15 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Install Z3 and clang for verifier and RocksDB
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends z3 clang libclang-dev
+      - name: Install Z3 5.4.1 and clang for verifier and RocksDB
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends clang libclang-dev unzip
+          curl -fsSL https://github.com/Z3Prover/z3/releases/download/z3-5.4.1/z3-5.4.1-x64-glibc-2.39.zip -o /tmp/z3.zip
+          unzip -q /tmp/z3.zip -d /tmp/z3
+          Z3_BIN=$(find /tmp/z3 -path '*/bin/z3' -type f | head -n1)
+          sudo install -m 755 "$Z3_BIN" /usr/local/bin/z3
+          rm -rf /tmp/z3 /tmp/z3.zip
+          z3 --version
       - name: Check formatting
         run: cargo fmt --check
       - name: Run clippy
