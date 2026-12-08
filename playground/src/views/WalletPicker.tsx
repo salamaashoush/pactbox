@@ -63,8 +63,8 @@ interface SwitcherAccount {
   open: boolean;
 }
 
-const short = (account: string): string =>
-  account.length > 20 ? `${account.slice(0, 10)}…${account.slice(-6)}` : account;
+const short = (account: string | undefined): string =>
+  !account ? "" : account.length > 20 ? `${account.slice(0, 10)}…${account.slice(-6)}` : account;
 
 function Kda(props: { readonly value: string }) {
   return (
@@ -118,7 +118,7 @@ export function WalletPicker(props: WalletPickerProps) {
       : records().map((r) => ({
           name: r.name,
           public: r.public,
-          account: r.account,
+          account: r.account ?? (r.public ? `k:${r.public}` : r.name),
           dev: false,
           open: unlocked.has(r.public),
         }));

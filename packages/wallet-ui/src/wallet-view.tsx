@@ -153,10 +153,12 @@ function shortTime(ms: number): string {
   }
 }
 
-const short = (account: string): string =>
-  account.length > 20
-    ? `${account.slice(0, 10)}…${account.slice(-6)}`
-    : account;
+const short = (account: string | undefined): string =>
+  !account
+    ? ""
+    : account.length > 20
+      ? `${account.slice(0, 10)}…${account.slice(-6)}`
+      : account;
 
 /** A balance in a few characters, the exact one on hover. */
 function Kda(props: { readonly value: string | null | undefined }) {
@@ -213,9 +215,9 @@ export function WalletView(props: WalletViewProps) {
     const own = records().map((r) => ({
       name: r.name,
       public: r.public,
-      keysetKey: r.keysetKey,
-      scheme: r.scheme,
-      account: r.account,
+      keysetKey: r.keysetKey ?? r.public,
+      scheme: r.scheme ?? "ED25519",
+      account: r.account ?? (r.public ? `k:${r.public}` : r.name),
       dev: false,
       open: open.has(r.public),
     }));
@@ -757,6 +759,22 @@ export function WalletView(props: WalletViewProps) {
           </Show>
         }
       >
+        <Show when={ownRows().length === 0 && devRows().length === 0}>
+          <PaneSection title="Wallet keys" count={0} hideZeroCount={false}>
+            <EmptyState
+              placement="section"
+              heading="No keys yet"
+              description="Create or import a key to sign transactions."
+              actions={
+                <Button size="xs" variant="outline" onPress={() => setCreating(true)}>
+                  <Plus aria-hidden="true" />
+                  New key
+                </Button>
+              }
+            />
+          </PaneSection>
+        </Show>
+
         <Show when={ownRows().length > 0}>
           <PaneSection title="Wallet keys" count={ownRows().length} bodyPadding="flush">
             <For each={ownRows()}>{(r) => renderAccountRow(r)}</For>
