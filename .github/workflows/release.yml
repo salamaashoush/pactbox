@@ -191,11 +191,14 @@ jobs:
           just test-packages-check
           just unplugin-check
       - name: Publish packages to npm when NPM_TOKEN is configured
-        if: ${{ secrets.NPM_TOKEN != '' }}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "NPM_TOKEN is not configured; skipping npm publish."
+            exit 0
+          fi
           for dir in \
             packages/runtime/dist/wasm \
             packages/runtime/dist/node \
