@@ -145,8 +145,9 @@ fn test_runs_the_tests_a_name_or_line_selects() {
 
   let line = run(&["test", "t.repl:6"], &dir).unwrap();
   assert!(line.status.success());
+  // Tests taking >= 1 ms append ` (N ms)` after the name; match the prefix.
   assert!(
-    text(&line.stdout).contains("  hello-salama (line 5)\n    PASS  should greet salama\n"),
+    text(&line.stdout).contains("  hello-salama (line 5)\n    PASS  should greet salama"),
     "{}",
     text(&line.stdout)
   );
