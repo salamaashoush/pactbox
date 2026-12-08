@@ -3,12 +3,14 @@
 // behind `#native`, its native module and its manifest, all at the
 // workspace's version.
 //
-//   node build.mjs --tsc <tsc> [--addon <compiled addon>]
+//   node build.mjs --tsc <tsc> [--addon <compiled addon> | --addons-dir <dir>]
 
 import { execFileSync } from "node:child_process";
 import { chmodSync, cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { assemblePlatformPackages } from "../platforms.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const argument = (name) => {
@@ -17,6 +19,7 @@ const argument = (name) => {
 };
 const tsc = argument("--tsc") ?? "tsc";
 const addon = argument("--addon");
+const addonsDir = argument("--addons-dir");
 
 const cargo = readFileSync(join(here, "../../Cargo.toml"), "utf8");
 const versionMatch = /\[workspace\.package\][^[]*?version\s*=\s*"([^"]+)"/s.exec(cargo);
@@ -83,7 +86,35 @@ assemble(
   { sideEffects: ["./load-wasm.js", "./load-wasm-file.js"] },
 );
 
-if (addon !== undefined) {
+if (addonsDir !== undefined) {
+  const optionalDependencies = assemblePlatformPackages({
+    distDir: dist,
+    pkgPrefix: "@pactbox/toolchain",
+    artifactPrefix: "pactbox-toolchain",
+    binaryName: "toolchain.node",
+    description: "Native toolchain addon for @pactbox/toolchain",
+    version,
+    addonsDir,
+    licensePath: join(here, "../../LICENSE"),
+    repository: common.repository,
+    homepage: common.homepage,
+    bugs: common.bugs,
+  });
+  assemble(
+    "node",
+    "@pactbox/toolchain",
+    "The Pact compiler, type checker, REPL, LSP, formatter, codegen, CLI and in-process network as a native addon",
+    "./load-node.js",
+    ["load-node"],
+    (out) => {
+      mkdirSync(join(out, "bin"), { recursive: true });
+      const binOut = join(out, "bin/pact.mjs");
+      cpSync(join(here, "bin/pact.mjs"), binOut);
+      chmodSync(binOut, 0o755);
+    },
+    { sideEffects: ["./load-node.js"], bin: { pact: "./bin/pact.mjs" }, optionalDependencies },
+  );
+} else if (addon !== undefined) {
   assemble(
     "node",
     "@pactbox/toolchain",

@@ -3,12 +3,14 @@
 // behind `#native`, its native module and its manifest, all at the
 // workspace's version.
 //
-//   node build.mjs --tsc <tsc> [--addon <compiled addon>]
+//   node build.mjs --tsc <tsc> [--addon <compiled addon> | --addons-dir <dir>]
 
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { assemblePlatformPackages } from "../platforms.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const argument = (name) => {
@@ -17,6 +19,7 @@ const argument = (name) => {
 };
 const tsc = argument("--tsc") ?? "tsc";
 const addon = argument("--addon");
+const addonsDir = argument("--addons-dir");
 
 const cargo = readFileSync(join(here, "../../Cargo.toml"), "utf8");
 const versionMatch = /\[workspace\.package\][^[]*?version\s*=\s*"([^"]+)"/s.exec(cargo);
@@ -51,7 +54,7 @@ const common = {
   },
 };
 
-function assemble(name, description, imports, keep, extra, sideEffects) {
+function assemble(name, description, imports, keep, extra, sideEffects, extraPkg = {}) {
   const out = join(dist, name);
   mkdirSync(out, { recursive: true });
   for (const file of readdirSync(js)) {
@@ -64,7 +67,7 @@ function assemble(name, description, imports, keep, extra, sideEffects) {
   cpSync(join(here, "../../LICENSE"), join(out, "LICENSE"));
   writeFileSync(
     join(out, "package.json"),
-    `${JSON.stringify({ name: `@pactbox/${name}`, description, ...common, sideEffects, imports: { "#native": imports } }, null, 2)}\n`,
+    `${JSON.stringify({ name: `@pactbox/${name}`, description, ...common, ...extraPkg, sideEffects, imports: { "#native": imports } }, null, 2)}\n`,
   );
 }
 
@@ -82,7 +85,30 @@ assemble(
   ["./load-wasm.js", "./load-wasm-file.js"],
 );
 
-if (addon !== undefined) {
+if (addonsDir !== undefined) {
+  const optionalDependencies = assemblePlatformPackages({
+    distDir: dist,
+    pkgPrefix: "@pactbox/node",
+    artifactPrefix: "pactbox-runtime",
+    binaryName: "runtime.node",
+    description: "Native runtime addon for @pactbox/node",
+    version,
+    addonsDir,
+    licensePath: join(here, "../../LICENSE"),
+    repository: common.repository,
+    homepage: common.homepage,
+    bugs: common.bugs,
+  });
+  assemble(
+    "node",
+    "Pact commands, signing and the Chainweb client for Node and Bun, as a native addon",
+    "./load-node.js",
+    ["load-node"],
+    () => {},
+    ["./load-node.js"],
+    { optionalDependencies },
+  );
+} else if (addon !== undefined) {
   assemble(
     "node",
     "Pact commands, signing and the Chainweb client for Node and Bun, as a native addon",

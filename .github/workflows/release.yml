@@ -258,6 +258,11 @@ jobs:
             packages/wallet-dev/dist \
             packages/wallet-ecko/dist
           (cd playground && bun install --frozen-lockfile)
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist/artifacts
       - name: Build JS packages and run contract checks
         run: |
           just runtime-check
@@ -265,6 +270,26 @@ jobs:
           just wallets-check
           just test-packages-check
           just unplugin-check
+      - name: Assemble multi-platform native npm packages and verify binary headers
+        run: |
+          node packages/runtime/build.mjs --tsc playground/node_modules/.bin/tsc --addons-dir dist/artifacts/napi
+          node packages/toolchain/build.mjs --tsc playground/node_modules/.bin/tsc --addons-dir dist/artifacts/napi
+          test ! -e packages/runtime/dist/node/runtime.node
+          test ! -e packages/toolchain/dist/node/toolchain.node
+          # Smoke-test optionalDependency resolution on this Linux x64 host before publishing.
+          SMOKE_DIR=$(mktemp -d)
+          mkdir -p "$SMOKE_DIR/node_modules/@pactbox"
+          cp -R packages/runtime/dist/node "$SMOKE_DIR/node_modules/@pactbox/node"
+          cp -R packages/runtime/dist/platforms/linux-x64-gnu "$SMOKE_DIR/node_modules/@pactbox/node-linux-x64-gnu"
+          cp -R packages/toolchain/dist/node "$SMOKE_DIR/node_modules/@pactbox/toolchain"
+          cp -R packages/toolchain/dist/platforms/linux-x64-gnu "$SMOKE_DIR/node_modules/@pactbox/toolchain-linux-x64-gnu"
+          node --input-type=module -e "
+            const rt = await import('$SMOKE_DIR/node_modules/@pactbox/node/index.js');
+            if (typeof rt.hash !== 'function') throw new Error('runtime failed');
+            const tc = await import('$SMOKE_DIR/node_modules/@pactbox/toolchain/index.js');
+            if (tc.runCli(['pact', '--version']) !== 0) throw new Error('toolchain CLI failed');
+          "
+          rm -rf "$SMOKE_DIR"
       - name: Publish packages to npm (tag push or publish=true)
         if: github.event_name == 'push' || inputs.publish == true
         env:
@@ -276,6 +301,8 @@ jobs:
             exit 0
           fi
           for dir in \
+            packages/runtime/dist/platforms/* \
+            packages/toolchain/dist/platforms/* \
             packages/runtime/dist/wasm \
             packages/runtime/dist/node \
             packages/toolchain/dist/wasm \

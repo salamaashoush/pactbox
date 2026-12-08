@@ -162,6 +162,7 @@ toolchain-check: toolchain dev-wallet
   for package in wasm node; do
     PACT_TOOLCHAIN=packages/toolchain/dist/$package node --test packages/toolchain/test/contract.test.mjs
   done
+  node --test packages/platforms.test.mjs
 
 # The test runner core (`@pactbox/test`) and adapters (`@pactbox/vitest`, `@pactbox/rstest`).
 test-packages-check: runtime toolchain
