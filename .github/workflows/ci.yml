@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -57,8 +58,17 @@ jobs:
       - uses: jetli/wasm-pack-action@v0.4.0
       - uses: extractions/setup-just@v2
       - name: Install playground JS dependencies (provides tsc, vite, @barqjs/*)
-        working-directory: playground
-        run: bun install --frozen-lockfile
+        run: |
+          mkdir -p \
+            packages/dev-wallet/dist \
+            packages/runtime/dist/wasm \
+            packages/test/dist \
+            packages/toolchain/dist/wasm \
+            packages/wallet/dist \
+            packages/wallet-chainweaver/dist \
+            packages/wallet-dev/dist \
+            packages/wallet-ecko/dist
+          (cd playground && bun install --frozen-lockfile)
       - name: Check wasm32 builds and wasm-pack tests
         run: just wasm-check
       - name: Check runtime pair (wasm + node)

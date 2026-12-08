@@ -67,6 +67,15 @@ jobs:
 
       - name: Install playground and site dependencies
         run: |
+          mkdir -p \
+            packages/dev-wallet/dist \
+            packages/runtime/dist/wasm \
+            packages/test/dist \
+            packages/toolchain/dist/wasm \
+            packages/wallet/dist \
+            packages/wallet-chainweaver/dist \
+            packages/wallet-dev/dist \
+            packages/wallet-ecko/dist
           (cd playground && bun install --frozen-lockfile)
           (cd site && bun install --frozen-lockfile)
 
