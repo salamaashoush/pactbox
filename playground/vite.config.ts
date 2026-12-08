@@ -293,11 +293,32 @@ function typeLibs(): PluginOption {
   };
 }
 
+/**
+ * `@pact-toolbox/wallet-ui` is linked to its workspace source outside
+ * `playground/`, where `@barqjs/*` are peer deps. Route its `@barqjs/*`
+ * imports through the playground's `node_modules` so Vite resolves the
+ * installed registry packages.
+ */
+function resolveWorkspaceBarq(): PluginOption {
+  const importer = path.join(REPO_ROOT, "playground/src/main.tsx");
+  const walletUiDir = path.join(REPO_ROOT, "packages/wallet-ui/");
+  return {
+    name: "pact-playground:resolve-workspace-barq",
+    enforce: "pre",
+    resolveId(source, from, opts) {
+      if (!from || !from.startsWith(walletUiDir) || !source.startsWith("@barqjs/")) {
+        return null;
+      }
+      return this.resolve(source, importer, { ...opts, skipSelf: true });
+    },
+  };
+}
+
 export default defineConfig({
   base: process.env.PLAYGROUND_BASE_PATH ?? "/",
   plugins: [
+    resolveWorkspaceBarq(),
     barq({
-      linked: "../../barq",
       boot: { workbench: "pact-playground", label: "Loading the Pact playground" },
     }),
     previewOrigin(),

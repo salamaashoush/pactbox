@@ -9460,7 +9460,9 @@ dependencies = [
 
 [[package]]
 name = "moonproof-contracts"
-version = "0.2.2"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "908af82509786cfa2c3ba6c8be2bd8ef2551b1aeef5d1cd04a9146004af9facb"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -9497,7 +9499,9 @@ dependencies = [
 
 [[package]]
 name = "moonproof-indexer-client"
-version = "0.2.2"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4ddb9f9cf3100f64c129921bda3f946b1c72f6d3c692b133f89e1cf30f9db25"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -9520,7 +9524,9 @@ dependencies = [
 
 [[package]]
 name = "moonproof-ir"
-version = "0.2.2"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b47d4cd984ab1f86175b9eceab1168ac0ac218e7a7350f01c1633b7cd2e351c"
 dependencies = [
  "ethnum",
  "hex",
@@ -9532,7 +9538,9 @@ dependencies = [
 
 [[package]]
 name = "moonproof-keystore"
-version = "0.2.2"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d0f173937beaa8fa1fa65553b93895b1f987066cda9e9208fb9780a89218b9d"
 dependencies = [
  "aes-gcm",
  "apple-native-keyring-store",
@@ -9555,7 +9563,9 @@ dependencies = [
 
 [[package]]
 name = "moonproof-ledger"
-version = "0.2.2"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa800644e196de89441e9b1e7a8a9ddd1e89cf93383f9f02f930d2331ad0aedc"
 dependencies = [
  "getrandom 0.4.3",
  "midnight-base-crypto",
@@ -9574,7 +9584,9 @@ dependencies = [
 
 [[package]]
 name = "moonproof-macros"
-version = "0.2.2"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6aeeccbd5c9ae82c72230d697a5e88bb641a44867eea42bb0f612d62aaadb6cf"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -9584,7 +9596,9 @@ dependencies = [
 
 [[package]]
 name = "moonproof-node-client"
-version = "0.2.2"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d504764904704e1da8f5f0caddcfbb3ac4fdd109b006333408700948c2de1169"
 dependencies = [
  "async-trait",
  "futures",
@@ -9599,7 +9613,9 @@ dependencies = [
 
 [[package]]
 name = "moonproof-privacy-audit"
-version = "0.2.2"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92db5c85e97b218fee6fbc058b2d60d5b262318026281ccf08213ee1793e38fc"
 dependencies = [
  "moonproof-ir",
  "serde",
@@ -9608,7 +9624,9 @@ dependencies = [
 
 [[package]]
 name = "moonproof-prover"
-version = "0.2.2"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3718593d39c058a25edf1352e7438f82e4a1f2c6e46f0cf4770b4ce1b8cb4cc"
 dependencies = [
  "anyhow",
  "hex",
@@ -9629,7 +9647,9 @@ dependencies = [
 
 [[package]]
 name = "moonproof-simulator"
-version = "0.2.2"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78ad66f4dc268ecc16a59f64be574270e2d6fe12309a7a787486c95612c4bb66"
 dependencies = [
  "chrono",
  "hex",
@@ -9648,7 +9668,9 @@ dependencies = [
 
 [[package]]
 name = "moonproof-utils"
-version = "0.2.2"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51d6cd3e88724381938a3c780d9b33f94e2fb80f6aa373b21b95f2395c1a5a30"
 dependencies = [
  "futures-util",
  "gloo-timers",
@@ -9662,7 +9684,9 @@ dependencies = [
 
 [[package]]
 name = "moonproof-vm"
-version = "0.2.2"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "61e751ac4ce35cd84d4b9f29f34df0b3dca74d0e35a4327cb065ec8ca78a795d"
 dependencies = [
  "anyhow",
  "ethnum",
@@ -9685,7 +9709,9 @@ dependencies = [
 
 [[package]]
 name = "moonproof-wallet"
-version = "0.2.2"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f9c91d0a386f2549617fe6d172503c7a80b179788e0198da4e1d5d9e95888bf"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -9719,7 +9745,9 @@ dependencies = [
 
 [[package]]
 name = "moonproof-zkir-compiler"
-version = "0.2.2"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d650d31bfc4f8e6d5ab01b5a96a33a0e9e831c97ec3e881b874f7f0ea41433ac"
 dependencies = [
  "ethnum",
  "hex",

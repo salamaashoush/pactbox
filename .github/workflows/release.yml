@@ -57,26 +57,13 @@ jobs:
             napi_ext: dll
             napi_prefix: ""
     runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        working-directory: kadena-rs
     steps:
-      - name: Checkout kadena-rs
-        uses: actions/checkout@v4
-        with:
-          path: kadena-rs
-      - name: Checkout sibling moonproof (ledger9-only)
-        uses: actions/checkout@v4
-        with:
-          repository: salamaashoush/moonproof
-          ref: ledger9-only
-          path: moonproof
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: kadena-rs
           key: release-${{ matrix.target }}
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -152,8 +139,8 @@ jobs:
         with:
           name: release-${{ matrix.target }}
           path: |
-            kadena-rs/dist/bin/*
-            kadena-rs/dist/napi/*
+            dist/bin/*
+            dist/napi/*
 
   editors:
     name: Package VS Code extension
@@ -178,36 +165,14 @@ jobs:
     name: Build and publish npm packages
     needs: binaries
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: kadena-rs
     steps:
-      - name: Checkout kadena-rs
-        uses: actions/checkout@v4
-        with:
-          path: kadena-rs
-      - name: Checkout sibling moonproof (ledger9-only)
-        uses: actions/checkout@v4
-        with:
-          repository: salamaashoush/moonproof
-          ref: ledger9-only
-          path: moonproof
-      - name: Checkout sibling barq (main)
-        uses: actions/checkout@v4
-        with:
-          repository: salamaashoush/barq
-          ref: main
-          path: barq
+      - uses: actions/checkout@v4
       - name: Install clang for native builds
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang libclang-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            kadena-rs
-            barq/packages/compiler
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -215,13 +180,8 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - uses: jetli/wasm-pack-action@v0.4.0
       - uses: extractions/setup-just@v2
-      - name: Build sibling @barqjs/* packages
-        working-directory: barq
-        run: |
-          bun install --frozen-lockfile
-          bun run build:packages
-      - name: Install playground JS dependencies (provides tsc, vite, @barqjs/* links)
-        working-directory: kadena-rs/playground
+      - name: Install playground JS dependencies (provides tsc, vite, @barqjs/*)
+        working-directory: playground
         run: bun install --frozen-lockfile
       - name: Build JS packages and run contract checks
         run: |

@@ -41,28 +41,8 @@ jobs:
   build:
     name: Build Docs & Playground
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: kadena-rs
     steps:
-      - name: Checkout kadena-rs
-        uses: actions/checkout@v4
-        with:
-          path: kadena-rs
-
-      - name: Checkout sibling moonproof (ledger9-only)
-        uses: actions/checkout@v4
-        with:
-          repository: salamaashoush/moonproof
-          ref: ledger9-only
-          path: moonproof
-
-      - name: Checkout sibling barq (main)
-        uses: actions/checkout@v4
-        with:
-          repository: salamaashoush/barq
-          ref: main
-          path: barq
+      - uses: actions/checkout@v4
 
       - name: Install clang for native builds
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang libclang-dev
@@ -73,9 +53,6 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            kadena-rs
-            barq/packages/compiler
           key: docs-playground
 
       - uses: actions/setup-node@v4
@@ -87,12 +64,6 @@ jobs:
       - uses: jetli/wasm-pack-action@v0.4.0
 
       - uses: extractions/setup-just@v2
-
-      - name: Build sibling @barqjs/* packages
-        working-directory: barq
-        run: |
-          bun install --frozen-lockfile
-          bun run build:packages
 
       - name: Install playground and site dependencies
         run: |
@@ -112,7 +83,7 @@ jobs:
           node packages/unplugin/build.mjs --tsc playground/node_modules/.bin/tsc
 
       - name: Generate Pact 5 builtins, typecheck, and validate links & parity
-        working-directory: kadena-rs/site
+        working-directory: site
         run: |
           bun run generate
           bun run typecheck
@@ -136,7 +107,7 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
         with:
-          path: kadena-rs/site/doc_build
+          path: site/doc_build
 
   deploy:
     name: Deploy to GitHub Pages

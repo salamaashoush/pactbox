@@ -17,26 +17,12 @@ jobs:
   rust:
     name: Rust fmt, clippy, test
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: kadena-rs
     steps:
-      - name: Checkout kadena-rs
-        uses: actions/checkout@v4
-        with:
-          path: kadena-rs
-      - name: Checkout sibling moonproof (ledger9-only)
-        uses: actions/checkout@v4
-        with:
-          repository: salamaashoush/moonproof
-          ref: ledger9-only
-          path: moonproof
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: kadena-rs
       - name: Install Z3 and clang for verifier and RocksDB
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends z3 clang libclang-dev
       - name: Check formatting
@@ -55,26 +41,8 @@ jobs:
   wasm-and-js:
     name: Wasm, JS packages & Playground
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: kadena-rs
     steps:
-      - name: Checkout kadena-rs
-        uses: actions/checkout@v4
-        with:
-          path: kadena-rs
-      - name: Checkout sibling moonproof (ledger9-only)
-        uses: actions/checkout@v4
-        with:
-          repository: salamaashoush/moonproof
-          ref: ledger9-only
-          path: moonproof
-      - name: Checkout sibling barq (main)
-        uses: actions/checkout@v4
-        with:
-          repository: salamaashoush/barq
-          ref: main
-          path: barq
+      - uses: actions/checkout@v4
       - name: Install clang for native N-API builds
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang libclang-dev
       - uses: dtolnay/rust-toolchain@stable
@@ -82,23 +50,14 @@ jobs:
           targets: wasm32-unknown-unknown
           components: clippy
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            kadena-rs
-            barq/packages/compiler
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - uses: oven-sh/setup-bun@v2
       - uses: jetli/wasm-pack-action@v0.4.0
       - uses: extractions/setup-just@v2
-      - name: Build sibling @barqjs/* packages
-        working-directory: barq
-        run: |
-          bun install --frozen-lockfile
-          bun run build:packages
-      - name: Install playground JS dependencies (provides tsc, vite, @barqjs/* links)
-        working-directory: kadena-rs/playground
+      - name: Install playground JS dependencies (provides tsc, vite, @barqjs/*)
+        working-directory: playground
         run: bun install --frozen-lockfile
       - name: Check wasm32 builds and wasm-pack tests
         run: just wasm-check
@@ -117,7 +76,7 @@ jobs:
       - name: Build every app template for production and scan it
         run: just templates-check
       - name: Check Browser Playground (typecheck, lint, test, build)
-        working-directory: kadena-rs/playground
+        working-directory: playground
         run: |
           bun run typecheck
           bun run check
