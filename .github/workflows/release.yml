@@ -108,7 +108,8 @@ jobs:
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang libclang-dev
-      - name: Build CLI, node, miner, indexer, and pactup binaries
+      - name: Build CLI, node, miner, indexer, and pactup binaries (Unix)
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           cargo build --locked --profile production --target ${{ matrix.target }} \
@@ -117,6 +118,19 @@ jobs:
             -p pactbox-chainweb-miner \
             -p pactbox-chainweb-indexer \
             -p pactbox-up
+      - name: Build CLI, node (no embedded reth), miner, indexer, and pactup binaries (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          # Upstream reth v2.12.1 gates static-file changeset offsets behind cfg(unix).
+          # Windows ships pactbox-chainweb-node with Pact 5 + external Engine API EVM support.
+          cargo build --locked --profile production --target ${{ matrix.target }} \
+            -p pactbox-cli \
+            -p pactbox-chainweb-miner \
+            -p pactbox-chainweb-indexer \
+            -p pactbox-up
+          cargo build --locked --profile production --target ${{ matrix.target }} \
+            -p pactbox-chainweb-node --no-default-features
       - name: Build N-API runtime addon separately
         run: cargo build --locked --release --target ${{ matrix.target }} -p pactbox-runtime-node
       - name: Build N-API toolchain addon separately
