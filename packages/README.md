@@ -26,7 +26,7 @@ trailing `;; guards1.pact` comment, which do not enter a Pact 5 module
 hash. To check a file against the corpus:
 
 ```sh
-cmp <(cat packages/util/guards.pact; echo) \
+cmp <(cat crates/pactbox-network/packages/util/guards.pact; echo) \
   ../kadena-refs/pact-corpus/0/latest/util.guards-526026.pact
 ```
 

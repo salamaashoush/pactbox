@@ -31,7 +31,8 @@ webpki-roots = { version = "1", optional = true }
 [dev-dependencies]
 pactbox-chainweb-genesis.workspace = true
 pactbox-chainweb-pact.workspace = true
-pactbox-network.workspace = true
+# Path-only dev-dependency to break the publish cycle (`pactbox-network` -> `pactbox-chainweb-rest` -> `pactbox-chainweb-sync`).
+pactbox-network = { path = "../pactbox-network" }
 
 [[example]]
 name = "record_blocks"

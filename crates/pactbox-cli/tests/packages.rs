@@ -41,7 +41,7 @@ fn read(path: &Path) -> String {
 }
 
 fn util() -> String {
-  std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/util"))
+  std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../pactbox-network/packages/util"))
     .unwrap_or_else(|e| panic!("{e}"))
     .display()
     .to_string()

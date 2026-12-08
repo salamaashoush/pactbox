@@ -10,9 +10,9 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::get;
 
-const INDEX_HTML: &str = include_str!("../../../explorer/dist/index.html");
-const EXPLORER_JS: &str = include_str!("../../../explorer/dist/assets/explorer.js");
-const EXPLORER_CSS: &str = include_str!("../../../explorer/dist/assets/explorer.css");
+const INDEX_HTML: &str = include_str!("../explorer/index.html");
+const EXPLORER_JS: &str = include_str!("../explorer/assets/explorer.js");
+const EXPLORER_CSS: &str = include_str!("../explorer/assets/explorer.css");
 
 fn asset(content_type: &'static str, body: &'static str, cache_control: &'static str) -> Response {
   let mut res = Response::new(Body::from(body));

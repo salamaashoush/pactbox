@@ -35,7 +35,7 @@ mod tests {
   }
 
   fn source(path: &str) -> String {
-    std::fs::read_to_string(format!("{}/../../packages/{path}", env!("CARGO_MANIFEST_DIR")))
+    std::fs::read_to_string(format!("{}/packages/{path}", env!("CARGO_MANIFEST_DIR")))
       .unwrap_or_else(|e| panic!("{path}: {e}"))
   }
 

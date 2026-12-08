@@ -505,7 +505,7 @@ fn mock_target_runtime_intercepts_defuns_handles_tx_rollback_and_assertions() {
   assert_eq!(failures[1].native, "expect-taint-error");
   assert_eq!(failures[2].native, "expect-zk-constraints");
 
-  let recorded_log = log.lock().map(|g| g.clone()).unwrap_or_default();
+  let recorded_log = log.lock().map_or_default(|g| g.clone());
   assert!(recorded_log.iter().any(|e| e == "create:midnight"));
   assert!(recorded_log.iter().any(|e| e == "create:kadena-zk"));
   assert!(recorded_log.iter().any(|e| e == "load:vault.pact"));

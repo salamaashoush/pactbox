@@ -39,7 +39,7 @@ impl Fetch for Guards {
 
   fn chain(&mut self, _: &str, _: &[String]) -> Result<Vec<FetchedModule>, String> {
     let code = std::fs::read_to_string(format!(
-      "{}/../../packages/util/guards.pact",
+      "{}/../pactbox-network/packages/util/guards.pact",
       env!("CARGO_MANIFEST_DIR")
     ))
     .map_err(|e| e.to_string())?;
@@ -133,7 +133,7 @@ fn without_the_prelude_an_on_chain_dependency_installs_from_its_code() {
 fn a_package_whose_modules_are_all_in_the_prelude_is_skipped() {
   let root = temp_dir("prelude-skip");
   let account_protocols = std::fs::read_to_string(format!(
-    "{}/../../packages/kip/account-protocols-v1.pact",
+    "{}/../pactbox-network/packages/kip/account-protocols-v1.pact",
     env!("CARGO_MANIFEST_DIR")
   ))
   .unwrap();
@@ -163,7 +163,7 @@ fn a_package_whose_modules_are_all_in_the_prelude_is_skipped() {
 fn a_multi_module_package_with_coin_keysets_upgrade_and_deploy_steps_installs_and_analyzes() {
   let root = temp_dir("marmalade-like");
   let account_protocols = std::fs::read_to_string(format!(
-    "{}/../../packages/kip/account-protocols-v1.pact",
+    "{}/../pactbox-network/packages/kip/account-protocols-v1.pact",
     env!("CARGO_MANIFEST_DIR")
   ))
   .unwrap();

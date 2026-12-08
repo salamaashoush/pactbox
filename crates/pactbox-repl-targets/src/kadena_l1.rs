@@ -56,8 +56,7 @@ impl KadenaL1Runtime {
       .constructor
       .as_deref()
       .and_then(|name| module.extended.fn_types.get(name))
-      .map(|ft| ft.params.as_slice())
-      .unwrap_or_default();
+      .map_or_default(|ft| ft.params.as_slice());
     let all_params_present = init_params
       .iter()
       .all(|(param, _)| obj.is_some_and(|o| o.get(param.as_ref()).is_some()));

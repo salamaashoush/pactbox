@@ -53,7 +53,7 @@ fn project(dir: &Path, dependencies: &str) -> Manifest {
 }
 
 fn repo_packages() -> PathBuf {
-  PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages")
+  PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../pactbox-network/packages")
 }
 
 /// Git repositories and network modules from fixtures, recording what

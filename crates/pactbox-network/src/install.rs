@@ -75,7 +75,7 @@ macro_rules! prelude_file {
         "(namespace \"",
         $namespace,
         "\")\n",
-        include_str!(concat!("../../../packages/", $path))
+        include_str!(concat!("../packages/", $path))
       )
       .to_owned(),
       data: PactValue::Object(Arc::new(Object::default())),
@@ -107,7 +107,7 @@ fn faucet() -> LocalPackage {
       name: "packages/faucet/coin-faucet-v1.pact".to_owned(),
       code: format!(
         "(namespace \"{namespace}\")\n{}\n(create-table history-table)",
-        include_str!("../../../packages/faucet/coin-faucet-v1.pact")
+        include_str!("../packages/faucet/coin-faucet-v1.pact")
       ),
       data,
     }],

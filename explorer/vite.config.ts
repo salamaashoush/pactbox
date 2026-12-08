@@ -90,7 +90,7 @@ export default defineConfig(async () => ({
   },
   build: {
     target: "es2022",
-    outDir: "dist",
+    outDir: "../crates/pactbox-server/explorer",
     emptyOutDir: true,
     cssCodeSplit: false,
     rollupOptions: {

@@ -331,8 +331,7 @@ impl TargetAnalysis {
             .module_meta
             .iter()
             .find(|(name, _)| *name == module.name)
-            .map(|(_, meta)| meta.clone())
-            .unwrap_or_default();
+            .map_or_default(|(_, meta)| meta.clone());
           Some((Arc::clone(module), meta))
         },
         ModuleData::Interface(_) => None,

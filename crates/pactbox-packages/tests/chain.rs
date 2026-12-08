@@ -42,8 +42,11 @@ fn node(dir: &std::path::Path) -> String {
 }
 
 fn source(path: &str) -> String {
-  std::fs::read_to_string(format!("{}/../../packages/{path}", env!("CARGO_MANIFEST_DIR")))
-    .unwrap_or_else(|e| panic!("{path}: {e}"))
+  std::fs::read_to_string(format!(
+    "{}/../pactbox-network/packages/{path}",
+    env!("CARGO_MANIFEST_DIR")
+  ))
+  .unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
 /// Deploys `code` to `chain` only, signed by `sender00`, and waits for it.

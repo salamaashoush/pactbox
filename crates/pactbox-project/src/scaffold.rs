@@ -263,37 +263,37 @@ struct StarterBundle {
 
 const BASE_GITIGNORE: TemplateEntry = TemplateEntry {
   path: ".gitignore",
-  contents: include_str!("../../../templates/base/.gitignore"),
+  contents: include_str!("../templates/base/.gitignore"),
 };
 
 const STARTER_TODO: StarterBundle = StarterBundle {
   contracts: &[
     TemplateEntry {
       path: "pact.toml",
-      contents: include_str!("../../../templates/starters/todo/pact.toml"),
+      contents: include_str!("../templates/starters/todo/pact.toml"),
     },
     TemplateEntry {
       path: "pact/__name__.pact",
-      contents: include_str!("../../../templates/starters/todo/pact/__name__.pact"),
+      contents: include_str!("../templates/starters/todo/pact/__name__.pact"),
     },
     TemplateEntry {
       path: "pact/__name__.repl",
-      contents: include_str!("../../../templates/starters/todo/pact/__name__.repl"),
+      contents: include_str!("../templates/starters/todo/pact/__name__.repl"),
     },
   ],
   react_ui: &[
     TemplateEntry {
       path: "src/dapp/AppView.tsx",
-      contents: include_str!("../../../templates/starters/todo/src/dapp/AppView.tsx"),
+      contents: include_str!("../templates/starters/todo/src/dapp/AppView.tsx"),
     },
     TemplateEntry {
       path: "src/dapp/useTodos.ts",
-      contents: include_str!("../../../templates/starters/todo/src/dapp/useTodos.ts"),
+      contents: include_str!("../templates/starters/todo/src/dapp/useTodos.ts"),
     },
   ],
   js_test: TemplateEntry {
     path: "tests/__name__.test.ts",
-    contents: include_str!("../../../templates/starters/todo/tests/__name__.test.ts"),
+    contents: include_str!("../templates/starters/todo/tests/__name__.test.ts"),
   },
 };
 
@@ -301,24 +301,24 @@ const STARTER_TOKEN: StarterBundle = StarterBundle {
   contracts: &[
     TemplateEntry {
       path: "pact.toml",
-      contents: include_str!("../../../templates/starters/token/pact.toml"),
+      contents: include_str!("../templates/starters/token/pact.toml"),
     },
     TemplateEntry {
       path: "pact/__name__.pact",
-      contents: include_str!("../../../templates/starters/token/pact/__name__.pact"),
+      contents: include_str!("../templates/starters/token/pact/__name__.pact"),
     },
     TemplateEntry {
       path: "pact/__name__.repl",
-      contents: include_str!("../../../templates/starters/token/pact/__name__.repl"),
+      contents: include_str!("../templates/starters/token/pact/__name__.repl"),
     },
   ],
   react_ui: &[TemplateEntry {
     path: "src/dapp/AppView.tsx",
-    contents: include_str!("../../../templates/starters/token/src/dapp/AppView.tsx"),
+    contents: include_str!("../templates/starters/token/src/dapp/AppView.tsx"),
   }],
   js_test: TemplateEntry {
     path: "tests/__name__.test.ts",
-    contents: include_str!("../../../templates/starters/token/tests/__name__.test.ts"),
+    contents: include_str!("../templates/starters/token/tests/__name__.test.ts"),
   },
 };
 
@@ -326,24 +326,24 @@ const STARTER_NFT: StarterBundle = StarterBundle {
   contracts: &[
     TemplateEntry {
       path: "pact.toml",
-      contents: include_str!("../../../templates/starters/nft/pact.toml"),
+      contents: include_str!("../templates/starters/nft/pact.toml"),
     },
     TemplateEntry {
       path: "pact/__name__.pact",
-      contents: include_str!("../../../templates/starters/nft/pact/__name__.pact"),
+      contents: include_str!("../templates/starters/nft/pact/__name__.pact"),
     },
     TemplateEntry {
       path: "pact/__name__.repl",
-      contents: include_str!("../../../templates/starters/nft/pact/__name__.repl"),
+      contents: include_str!("../templates/starters/nft/pact/__name__.repl"),
     },
   ],
   react_ui: &[TemplateEntry {
     path: "src/dapp/AppView.tsx",
-    contents: include_str!("../../../templates/starters/nft/src/dapp/AppView.tsx"),
+    contents: include_str!("../templates/starters/nft/src/dapp/AppView.tsx"),
   }],
   js_test: TemplateEntry {
     path: "tests/__name__.test.ts",
-    contents: include_str!("../../../templates/starters/nft/tests/__name__.test.ts"),
+    contents: include_str!("../templates/starters/nft/tests/__name__.test.ts"),
   },
 };
 
@@ -351,24 +351,24 @@ const STARTER_ESCROW: StarterBundle = StarterBundle {
   contracts: &[
     TemplateEntry {
       path: "pact.toml",
-      contents: include_str!("../../../templates/starters/escrow/pact.toml"),
+      contents: include_str!("../templates/starters/escrow/pact.toml"),
     },
     TemplateEntry {
       path: "pact/__name__.pact",
-      contents: include_str!("../../../templates/starters/escrow/pact/__name__.pact"),
+      contents: include_str!("../templates/starters/escrow/pact/__name__.pact"),
     },
     TemplateEntry {
       path: "pact/__name__.repl",
-      contents: include_str!("../../../templates/starters/escrow/pact/__name__.repl"),
+      contents: include_str!("../templates/starters/escrow/pact/__name__.repl"),
     },
   ],
   react_ui: &[TemplateEntry {
     path: "src/dapp/AppView.tsx",
-    contents: include_str!("../../../templates/starters/escrow/src/dapp/AppView.tsx"),
+    contents: include_str!("../templates/starters/escrow/src/dapp/AppView.tsx"),
   }],
   js_test: TemplateEntry {
     path: "tests/__name__.test.ts",
-    contents: include_str!("../../../templates/starters/escrow/tests/__name__.test.ts"),
+    contents: include_str!("../templates/starters/escrow/tests/__name__.test.ts"),
   },
 };
 
@@ -376,24 +376,24 @@ const STARTER_CROWDFUND: StarterBundle = StarterBundle {
   contracts: &[
     TemplateEntry {
       path: "pact.toml",
-      contents: include_str!("../../../templates/starters/crowdfund/pact.toml"),
+      contents: include_str!("../templates/starters/crowdfund/pact.toml"),
     },
     TemplateEntry {
       path: "pact/__name__.pact",
-      contents: include_str!("../../../templates/starters/crowdfund/pact/__name__.pact"),
+      contents: include_str!("../templates/starters/crowdfund/pact/__name__.pact"),
     },
     TemplateEntry {
       path: "pact/__name__.repl",
-      contents: include_str!("../../../templates/starters/crowdfund/pact/__name__.repl"),
+      contents: include_str!("../templates/starters/crowdfund/pact/__name__.repl"),
     },
   ],
   react_ui: &[TemplateEntry {
     path: "src/dapp/AppView.tsx",
-    contents: include_str!("../../../templates/starters/crowdfund/src/dapp/AppView.tsx"),
+    contents: include_str!("../templates/starters/crowdfund/src/dapp/AppView.tsx"),
   }],
   js_test: TemplateEntry {
     path: "tests/__name__.test.ts",
-    contents: include_str!("../../../templates/starters/crowdfund/tests/__name__.test.ts"),
+    contents: include_str!("../templates/starters/crowdfund/tests/__name__.test.ts"),
   },
 };
 
@@ -401,24 +401,24 @@ const STARTER_MULTISIG: StarterBundle = StarterBundle {
   contracts: &[
     TemplateEntry {
       path: "pact.toml",
-      contents: include_str!("../../../templates/starters/multisig/pact.toml"),
+      contents: include_str!("../templates/starters/multisig/pact.toml"),
     },
     TemplateEntry {
       path: "pact/__name__.pact",
-      contents: include_str!("../../../templates/starters/multisig/pact/__name__.pact"),
+      contents: include_str!("../templates/starters/multisig/pact/__name__.pact"),
     },
     TemplateEntry {
       path: "pact/__name__.repl",
-      contents: include_str!("../../../templates/starters/multisig/pact/__name__.repl"),
+      contents: include_str!("../templates/starters/multisig/pact/__name__.repl"),
     },
   ],
   react_ui: &[TemplateEntry {
     path: "src/dapp/AppView.tsx",
-    contents: include_str!("../../../templates/starters/multisig/src/dapp/AppView.tsx"),
+    contents: include_str!("../templates/starters/multisig/src/dapp/AppView.tsx"),
   }],
   js_test: TemplateEntry {
     path: "tests/__name__.test.ts",
-    contents: include_str!("../../../templates/starters/multisig/tests/__name__.test.ts"),
+    contents: include_str!("../templates/starters/multisig/tests/__name__.test.ts"),
   },
 };
 
@@ -426,134 +426,134 @@ const STARTER_AMM: StarterBundle = StarterBundle {
   contracts: &[
     TemplateEntry {
       path: "pact.toml",
-      contents: include_str!("../../../templates/starters/amm/pact.toml"),
+      contents: include_str!("../templates/starters/amm/pact.toml"),
     },
     TemplateEntry {
       path: "pact/__name__.pact",
-      contents: include_str!("../../../templates/starters/amm/pact/__name__.pact"),
+      contents: include_str!("../templates/starters/amm/pact/__name__.pact"),
     },
     TemplateEntry {
       path: "pact/__name__.repl",
-      contents: include_str!("../../../templates/starters/amm/pact/__name__.repl"),
+      contents: include_str!("../templates/starters/amm/pact/__name__.repl"),
     },
   ],
   react_ui: &[TemplateEntry {
     path: "src/dapp/AppView.tsx",
-    contents: include_str!("../../../templates/starters/amm/src/dapp/AppView.tsx"),
+    contents: include_str!("../templates/starters/amm/src/dapp/AppView.tsx"),
   }],
   js_test: TemplateEntry {
     path: "tests/__name__.test.ts",
-    contents: include_str!("../../../templates/starters/amm/tests/__name__.test.ts"),
+    contents: include_str!("../templates/starters/amm/tests/__name__.test.ts"),
   },
 };
 
 const SHELL_REACT_UI: &[TemplateEntry] = &[TemplateEntry {
   path: "src/dapp/ui.tsx",
-  contents: include_str!("../../../templates/shells/react/src/dapp/ui.tsx"),
+  contents: include_str!("../templates/shells/react/src/dapp/ui.tsx"),
 }];
 
-const SHELL_REACT_VITE_LAYER: &str = include_str!("../../../templates/shells/react-vite/layer.toml");
+const SHELL_REACT_VITE_LAYER: &str = include_str!("../templates/shells/react-vite/layer.toml");
 const SHELL_REACT_VITE_FILES: &[TemplateEntry] = &[
   TemplateEntry {
     path: "index.html",
-    contents: include_str!("../../../templates/shells/react-vite/index.html"),
+    contents: include_str!("../templates/shells/react-vite/index.html"),
   },
   TemplateEntry {
     path: "tsconfig.json",
-    contents: include_str!("../../../templates/shells/react-vite/tsconfig.json"),
+    contents: include_str!("../templates/shells/react-vite/tsconfig.json"),
   },
   TemplateEntry {
     path: "vite.config.ts",
-    contents: include_str!("../../../templates/shells/react-vite/vite.config.ts"),
+    contents: include_str!("../templates/shells/react-vite/vite.config.ts"),
   },
   TemplateEntry {
     path: "src/main.tsx",
-    contents: include_str!("../../../templates/shells/react-vite/src/main.tsx"),
+    contents: include_str!("../templates/shells/react-vite/src/main.tsx"),
   },
   TemplateEntry {
     path: "src/App.tsx",
-    contents: include_str!("../../../templates/shells/react/src/App.tsx"),
+    contents: include_str!("../templates/shells/react/src/App.tsx"),
   },
 ];
 
-const SHELL_REACT_RSBUILD_LAYER: &str = include_str!("../../../templates/shells/react-rsbuild/layer.toml");
+const SHELL_REACT_RSBUILD_LAYER: &str = include_str!("../templates/shells/react-rsbuild/layer.toml");
 const SHELL_REACT_RSBUILD_FILES: &[TemplateEntry] = &[
   TemplateEntry {
     path: "tsconfig.json",
-    contents: include_str!("../../../templates/shells/react-rsbuild/tsconfig.json"),
+    contents: include_str!("../templates/shells/react-rsbuild/tsconfig.json"),
   },
   TemplateEntry {
     path: "rsbuild.config.ts",
-    contents: include_str!("../../../templates/shells/react-rsbuild/rsbuild.config.ts"),
+    contents: include_str!("../templates/shells/react-rsbuild/rsbuild.config.ts"),
   },
   TemplateEntry {
     path: "src/index.tsx",
-    contents: include_str!("../../../templates/shells/react-rsbuild/src/index.tsx"),
+    contents: include_str!("../templates/shells/react-rsbuild/src/index.tsx"),
   },
   TemplateEntry {
     path: "src/App.tsx",
-    contents: include_str!("../../../templates/shells/react/src/App.tsx"),
+    contents: include_str!("../templates/shells/react/src/App.tsx"),
   },
 ];
 
-const SHELL_NEXT_LAYER: &str = include_str!("../../../templates/shells/next/layer.toml");
+const SHELL_NEXT_LAYER: &str = include_str!("../templates/shells/next/layer.toml");
 const SHELL_NEXT_FILES: &[TemplateEntry] = &[
   TemplateEntry {
     path: "tsconfig.json",
-    contents: include_str!("../../../templates/shells/next/tsconfig.json"),
+    contents: include_str!("../templates/shells/next/tsconfig.json"),
   },
   TemplateEntry {
     path: "next.config.ts",
-    contents: include_str!("../../../templates/shells/next/next.config.ts"),
+    contents: include_str!("../templates/shells/next/next.config.ts"),
   },
   TemplateEntry {
     path: "src/app/layout.tsx",
-    contents: include_str!("../../../templates/shells/next/src/app/layout.tsx"),
+    contents: include_str!("../templates/shells/next/src/app/layout.tsx"),
   },
   TemplateEntry {
     path: "src/app/page.tsx",
-    contents: include_str!("../../../templates/shells/next/src/app/page.tsx"),
+    contents: include_str!("../templates/shells/next/src/app/page.tsx"),
   },
 ];
 
-const SHELL_VANILLA_VITE_LAYER: &str = include_str!("../../../templates/shells/vanilla-vite/layer.toml");
+const SHELL_VANILLA_VITE_LAYER: &str = include_str!("../templates/shells/vanilla-vite/layer.toml");
 const SHELL_VANILLA_VITE_FILES: &[TemplateEntry] = &[
   TemplateEntry {
     path: "index.html",
-    contents: include_str!("../../../templates/shells/vanilla-vite/index.html"),
+    contents: include_str!("../templates/shells/vanilla-vite/index.html"),
   },
   TemplateEntry {
     path: "tsconfig.json",
-    contents: include_str!("../../../templates/shells/vanilla-vite/tsconfig.json"),
+    contents: include_str!("../templates/shells/vanilla-vite/tsconfig.json"),
   },
   TemplateEntry {
     path: "vite.config.ts",
-    contents: include_str!("../../../templates/shells/vanilla-vite/vite.config.ts"),
+    contents: include_str!("../templates/shells/vanilla-vite/vite.config.ts"),
   },
   TemplateEntry {
     path: "src/main.ts",
-    contents: include_str!("../../../templates/shells/vanilla-vite/src/main.ts"),
+    contents: include_str!("../templates/shells/vanilla-vite/src/main.ts"),
   },
   TemplateEntry {
     path: "src/todos.ts",
-    contents: include_str!("../../../templates/shells/vanilla-vite/src/todos.ts"),
+    contents: include_str!("../templates/shells/vanilla-vite/src/todos.ts"),
   },
   TemplateEntry {
     path: "src/view.ts",
-    contents: include_str!("../../../templates/shells/vanilla-vite/src/view.ts"),
+    contents: include_str!("../templates/shells/vanilla-vite/src/view.ts"),
   },
 ];
 
-const TEST_VITEST_LAYER: &str = include_str!("../../../templates/test/vitest/layer.toml");
+const TEST_VITEST_LAYER: &str = include_str!("../templates/test/vitest/layer.toml");
 const TEST_VITEST_FILES: &[TemplateEntry] = &[TemplateEntry {
   path: "vitest.config.ts",
-  contents: include_str!("../../../templates/test/vitest/vitest.config.ts"),
+  contents: include_str!("../templates/test/vitest/vitest.config.ts"),
 }];
 
-const TEST_RSTEST_LAYER: &str = include_str!("../../../templates/test/rstest/layer.toml");
+const TEST_RSTEST_LAYER: &str = include_str!("../templates/test/rstest/layer.toml");
 const TEST_RSTEST_FILES: &[TemplateEntry] = &[TemplateEntry {
   path: "rstest.config.ts",
-  contents: include_str!("../../../templates/test/rstest/rstest.config.ts"),
+  contents: include_str!("../templates/test/rstest/rstest.config.ts"),
 }];
 
 const fn starter_bundle(template: Template) -> &'static StarterBundle {

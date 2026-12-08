@@ -617,8 +617,7 @@ pub fn run_script(path: &Path, config: ReplConfig, selection: &Selection, observ
   let all = config
     .files
     .read(&name)
-    .map(|text| list_tests_with(&name, &text, config.parse_options))
-    .unwrap_or_default();
+    .map_or_default(|text| list_tests_with(&name, &text, config.parse_options));
   let (chosen, until) = match selection {
     Selection::All => (None, None),
     Selection::Units(units) => (
