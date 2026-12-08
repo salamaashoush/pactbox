@@ -1,6 +1,6 @@
 [package]
 name = "pactbox-up"
-description = "Version manager for pact, chainweb-node, and pactbox-chainweb-miner"
+description = "Installer and version manager for PactBox (pact, chainweb-node, pactbox-chainweb-miner, pactbox-chainweb-indexer)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

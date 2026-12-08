@@ -7,7 +7,7 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::github::{Release, ReleasesClient, parse_sha256sums, verify_sha256};
-use crate::registry::{Tool, host_target};
+use crate::registry::{Tool, bundle_asset_name, host_target, pactup_asset_name, pactup_binary_name};
 use crate::version::Version;
 
 /// On-disk layout for `pactup`.
@@ -17,11 +17,11 @@ pub struct Store {
 }
 
 impl Store {
-  /// Resolves `$PACTUP_DIR` or the platform default (`<data_dir>/pactup`).
+  /// Resolves `$PACTUP_DIR`, then `~/.pactup`, falling back to `<data_local_dir>/pactup`.
   ///
   /// # Errors
   ///
-  /// Cannot determine user data directory.
+  /// Cannot determine user home or data directory.
   pub fn default_root() -> Result<Self, String> {
     if let Ok(dir) = std::env::var("PACTUP_DIR")
       && !dir.trim().is_empty()
@@ -30,7 +30,12 @@ impl Store {
         root: PathBuf::from(dir),
       });
     }
-    let base = dirs::data_local_dir().ok_or_else(|| "could not determine local data directory".to_owned())?;
+    if let Some(home) = dirs::home_dir() {
+      return Ok(Self {
+        root: home.join(".pactup"),
+      });
+    }
+    let base = dirs::data_local_dir().ok_or_else(|| "could not determine home or local data directory".to_owned())?;
     Ok(Self {
       root: base.join("pactup"),
     })
@@ -74,6 +79,28 @@ impl Store {
   #[must_use]
   pub fn active_file(&self, tool: Tool) -> PathBuf {
     self.root.join("current").join(tool.name())
+  }
+
+  /// Returns `true` if `self.bin_dir()` appears in the current process `PATH`.
+  #[must_use]
+  pub fn is_bin_on_path(&self) -> bool {
+    let Some(path_os) = std::env::var_os("PATH") else {
+      return false;
+    };
+    let expected = self.bin_dir();
+    let expected_canon = fs::canonicalize(&expected).unwrap_or(expected);
+    std::env::split_paths(&path_os).any(|entry| {
+      let entry_canon = fs::canonicalize(&entry).unwrap_or(entry);
+      entry_canon == expected_canon
+    })
+  }
+
+  /// Returns `true` if at least one version of any managed tool is installed.
+  #[must_use]
+  pub fn has_any_installed(&self) -> bool {
+    Tool::ALL
+      .iter()
+      .any(|&tool| self.installed(tool).is_ok_and(|vs| !vs.is_empty()))
   }
 
   /// Lists all installed versions for `tool`, sorted newest first.
@@ -258,7 +285,77 @@ impl Store {
     Ok(())
   }
 
-  /// Downloads, verifies against `SHA256SUMS`, extracts, and installs `release` for `tool`.
+  /// Copies `exe_path` into `<PACTUP_DIR>/bin/pactup` atomically (no-op if already installed there).
+  ///
+  /// # Errors
+  ///
+  /// Filesystem error copying or replacing the `pactup` binary.
+  pub fn install_self_from_exe(&self, exe_path: &Path, target: &str) -> Result<PathBuf, String> {
+    let bin_dir = self.bin_dir();
+    fs::create_dir_all(&bin_dir).map_err(|e| format!("{}: {e}", bin_dir.display()))?;
+    let dest = bin_dir.join(pactup_binary_name(target));
+    if dest.is_file()
+      && let (Ok(a), Ok(b)) = (fs::canonicalize(exe_path), fs::canonicalize(&dest))
+      && a == b
+    {
+      return Ok(dest);
+    }
+    install_executable_atomically(exe_path, &dest)?;
+    Ok(dest)
+  }
+
+  /// Downloads, verifies against `SHA256SUMS`, and atomically replaces `<PACTUP_DIR>/bin/pactup`.
+  ///
+  /// # Errors
+  ///
+  /// Missing release asset or `SHA256SUMS`, checksum mismatch, extraction failure, or I/O error.
+  pub fn self_update(&self, client: &ReleasesClient, release: &Release, target: &str) -> Result<PathBuf, String> {
+    let pactup_asset = pactup_asset_name(target);
+    let bundle_asset = bundle_asset_name(target);
+    let (asset_name, in_bin_subdir) = if release.assets.iter().any(|a| a.name == pactup_asset) {
+      (pactup_asset, false)
+    } else if release.assets.iter().any(|a| a.name == bundle_asset) {
+      (bundle_asset, true)
+    } else {
+      return Err(format!(
+        "release {} has no `pactup` or `pactbox` archive for target {target}",
+        release.tag
+      ));
+    };
+
+    let (work, extract_dir) = self.download_and_extract_verified(client, release, &asset_name, "pactup-self")?;
+    let result = (|| -> Result<PathBuf, String> {
+      let bin_name = pactup_binary_name(target);
+      let extracted = if in_bin_subdir {
+        extract_dir.join("bin").join(bin_name)
+      } else {
+        extract_dir.join(bin_name)
+      };
+      if !extracted.is_file() {
+        return Err(format!("archive `{asset_name}` did not contain `{bin_name}`"));
+      }
+      set_executable(&extracted)?;
+      let dest = self.bin_dir().join(bin_name);
+      install_executable_atomically(&extracted, &dest)?;
+      Ok(dest)
+    })();
+    let _ = fs::remove_dir_all(&work);
+    result
+  }
+
+  /// Removes the entire `pactup` store directory (`$PACTUP_DIR`).
+  ///
+  /// # Errors
+  ///
+  /// Filesystem error deleting `self.root`.
+  pub fn remove_store(&self) -> Result<(), String> {
+    if self.root.exists() {
+      fs::remove_dir_all(&self.root).map_err(|e| format!("{}: {e}", self.root.display()))?;
+    }
+    Ok(())
+  }
+
+  /// Downloads, verifies against `SHA256SUMS`, extracts, and installs `release` for one `tool`.
   ///
   /// # Errors
   ///
@@ -271,12 +368,101 @@ impl Store {
     target: &str,
   ) -> Result<PathBuf, String> {
     let asset_name = tool.asset_name(target);
-    let asset = release.assets.iter().find(|a| a.name == asset_name).ok_or_else(|| {
-      format!(
-        "release {} has no asset `{asset_name}` for target {target}",
-        release.tag
-      )
-    })?;
+    let (work, extract_dir) = self.download_and_extract_verified(client, release, &asset_name, tool.name())?;
+    let result = (|| -> Result<PathBuf, String> {
+      let binary_name = tool.binary_name(target);
+      let extracted_bin = extract_dir.join(&binary_name);
+      if !extracted_bin.is_file() {
+        return Err(format!(
+          "archive `{asset_name}` did not contain `{binary_name}` at its root"
+        ));
+      }
+      set_executable(&extracted_bin)?;
+      self.commit_extracted_tool(tool, &release.version, &extract_dir, &binary_name)
+    })();
+    let _ = fs::remove_dir_all(&work);
+    result
+  }
+
+  /// Installs one or more `tools` from `release`. When installing multiple tools and
+  /// the release ships the unified `pactbox-<target>` bundle, downloads and verifies
+  /// that single archive once; otherwise falls back to per-tool archives.
+  ///
+  /// # Errors
+  ///
+  /// Missing assets, checksum mismatch, extraction failure, or filesystem error.
+  pub fn install_tools(
+    &self,
+    client: &ReleasesClient,
+    tools: &[Tool],
+    release: &Release,
+    target: &str,
+  ) -> Result<Vec<(Tool, PathBuf)>, String> {
+    if tools.is_empty() {
+      return Ok(Vec::new());
+    }
+    let bundle_name = bundle_asset_name(target);
+    let use_bundle = tools.len() > 1 && release.assets.iter().any(|a| a.name == bundle_name);
+    if !use_bundle {
+      let mut out = Vec::with_capacity(tools.len());
+      for &tool in tools {
+        let path = self.install_release(client, tool, release, target)?;
+        out.push((tool, path));
+      }
+      return Ok(out);
+    }
+
+    let (work, extract_dir) = self.download_and_extract_verified(client, release, &bundle_name, "pactbox-bundle")?;
+    let result = (|| -> Result<Vec<(Tool, PathBuf)>, String> {
+      let bin_root = if extract_dir.join("bin").is_dir() {
+        extract_dir.join("bin")
+      } else {
+        extract_dir.clone()
+      };
+      let mut installed = Vec::with_capacity(tools.len());
+      for &tool in tools {
+        let binary_name = tool.binary_name(target);
+        let src = bin_root.join(&binary_name);
+        if !src.is_file() {
+          return Err(format!("bundle `{bundle_name}` did not contain `bin/{binary_name}`"));
+        }
+        set_executable(&src)?;
+        let stage_dir = work.join(format!("stage-{}", tool.name()));
+        fs::create_dir_all(&stage_dir).map_err(|e| format!("{}: {e}", stage_dir.display()))?;
+        let staged_bin = stage_dir.join(&binary_name);
+        fs::copy(&src, &staged_bin).map_err(|e| format!("{}: {e}", staged_bin.display()))?;
+        set_executable(&staged_bin)?;
+        let final_bin = self.commit_extracted_tool(tool, &release.version, &stage_dir, &binary_name)?;
+        installed.push((tool, final_bin));
+      }
+
+      // If `pactup` itself isn't in `bin/` yet and the bundle carries it, install it too.
+      let pactup_name = pactup_binary_name(target);
+      let pactup_dest = self.bin_dir().join(pactup_name);
+      let bundled_pactup = bin_root.join(pactup_name);
+      if !pactup_dest.is_file() && bundled_pactup.is_file() {
+        set_executable(&bundled_pactup)?;
+        let _ = install_executable_atomically(&bundled_pactup, &pactup_dest);
+      }
+
+      Ok(installed)
+    })();
+    let _ = fs::remove_dir_all(&work);
+    result
+  }
+
+  fn download_and_extract_verified(
+    &self,
+    client: &ReleasesClient,
+    release: &Release,
+    asset_name: &str,
+    label: &str,
+  ) -> Result<(PathBuf, PathBuf), String> {
+    let asset = release
+      .assets
+      .iter()
+      .find(|a| a.name == asset_name)
+      .ok_or_else(|| format!("release {} has no asset `{asset_name}`", release.tag))?;
     let sums_asset = release.assets.iter().find(|a| a.name == "SHA256SUMS").ok_or_else(|| {
       format!(
         "release {} is missing `SHA256SUMS`; refusing unverified install",
@@ -286,7 +472,7 @@ impl Store {
 
     let sums_text = client.fetch_text(&sums_asset.download_url)?;
     let sums = parse_sha256sums(&sums_text)?;
-    if !sums.contains_key(&asset_name) {
+    if !sums.contains_key(asset_name) {
       return Err(format!(
         "SHA256SUMS in release {} does not list `{asset_name}`",
         release.tag
@@ -296,41 +482,71 @@ impl Store {
     let tmp_root = self.root.join("tmp");
     fs::create_dir_all(&tmp_root).map_err(|e| format!("{}: {e}", tmp_root.display()))?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let work = tmp_root.join(format!("{}-{}-{stamp}", tool.name(), release.version));
+    let work = tmp_root.join(format!("{label}-{}-{stamp}", release.version));
     fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
 
     let result = (|| -> Result<PathBuf, String> {
-      let archive_path = work.join(&asset_name);
+      let archive_path = work.join(asset_name);
       let actual_sha = client.download_to(&asset.download_url, &archive_path)?;
-      verify_sha256(&sums, &asset_name, &actual_sha)?;
+      verify_sha256(&sums, asset_name, &actual_sha)?;
 
       let extract_dir = work.join("extract");
       fs::create_dir_all(&extract_dir).map_err(|e| format!("{}: {e}", extract_dir.display()))?;
       extract_archive(&archive_path, &extract_dir)?;
-
-      let binary_name = tool.binary_name(target);
-      let extracted_bin = extract_dir.join(&binary_name);
-      if !extracted_bin.is_file() {
-        return Err(format!(
-          "archive `{asset_name}` did not contain `{binary_name}` at its root"
-        ));
-      }
-      set_executable(&extracted_bin)?;
-
-      let dest_dir = self.version_dir(tool, &release.version);
-      if dest_dir.exists() {
-        fs::remove_dir_all(&dest_dir).map_err(|e| format!("{}: {e}", dest_dir.display()))?;
-      }
-      if let Some(parent) = dest_dir.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-      }
-      fs::rename(&extract_dir, &dest_dir).map_err(|e| format!("{}: {e}", dest_dir.display()))?;
-      Ok(dest_dir.join(&binary_name))
+      Ok(extract_dir)
     })();
 
-    let _ = fs::remove_dir_all(&work);
-    result
+    match result {
+      Ok(extract_dir) => Ok((work, extract_dir)),
+      Err(err) => {
+        let _ = fs::remove_dir_all(&work);
+        Err(err)
+      },
+    }
   }
+
+  fn commit_extracted_tool(
+    &self,
+    tool: Tool,
+    version: &Version,
+    stage_dir: &Path,
+    binary_name: &str,
+  ) -> Result<PathBuf, String> {
+    let dest_dir = self.version_dir(tool, version);
+    if dest_dir.exists() {
+      fs::remove_dir_all(&dest_dir).map_err(|e| format!("{}: {e}", dest_dir.display()))?;
+    }
+    if let Some(parent) = dest_dir.parent() {
+      fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    fs::rename(stage_dir, &dest_dir).map_err(|e| format!("{}: {e}", dest_dir.display()))?;
+    Ok(dest_dir.join(binary_name))
+  }
+}
+
+fn install_executable_atomically(src: &Path, dest: &Path) -> Result<(), String> {
+  if let Some(parent) = dest.parent() {
+    fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+  }
+  let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+  let tmp = dest.with_extension(format!("tmp-{stamp}"));
+  fs::copy(src, &tmp).map_err(|e| format!("copying {} -> {}: {e}", src.display(), tmp.display()))?;
+  set_executable(&tmp)?;
+
+  #[cfg(windows)]
+  {
+    if dest.exists() {
+      let backup = dest.with_extension("old");
+      let _ = fs::remove_file(&backup);
+      let _ = fs::rename(dest, &backup);
+    }
+  }
+
+  if let Err(err) = fs::rename(&tmp, dest) {
+    let _ = fs::remove_file(&tmp);
+    return Err(format!("installing {}: {err}", dest.display()));
+  }
+  Ok(())
 }
 
 fn validate_alias(alias: &str) -> Result<(), String> {
