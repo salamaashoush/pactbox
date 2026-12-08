@@ -56,7 +56,14 @@ for (let i = 0; i < flagPart.length; i++) {
   }
 }
 
-if (positional.length === 0) {
+const isInteractive =
+  Boolean(process.stdin.isTTY) &&
+  Boolean(process.stdout.isTTY) &&
+  !process.env.CI &&
+  !flagPart.includes("-y") &&
+  !flagPart.includes("--yes");
+
+if (positional.length === 0 && !isInteractive) {
   console.error("create-pactbox-app: missing project name\n");
   console.error(USAGE);
   process.exit(2);

@@ -19,6 +19,7 @@ mod new;
 mod node;
 mod offline;
 mod package;
+mod prompt;
 mod request;
 #[cfg(unix)]
 mod signals;
