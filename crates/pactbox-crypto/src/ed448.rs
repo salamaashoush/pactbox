@@ -119,6 +119,7 @@ impl Fe448 {
   const ONE: Self = Self([1, 0, 0, 0, 0, 0, 0, 0]);
 
   #[cfg_attr(feature = "precomputed-tables", inline)]
+  #[cfg_attr(not(feature = "precomputed-tables"), inline(never))]
   fn carry_reduce(mut c: [u128; 8]) -> Self {
     let mut carry = 0u128;
     for limb in &mut c {
@@ -168,6 +169,7 @@ impl Fe448 {
   }
 
   #[cfg_attr(feature = "precomputed-tables", inline)]
+  #[cfg_attr(not(feature = "precomputed-tables"), inline(never))]
   fn add(self, rhs: Self) -> Self {
     let mut out = [0u64; 8];
     for i in 0..8 {
@@ -177,6 +179,7 @@ impl Fe448 {
   }
 
   #[cfg_attr(feature = "precomputed-tables", inline)]
+  #[cfg_attr(not(feature = "precomputed-tables"), inline(never))]
   fn sub(self, rhs: Self) -> Self {
     // Adding `2*P` guarantees every limb stays non-negative since `rhs.0[i] <= MASK56`.
     let mut out = [0u64; 8];
@@ -336,6 +339,7 @@ impl Fe448 {
   /// Compact `self^((p - 3) / 4)` for size-constrained wasm builds:
   /// `(p - 3) / 4 = 2^446 - 2^222 - 1` has 223 ones, one zero, and 222 ones.
   #[cfg(not(feature = "precomputed-tables"))]
+  #[inline(never)]
   fn pow_p_minus_3_over_4(self) -> Self {
     let mut acc = Self::ONE;
     for i in 0..446 {
@@ -353,6 +357,7 @@ impl Fe448 {
   }
 
   /// Reduces canonically into `[0, p - 1]` in constant time.
+  #[cfg_attr(not(feature = "precomputed-tables"), inline(never))]
   fn canonical(self) -> Self {
     let r = Self::weak_reduce(self.0);
     let mut diff = [0u64; 8];
@@ -371,6 +376,7 @@ impl Fe448 {
     Self(out)
   }
 
+  #[cfg_attr(not(feature = "precomputed-tables"), inline(never))]
   fn to_bytes(self) -> [u8; 56] {
     let c = self.canonical().0;
     let mut out = [0u8; 56];
@@ -381,6 +387,7 @@ impl Fe448 {
     out
   }
 
+  #[cfg_attr(not(feature = "precomputed-tables"), inline(never))]
   fn from_bytes_canonical(bytes: &[u8]) -> Option<Self> {
     let mut limbs = [0u64; 8];
     for i in 0..8 {
@@ -407,7 +414,8 @@ impl Fe448 {
     self.sub(rhs).is_zero()
   }
 
-  #[inline]
+  #[cfg_attr(feature = "precomputed-tables", inline)]
+  #[cfg_attr(not(feature = "precomputed-tables"), inline(never))]
   fn ct_select(a: Self, b: Self, choice: u64) -> Self {
     let mut out = [0u64; 8];
     for i in 0..8 {
@@ -498,6 +506,7 @@ impl Scalar448 {
     Self(rem)
   }
 
+  #[cfg_attr(not(feature = "precomputed-tables"), inline(never))]
   fn sub_l_if_ge(limbs: [u64; 7]) -> Self {
     let mut diff = [0u64; 7];
     let mut borrow = 0u64;
@@ -557,6 +566,7 @@ impl Scalar448 {
     out
   }
 
+  #[cfg_attr(not(feature = "precomputed-tables"), inline(never))]
   fn add(self, rhs: Self) -> Self {
     let mut sum = [0u64; 7];
     let mut carry = 0u64;
@@ -587,6 +597,7 @@ impl Scalar448 {
 
   /// Compact constant-time double-and-add scalar multiplication mod `L` for size-constrained wasm builds.
   #[cfg(not(feature = "precomputed-tables"))]
+  #[inline(never)]
   fn mul(self, rhs: Self) -> Self {
     let mut acc = Self([0; 7]);
     for i in (0..446).rev() {
@@ -669,7 +680,8 @@ impl Affine448 {
     }
   }
 
-  #[inline]
+  #[cfg_attr(feature = "precomputed-tables", inline)]
+  #[cfg_attr(not(feature = "precomputed-tables"), inline(never))]
   fn ct_select(a: Self, b: Self, choice: u64) -> Self {
     Self {
       x: Fe448::ct_select(a.x, b.x, choice),
@@ -766,7 +778,8 @@ impl Edwards448Point {
   }
 
   #[cfg(not(feature = "precomputed-tables"))]
-  #[inline]
+  #[cfg_attr(feature = "precomputed-tables", inline)]
+  #[cfg_attr(not(feature = "precomputed-tables"), inline(never))]
   fn ct_select(a: Self, b: Self, choice: u64) -> Self {
     Self {
       x: Fe448::ct_select(a.x, b.x, choice),

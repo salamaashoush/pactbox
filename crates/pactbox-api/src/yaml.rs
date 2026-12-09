@@ -217,16 +217,16 @@ fn scalar_value(text: &str, style: TScalarStyle, tag: Option<&Tag>) -> Json {
   if matches!(text, "null" | "Null" | "NULL" | "~" | "") {
     return Json::Null;
   }
-  let like = |words: [&str; 4]| {
-    words.iter().any(|w| {
-      let title: String = w[..1].to_uppercase() + &w[1..];
-      text == *w || text == w.to_uppercase() || text == title
-    })
-  };
-  if like(["y", "yes", "on", "true"]) {
+  if matches!(
+    text,
+    "y" | "Y" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" | "true" | "True" | "TRUE"
+  ) {
     return Json::Bool(true);
   }
-  if like(["n", "no", "off", "false"]) {
+  if matches!(
+    text,
+    "n" | "N" | "no" | "No" | "NO" | "off" | "Off" | "OFF" | "false" | "False" | "FALSE"
+  ) {
     return Json::Bool(false);
   }
   number_text(text).map_or_else(|| Json::String(text.to_owned()), Json::Number)
