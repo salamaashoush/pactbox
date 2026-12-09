@@ -9,6 +9,7 @@ mod base64;
 mod blake2s;
 mod bn254;
 mod ed25519;
+mod ed448;
 mod hash;
 mod keccak;
 mod poseidon;
@@ -28,6 +29,10 @@ pub use blake2s::{
   Blake2sMidstate, LANES as BLAKE2S_LANES, SIGMA as BLAKE2S_SIGMA, blake2s_256, block_words, digest_bytes,
 };
 pub use bn254::{CurveError, G1Point, G2Check, G2Point, g1_add, g1_scalar_mul, g2_add, g2_scalar_mul, pairing_check};
+pub use ed448::{
+  Ed448Keypair, ed448_keyset_key, ed448_keyset_key_hex, ed448_public_key, ed448_sign, generate_ed448_keypair,
+  is_ed448_public_key_format, verify_ed448,
+};
 pub use ed25519::{Ed25519Keypair, ed25519_public_key, ed25519_sign, generate_ed25519_keypair, verify_ed25519};
 pub use hash::{PactHash, blake2b_256};
 pub use keccak::{hash_keccak256, keccak256, sha3_256};
