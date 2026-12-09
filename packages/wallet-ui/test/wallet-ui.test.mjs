@@ -53,6 +53,7 @@ describe("@pactbox/wallet-ui framework-agnostic bundle", () => {
   it("keeps the development wallet out of the production entry", async () => {
     const mod = await import("@pactbox/wallet-ui");
     assert.equal(mod.mountDevWallet, undefined);
+    assert.equal(mod.mountDevWalletOverlay, undefined);
     assert.equal(mod.approveSigning, undefined);
     const source = readFileSync(join(distDir, "index.js"), "utf8");
     assert.doesNotMatch(source, /@pactbox\/dev-wallet/);
@@ -62,6 +63,7 @@ describe("@pactbox/wallet-ui framework-agnostic bundle", () => {
   it("exports the dev wallet panel, approval and unlock helpers from ./dev", async () => {
     const mod = await import("@pactbox/wallet-ui/dev");
     assert.equal(typeof mod.mountDevWallet, "function");
+    assert.equal(typeof mod.mountDevWalletOverlay, "function");
     assert.equal(typeof mod.registerDevWalletElement, "function");
     assert.equal(typeof mod.approveSigning, "function");
     assert.equal(typeof mod.approveExternalSigning, "function");

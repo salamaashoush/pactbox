@@ -1,3 +1,11 @@
+/** Fine-grained controls for the injected development wallet in dev mode. */
+export interface DevWalletPluginOptions {
+  /** Show interactive connect and transaction signing approval dialogs (defaults to `true`). */
+  readonly interactive?: boolean;
+  /** Show the floating Dev Wallet launcher pill and drawer (defaults to `true`). */
+  readonly overlay?: boolean;
+}
+
 /** Common options accepted by every `@pactbox/unplugin` bundler adapter. */
 export interface PactboxPluginOptions {
   /** Directory inside (or at) the Pact project containing `pact.toml`. Defaults to bundler root or `process.cwd()`. */
@@ -8,8 +16,8 @@ export interface PactboxPluginOptions {
   readonly allowLocal?: boolean;
   /** Path to the `pact` CLI script or binary (optional; defaults to `@pactbox/toolchain`'s bundled `pact` bin). */
   readonly pactBin?: string;
-  /** Disable automatic dev-wallet injection in development mode. */
-  readonly devWallet?: boolean;
+  /** Configure or disable automatic dev-wallet injection in development mode (defaults to `true`). */
+  readonly devWallet?: boolean | DevWalletPluginOptions;
   /** Logger callback for `pact dev` output lines. Defaults to `console.log`. */
   readonly log?: (line: string) => void;
 }

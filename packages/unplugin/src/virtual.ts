@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 
 import type { ProjectInfo, ProjectNetworkInfo } from "@pactbox/toolchain";
@@ -8,7 +9,7 @@ import {
   renderVirtualDevWalletStub,
   renderVirtualNetworkSource,
 } from "./render.js";
-import type { DevJson } from "./types.js";
+import type { DevJson, DevWalletPluginOptions } from "./types.js";
 
 export interface RenderNetworkOptions {
   readonly mode: "dev" | "prod";
@@ -153,17 +154,44 @@ export function renderNetworkModule(opts: RenderNetworkOptions): string {
   });
 }
 
+export interface RenderDevWalletOptions {
+  /** Project root used to detect whether `@pactbox/wallet-ui` and `@pactbox/wasm` are installed. */
+  readonly projectRoot?: string;
+  /** Plugin `devWallet` configuration (`true`, `false`, or `{ interactive, overlay }`). */
+  readonly devWallet?: boolean | DevWalletPluginOptions;
+  /** Override `@pactbox/wallet-ui/dev` availability detection (defaults to resolving from `projectRoot`). */
+  readonly hasWalletUi?: boolean;
+  /** Override `@pactbox/wasm` availability detection (defaults to resolving from `projectRoot`). */
+  readonly hasRuntime?: boolean;
+}
+
+function canResolveFromProject(specifier: string, projectRoot?: string): boolean {
+  if (projectRoot === undefined) return false;
+  try {
+    createRequire(join(projectRoot, "package.json")).resolve(specifier);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Generates ESM source for `virtual:pactbox/dev-wallet`.
  *
  * - In development: holds the local network's development accounts in a
- *   `DevWallet`, announces it as a Kadena provider, and connects to `pact
- *   dev`'s SSE `/dev/events` stream so deploy errors show as a banner.
+ *   `DevWallet`, mounts the Shadow DOM approval dialogs and floating Dev Wallet
+ *   drawer (when `@pactbox/wallet-ui` is installed), announces it as a Kadena
+ *   provider, and connects to `pact dev`'s SSE `/dev/events` stream so deploy
+ *   errors show as a banner.
  * - In production: an empty module that imports nothing, so neither the
  *   development wallet nor its keys can reach a production bundle.
  */
-export function renderDevWalletModule(mode: "dev" | "prod", devJson?: DevJson | null): string {
-  if (mode === "prod" || !devJson) {
+export function renderDevWalletModule(
+  mode: "dev" | "prod",
+  devJson?: DevJson | null,
+  options: RenderDevWalletOptions = {},
+): string {
+  if (mode === "prod" || !devJson || options.devWallet === false) {
     return renderVirtualDevWalletStub();
   }
 
@@ -182,33 +210,156 @@ export function renderDevWalletModule(mode: "dev" | "prod", devJson?: DevJson | 
   );
   const endpointJson = JSON.stringify(endpoint);
   const networkIdJson = JSON.stringify(devJson["network-id"]);
+  const chainsJson = JSON.stringify(devJson.chains.length > 0 ? devJson.chains : [0]);
+  const explorerJson = JSON.stringify(devJson.explorer ?? null);
+
+  const cfg = typeof options.devWallet === "object" && options.devWallet !== null ? options.devWallet : {};
+  const interactive = cfg.interactive !== false;
+  const showOverlay = cfg.overlay !== false;
+  const hasWalletUi =
+    options.hasWalletUi ?? canResolveFromProject("@pactbox/wallet-ui/dev", options.projectRoot);
+  const hasRuntime =
+    options.hasRuntime ?? canResolveFromProject("@pactbox/wasm", options.projectRoot);
+  const useUi = hasWalletUi && (interactive || showOverlay);
+
+  const walletInitLines = useUi
+    ? [
+        `  const wallet = new DevWallet({ local: devNetworkId });`,
+        `  let disposed = false;`,
+        `  let detachProvider = null;`,
+        `  let overlayHandle = null;`,
+        `  (async () => {`,
+        `    try {`,
+        `      await wallet.holdDevAccounts(devAccounts);`,
+        `      if (disposed) return;`,
+        `      const ui = await import("@pactbox/wallet-ui/dev");`,
+        `      if (disposed) return;`,
+        ...(hasRuntime
+          ? [
+              `      let rpc = {};`,
+              `      try {`,
+              `        const rt = await import("@pactbox/wasm");`,
+              `        if (disposed) return;`,
+              `        const net = rt.network(devNetworkId, { url: devEndpoint, local: true });`,
+              `        const internalAdapter = devWalletAdapter(wallet, { runtime: rt });`,
+              `        const acctClient = rt.accounts(net, {`,
+              `          sign: async (cmd) => {`,
+              `            const [signed] = await internalAdapter.sign([cmd]);`,
+              `            if (!signed) throw new Error("Dev wallet did not return a signed command");`,
+              `            return signed;`,
+              `          },`,
+              `        });`,
+              `        const chainStrings = devChains.map(String);`,
+              `        rpc = {`,
+              `          readBalance: async (account, chain) => {`,
+              `            const rows = await acctClient.details(account, [String(chain)]);`,
+              `            return rows[0]?.details?.balance ?? null;`,
+              `          },`,
+              `          balances: async (names) => {`,
+              `            const entries = await Promise.all(`,
+              `              names.map(async (name) => {`,
+              `                try {`,
+              `                  const rows = await acctClient.details(name, chainStrings);`,
+              `                  return [name, rows.map((r) => r.details?.balance ?? null)];`,
+              `                } catch {`,
+              `                  return [name, chainStrings.map(() => null)];`,
+              `                }`,
+              `              }),`,
+              `            );`,
+              `            return new Map(entries);`,
+              `          },`,
+              `          fund: async (req) => {`,
+              `            const res = await acctClient.fund(req.account, {`,
+              `              chain: String(req.chain),`,
+              `              amount: rt.decimal(req.amount),`,
+              `              ...(req.keys.length > 0 ? { guard: rt.keyset(req.keys) } : {}),`,
+              `            });`,
+              `            if (res.result.status !== "success") {`,
+              `              throw new Error(res.result.error.message || "Funding failed");`,
+              `            }`,
+              `          },`,
+              `          transfer: async (req) => {`,
+              `            const held = wallet.held.find((k) => k.keysetKey === req.fromKey || k.public === req.fromKey);`,
+              `            const publicKey = held && held.scheme === "ED448" ? held.public : req.fromKey;`,
+              `            const res = await acctClient.transfer({`,
+              `              from: req.from,`,
+              `              publicKey,`,
+              `              to: req.to,`,
+              `              amount: rt.decimal(req.amount),`,
+              `              chain: String(req.chain),`,
+              `            });`,
+              `            if (res.result.status !== "success") {`,
+              `              throw new Error(res.result.error.message || "Transfer failed");`,
+              `            }`,
+              `          },`,
+              `        };`,
+              `      } catch (err) {`,
+              `        console.warn("[pactbox] dev wallet balances/faucet unavailable:", err);`,
+              `      }`,
+            ]
+          : [`      const rpc = {};`]),
+        `      overlayHandle = ui.mountDevWalletOverlay({`,
+        `        wallet,`,
+        `        accounts: devAccounts,`,
+        `        endpoint: devEndpoint,`,
+        `        networkId: devNetworkId,`,
+        `        chains: devChains,`,
+        `        explorer: devExplorer,`,
+        `        interactive: ${JSON.stringify(interactive)},`,
+        `        overlay: ${JSON.stringify(showOverlay)},`,
+        `        ...rpc,`,
+        `      });`,
+        `      const provider = createDevWalletProvider(wallet, {`,
+        `        urls: [devEndpoint],`,
+        `        network: { networkId: devNetworkId, urls: [devEndpoint], chainId: devChains[0] ?? 0 },`,
+        `        ...overlayHandle.providerOptions,`,
+        `      });`,
+        `      overlayHandle.bindProvider(provider);`,
+        `      detachProvider = injectDevWalletProvider(provider, { urls: [devEndpoint] });`,
+        `    } catch (error) {`,
+        `      console.error("[pactbox] development wallet:", error);`,
+        `    }`,
+        `  })();`,
+        `  if (import.meta.hot) {`,
+        `    import.meta.hot.dispose(() => { disposed = true; overlayHandle?.dispose(); detachProvider?.(); wallet.destroy(); });`,
+        `  }`,
+      ]
+    : [
+        `  const wallet = new DevWallet({ local: devNetworkId, settingsStorage: null });`,
+        `  let disposed = false;`,
+        `  let detachProvider = null;`,
+        `  (async () => {`,
+        `    try {`,
+        `      await wallet.holdDevAccounts(devAccounts);`,
+        `      if (disposed) return;`,
+        `      detachProvider = injectDevWalletProvider(wallet, { urls: [devEndpoint] });`,
+        `    } catch (error) {`,
+        `      console.error("[pactbox] development wallet:", error);`,
+        `    }`,
+        `  })();`,
+        `  if (import.meta.hot) {`,
+        `    import.meta.hot.dispose(() => { disposed = true; detachProvider?.(); wallet.destroy(); });`,
+        `  }`,
+      ];
+
+  const walletDevImports = useUi
+    ? `import { createDevWalletProvider, devWalletAdapter, injectDevWalletProvider } from "@pactbox/wallet-dev";`
+    : `import { injectDevWalletProvider } from "@pactbox/wallet-dev";`;
 
   return [
     `"use client";`,
     `import { DevWallet } from "@pactbox/dev-wallet";`,
-    `import { injectDevWalletProvider } from "@pactbox/wallet-dev";`,
+    walletDevImports,
     `export const devAccounts = ${accountsPayload};`,
     `export const devEndpoint = ${endpointJson};`,
     `export const devNetworkId = ${networkIdJson};`,
+    `export const devChains = ${chainsJson};`,
+    `export const devExplorer = ${explorerJson};`,
     `let mounted = false;`,
     `export function mountDevWallet() {`,
     `  if (mounted || typeof window === "undefined" || typeof document === "undefined") return;`,
     `  mounted = true;`,
-    `  const wallet = new DevWallet({ local: devNetworkId, settingsStorage: null });`,
-    `  let disposed = false;`,
-    `  let detachProvider = null;`,
-    `  (async () => {`,
-    `    try {`,
-    `      await wallet.holdDevAccounts(devAccounts);`,
-    `      if (disposed) return;`,
-    `      detachProvider = injectDevWalletProvider(wallet, { urls: [devEndpoint] });`,
-    `    } catch (error) {`,
-    `      console.error("[pactbox] development wallet:", error);`,
-    `    }`,
-    `  })();`,
-    `  if (import.meta.hot) {`,
-    `    import.meta.hot.dispose(() => { disposed = true; detachProvider?.(); });`,
-    `  }`,
+    ...walletInitLines,
     `  if (typeof EventSource === "undefined") return;`,
     `  if (window.__PACTBOX_DEV_ES__) {`,
     `    try { window.__PACTBOX_DEV_ES__.close(); } catch {}`,
@@ -233,7 +384,7 @@ export function renderDevWalletModule(mode: "dev" | "prod", devJson?: DevJson | 
     `  const clearBanner = () => { if (banner) { banner.remove(); banner = null; } };`,
     `  const es = new EventSource(devEndpoint + "/dev/events");`,
     `  window.__PACTBOX_DEV_ES__ = es;`,
-    `  es.addEventListener("deployed", () => clearBanner());`,
+    `  es.addEventListener("deployed", () => { clearBanner(); ${useUi ? "overlayHandle?.bumpVersion();" : ""} });`,
     `  es.addEventListener("failed", (ev) => {`,
     `    try {`,
     `      const data = JSON.parse(ev.data);`,

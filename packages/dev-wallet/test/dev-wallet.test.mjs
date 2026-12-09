@@ -790,4 +790,74 @@ describe("@pactbox/dev-wallet & @pactbox/wallet-dev", () => {
     wallet.destroy();
     wallet2.destroy();
   });
+
+  it("supports optional interactive connect and sign approval gates on devWalletAdapter", async () => {
+    const wallet = new DevWallet({
+      local: "development",
+      store: memoryStore(),
+      settingsStorage: null,
+      backend: inlineBackend(),
+    });
+    const aliceKp = runtime.keygen();
+    const bobKp = runtime.keygen();
+    const alice = { name: "alice", account: `k:${aliceKp.publicKey}`, public: aliceKp.publicKey, secret: aliceKp.secretKey };
+    const bob = { name: "bob", account: `k:${bobKp.publicKey}`, public: bobKp.publicKey, secret: bobKp.secretKey };
+    await wallet.holdDevAccounts([alice, bob]);
+
+    let connectCalls = 0;
+    let signCalls = 0;
+    let allowSign = false;
+
+    const adapter = devWalletAdapter(wallet, {
+      runtime,
+      origin: "https://dapp.local",
+      appName: "Test dApp",
+      onConnectRequest: async (req) => {
+        connectCalls += 1;
+        assert.equal(req.appName, "Test dApp");
+        assert.equal(req.networkId, "development");
+        // Share only alice, hiding bob.
+        return req.accounts.filter((a) => a.label === "alice");
+      },
+      onSignRequest: async (req) => {
+        signCalls += 1;
+        assert.equal(req.appName, "Test dApp");
+        assert.equal(req.reviews.length, 1);
+        return allowSign;
+      },
+    });
+
+    const connected = await adapter.connect("development");
+    assert.equal(connectCalls, 1);
+    assert.equal(connected.length, 1);
+    assert.equal(connected[0].label, "alice");
+    assert.equal((await adapter.accounts()).length, 1);
+
+    const aliceCmd = runtime
+      .exec("(+ 1 2)")
+      .signer(aliceKp.publicKey, [runtime.capability("coin.GAS")])
+      .meta({ chainId: "0", sender: alice.account })
+      .build(localNet);
+
+    // Rejected by user -> throws WalletError.
+    await assert.rejects(() => adapter.sign([aliceCmd]), /rejected/i);
+    assert.equal(signCalls, 1);
+
+    // Approved by user -> signed cleanly.
+    allowSign = true;
+    const [signed] = await adapter.sign([aliceCmd]);
+    assert.equal(signCalls, 2);
+    assert.equal(runtime.isSigned(signed), true);
+
+    // Unshared bob account cannot be signed even when approved.
+    const bobCmd = runtime
+      .exec("(+ 1 2)")
+      .signer(bobKp.publicKey, [runtime.capability("coin.GAS")])
+      .meta({ chainId: "0", sender: bob.account })
+      .build(localNet);
+    await assert.rejects(() => adapter.sign([bobCmd]), /not shared/i);
+
+    await adapter.disconnect();
+    wallet.destroy();
+  });
 });

@@ -275,6 +275,10 @@ export function pactbox(options: PactboxPluginOptions = {}): VitePluginLike {
         return renderDevWalletModule(
           mode,
           mode === "dev" ? (session?.devJson() ?? readDevJson(project.root)) : null,
+          {
+            projectRoot: project.root,
+            ...(options.devWallet !== undefined ? { devWallet: options.devWallet } : {}),
+          },
         );
       }
       return undefined;

@@ -42,6 +42,8 @@ declare module "virtual:pactbox/dev-wallet" {
   export const devAccounts: readonly DevAccountEntry[];
   export const devEndpoint: string;
   export const devNetworkId: string;
+  export const devChains: readonly number[];
+  export const devExplorer: string | null;
   export function mountDevWallet(): void;
   export function PactDevWallet(): null;
 }

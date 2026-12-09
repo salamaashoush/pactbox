@@ -119,7 +119,13 @@ export function writeGeneratedVirtuals(
       ...(options.allowLocal !== undefined && { allowLocal: options.allowLocal }),
     }),
   );
-  writeFileSync(devWalletPath, renderDevWalletModule(mode, devJson));
+  writeFileSync(
+    devWalletPath,
+    renderDevWalletModule(mode, devJson, {
+      projectRoot: project.root,
+      ...(options.devWallet !== undefined ? { devWallet: options.devWallet } : {}),
+    }),
+  );
   return { networkPath, devWalletPath };
 }
 

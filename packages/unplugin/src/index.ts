@@ -11,6 +11,7 @@ export {
   type DevFailedEvent,
   type DevJson,
   type DevLock,
+  type DevWalletPluginOptions,
   type PactboxPluginOptions,
   RESOLVED_DEV_WALLET_ID,
   RESOLVED_NETWORK_ID,
@@ -18,6 +19,7 @@ export {
   VIRTUAL_NETWORK_ID,
 } from "./types.js";
 export {
+  type RenderDevWalletOptions,
   type RenderNetworkOptions,
   readDevJson,
   renderDevWalletModule,

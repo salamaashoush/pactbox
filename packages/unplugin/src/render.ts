@@ -184,6 +184,8 @@ export function renderVirtualDevWalletStub(opts: RenderVirtualDevWalletStubOptio
     `export const devAccounts = [];`,
     `export const devEndpoint = ${JSON.stringify(opts.endpoint ?? "")};`,
     `export const devNetworkId = ${JSON.stringify(opts.networkId ?? "")};`,
+    `export const devChains = [];`,
+    `export const devExplorer = null;`,
     `export function mountDevWallet() {}`,
     `export function PactDevWallet() { return null; }`,
     "",

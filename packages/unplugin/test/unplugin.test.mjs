@@ -649,6 +649,76 @@ console.log(network.id, ${JSON.stringify(info.devSecrets[0])});
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("renders interactive dev-wallet overlay with approval prompts when @pactbox/wallet-ui is available", () => {
+    const devJson = {
+      endpoint: "http://127.0.0.1:1848",
+      explorer: "http://127.0.0.1:1848/explorer",
+      "network-id": "development",
+      chains: [0, 1],
+      namespace: "n_test",
+      accounts: [
+        {
+          name: "alice",
+          account: "k:0000000000000000000000000000000000000000000000000000000000000001",
+          public: "0000000000000000000000000000000000000000000000000000000000000001",
+          secret: "1111111111111111111111111111111111111111111111111111111111111111",
+          scheme: "ED25519",
+          keysetKey: "0000000000000000000000000000000000000000000000000000000000000001",
+        },
+      ],
+    };
+
+    const fullSrc = unplugin.renderDevWalletModule("dev", devJson, {
+      hasWalletUi: true,
+      hasRuntime: true,
+    });
+    assert.ok(fullSrc.includes('import("@pactbox/wallet-ui/dev")'), "imports wallet-ui/dev lazily on the client");
+    assert.ok(fullSrc.includes('import("@pactbox/wasm")'), "wires Chainweb balances/faucet when runtime is available");
+    assert.ok(fullSrc.includes("mountDevWalletOverlay("), "mounts Shadow DOM approval & drawer overlay");
+    assert.ok(fullSrc.includes("createDevWalletProvider("), "builds gated DevWalletProvider with overlay options");
+    assert.ok(fullSrc.includes("interactive: true"), "interactive approvals enabled by default");
+    assert.ok(fullSrc.includes("overlay: true"), "floating drawer enabled by default");
+    assert.ok(fullSrc.includes("export const devChains = [0,1];"));
+    assert.ok(fullSrc.includes('export const devExplorer = "http://127.0.0.1:1848/explorer";'));
+    assert.ok(
+      fullSrc.indexOf("await wallet.holdDevAccounts(devAccounts)") < fullSrc.indexOf("injectDevWalletProvider(provider"),
+      "holds dev accounts before announcing the provider",
+    );
+
+    const silentOverlay = unplugin.renderDevWalletModule("dev", devJson, {
+      hasWalletUi: true,
+      hasRuntime: false,
+      devWallet: { interactive: false, overlay: true },
+    });
+    assert.ok(silentOverlay.includes("interactive: false"));
+    assert.ok(silentOverlay.includes("overlay: true"));
+    assert.ok(!silentOverlay.includes('import("@pactbox/wasm")'));
+
+    const headless = unplugin.renderDevWalletModule("dev", devJson, {
+      hasWalletUi: true,
+      hasRuntime: true,
+      devWallet: { interactive: false, overlay: false },
+    });
+    assert.ok(!headless.includes("mountDevWalletOverlay"));
+    assert.ok(headless.includes("injectDevWalletProvider(wallet"));
+
+    const disabled = unplugin.renderDevWalletModule("dev", devJson, {
+      hasWalletUi: true,
+      hasRuntime: true,
+      devWallet: false,
+    });
+    assert.ok(!disabled.includes("1111111111111111111111111111111111111111111111111111111111111111"));
+    assert.ok(!disabled.includes("@pactbox/wallet-ui"));
+
+    const prod = unplugin.renderDevWalletModule("prod", devJson, {
+      hasWalletUi: true,
+      hasRuntime: true,
+    });
+    assert.ok(!prod.includes("@pactbox/dev-wallet"));
+    assert.ok(!prod.includes("@pactbox/wallet-ui"));
+    assert.ok(!prod.includes("1111111111111111111111111111111111111111111111111111111111111111"));
+  });
 });
 
 function runMockCompilerScan(plugin, fileName, content, extraOpts = {}) {
