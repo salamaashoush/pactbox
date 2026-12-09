@@ -39,17 +39,17 @@ export function BraidGraph(props: {
     const filtered = props.blocks.filter((b) => chainSet.has(b.chainId));
     const uniqueHeights = Array.from(new Set(filtered.map((b) => b.height)))
       .sort((a, b) => b - a)
-      .slice(0, 7)
+      .slice(0, 11)
       .reverse();
 
-    const leftPad = 56;
+    const leftPad = 52;
     const topPad = 28;
-    const colGap = 104;
-    const rowGap = chainList.length > 12 ? 26 : 32;
-    const pillW = 74;
+    const colGap = 108;
+    const rowGap = chainList.length > 12 ? 26 : 31;
+    const pillW = 78;
     const pillH = chainList.length > 12 ? 19 : 22;
 
-    const width = Math.max(540, leftPad + Math.max(uniqueHeights.length, 1) * colGap + 24);
+    const width = Math.max(640, leftPad + Math.max(uniqueHeights.length, 1) * colGap + 8);
     const height = Math.max(120, topPad + Math.max(chainList.length, 1) * rowGap + 18);
 
     const heightIdx = new Map(uniqueHeights.map((h, i) => [h, i]));
@@ -129,31 +129,21 @@ export function BraidGraph(props: {
   const showGroupToggle = () => props.chains.length > 10;
 
   return (
-    <section class="terminal" aria-label="Chainweb Braid Topology">
-      <div class="terminal-head">
-        <span class="terminal-title">
-          <span class="terminal-dots" aria-hidden="true">
-            <span />
-            <span />
-            <span />
-          </span>
-          <span>Live Chainweb Braid</span>
-          <span style="color:var(--kda-term-subtle);font-weight:400">
+    <section class="braid-section" aria-label="Chainweb Braid Topology">
+      <div class="braid-head">
+        <div class="row-inline" style="gap:0.5rem">
+          <h2 class="card-title">Live Braid</h2>
+          <span class="subtle num">
             {`${layout().uniqueHeights.length} heights × ${layout().chainList.length} chains`}
           </span>
-        </span>
-        <div class="row-inline">
+        </div>
+        <div class="row-inline" style="gap:0.75rem">
           <Show when={showGroupToggle()}>
-            <div class="row-inline" style="gap:0.25rem">
+            <div class="chip-bar">
               {(["all", "low", "high"] as const).map((g) => (
                 <button
                   type="button"
-                  class="btn btn-sm"
-                  style={
-                    chainGroup() === g
-                      ? "background:rgba(52,211,153,0.18);border-color:rgba(52,211,153,0.45);color:#34d399"
-                      : "background:transparent;border-color:rgba(236,244,241,0.14);color:#93aba4"
-                  }
+                  class={chainGroup() === g ? "chip active" : "chip"}
                   onClick={() => setChainGroup(g)}
                 >
                   {g === "all" ? "All" : g === "low" ? "C0–9" : "C10+"}
@@ -163,16 +153,25 @@ export function BraidGraph(props: {
           </Show>
           <div class="braid-legend">
             <span class="braid-legend-item">
-              <span class="braid-swatch" style="background:#1a2730;border:1px solid #3c5462" />
+              <span
+                class="braid-swatch"
+                style="background:var(--kda-braid-node);border:1px solid var(--kda-braid-node-stroke)"
+              />
               Coinbase
             </span>
             <span class="braid-legend-item">
-              <span class="braid-swatch" style="background:#059669;border:1px solid #34d399" />
+              <span
+                class="braid-swatch"
+                style="background:var(--kda-braid-tx);border:1px solid var(--kda-braid-tx-stroke)"
+              />
               User Txs
             </span>
             <span class="braid-legend-item">
-              <span class="braid-swatch" style="background:transparent;border:2px solid #38bdf8" />
-              Braided Neighbors
+              <span
+                class="braid-swatch"
+                style="background:transparent;border:1.5px solid var(--kda-cyan)"
+              />
+              Neighbors
             </span>
           </div>
         </div>
@@ -182,7 +181,7 @@ export function BraidGraph(props: {
         <Show
           when={layout().positions.length > 0}
           fallback={
-            <div style="padding:2rem 1rem;text-align:center;color:var(--kda-term-muted);font-size:0.82rem">
+            <div style="padding:2rem 1rem;text-align:center;color:var(--kda-ink-subtle);font-size:0.8rem">
               Waiting for blocks to build the Chainweb braid…
             </div>
           }
@@ -202,7 +201,7 @@ export function BraidGraph(props: {
                   x={layout().leftPad + i() * layout().colGap + layout().pillW / 2}
                   y={16}
                   text-anchor="middle"
-                  fill="#6e8680"
+                  fill="var(--kda-braid-label)"
                   font-size="11"
                   font-family="var(--kda-font-mono)"
                 >
@@ -220,9 +219,9 @@ export function BraidGraph(props: {
                     <text
                       x={12}
                       y={cy() + 4}
-                      fill="#93aba4"
+                      fill="var(--kda-braid-label)"
                       font-size="11"
-                      font-weight="600"
+                      font-weight="550"
                       font-family="var(--kda-font-mono)"
                     >
                       {`C${cid}`}
@@ -232,8 +231,7 @@ export function BraidGraph(props: {
                       y1={cy()}
                       x2={layout().width - 14}
                       y2={cy()}
-                      stroke="rgba(236,244,241,0.06)"
-                      stroke-dasharray="2 4"
+                      stroke="var(--kda-braid-guide)"
                     />
                   </g>
                 );
@@ -251,8 +249,8 @@ export function BraidGraph(props: {
                       y1={parent()!.cy}
                       x2={node.x}
                       y2={node.cy}
-                      stroke="rgba(52,211,153,0.18)"
-                      stroke-width="1.2"
+                      stroke="var(--kda-braid-edge)"
+                      stroke-width="1"
                     />
                   </Show>
                 );
@@ -269,8 +267,8 @@ export function BraidGraph(props: {
                     y1={edge.to.cy}
                     x2={edge.from.x}
                     y2={edge.from.cy}
-                    stroke="#34d399"
-                    stroke-width="2.6"
+                    stroke="var(--kda-emerald)"
+                    stroke-width="2"
                   />
                 );
               }}
@@ -286,8 +284,8 @@ export function BraidGraph(props: {
                   <path
                     d={d()}
                     fill="none"
-                    stroke="#38bdf8"
-                    stroke-width="2"
+                    stroke="var(--kda-cyan)"
+                    stroke-width="1.75"
                     stroke-dasharray="4 3"
                   />
                 );
@@ -303,19 +301,29 @@ export function BraidGraph(props: {
                 const fill = () =>
                   hasTxs()
                     ? isHovered()
-                      ? "#10b981"
-                      : "rgba(5,150,105,0.42)"
+                      ? "var(--kda-braid-tx-hover)"
+                      : "var(--kda-braid-tx)"
                     : isHovered()
-                      ? "#223440"
-                      : "#131e26";
+                      ? "var(--kda-braid-node-hover)"
+                      : "var(--kda-braid-node)";
                 const stroke = () =>
                   isHovered()
-                    ? "#6ee7b7"
+                    ? hasTxs()
+                      ? "var(--kda-emerald)"
+                      : "var(--kda-border-strong)"
                     : isLinked()
-                      ? "#38bdf8"
+                      ? "var(--kda-cyan)"
                       : hasTxs()
-                        ? "#34d399"
-                        : "rgba(147,171,164,0.28)";
+                        ? "var(--kda-braid-tx-stroke)"
+                        : "var(--kda-braid-node-stroke)";
+                const textFill = () =>
+                  hasTxs()
+                    ? isHovered()
+                      ? "var(--kda-braid-tx-ink-hover)"
+                      : "var(--kda-braid-tx-ink)"
+                    : isHovered()
+                      ? "var(--kda-ink)"
+                      : "var(--kda-braid-node-ink)";
 
                 return (
                   <g
@@ -337,15 +345,15 @@ export function BraidGraph(props: {
                   >
                     <Show when={node.block.hasContinuation || isLinked()}>
                       <rect
-                        x={node.x - 2.5}
-                        y={node.y - 2.5}
-                        width={node.w + 5}
-                        height={node.h + 5}
-                        rx="7.5"
+                        x={node.x - 2}
+                        y={node.y - 2}
+                        width={node.w + 4}
+                        height={node.h + 4}
+                        rx="6.5"
                         fill="none"
-                        stroke="#38bdf8"
+                        stroke="var(--kda-cyan)"
                         stroke-opacity="0.7"
-                        stroke-width="1.4"
+                        stroke-width="1.25"
                       />
                     </Show>
                     <rect
@@ -353,18 +361,18 @@ export function BraidGraph(props: {
                       y={node.y}
                       width={node.w}
                       height={node.h}
-                      rx="6"
+                      rx="5"
                       fill={fill()}
                       stroke={stroke()}
-                      stroke-width={isHovered() || isLinked() ? "1.8" : "1.1"}
+                      stroke-width={isHovered() || isLinked() ? "1.5" : "1"}
                     />
                     <text
                       x={node.cx}
                       y={node.cy + 3.5}
                       text-anchor="middle"
-                      fill={hasTxs() || isHovered() ? "#ecf4f1" : "#93aba4"}
+                      fill={textFill()}
                       font-size="10.5"
-                      font-weight={hasTxs() ? "650" : "500"}
+                      font-weight={hasTxs() ? "600" : "500"}
                       font-family="var(--kda-font-mono)"
                     >
                       {hasTxs() ? `${node.block.txCount} tx` : shortHash(node.block.hash, 4, 3)}
@@ -385,18 +393,18 @@ export function BraidGraph(props: {
             const top = Math.max(10, Math.min(n.y - 8, layout().height - 96));
             return (
               <div class="braid-tooltip" style={`left:${left}px;top:${top}px`}>
-                <div class="row-between" style="margin-bottom:0.25rem">
-                  <strong class="mono" style="color:#34d399">{`Chain ${b.chainId} · #${b.height}`}</strong>
-                  <span style="color:#38bdf8;font-size:0.7rem">{relativeTime(b.creationTime, nowMs())}</span>
+                <div class="row-between" style="margin-bottom:0.2rem">
+                  <strong class="mono" style="color:var(--kda-ink)">{`Chain ${b.chainId} · #${b.height}`}</strong>
+                  <span class="subtle" style="font-size:0.7rem">{relativeTime(b.creationTime, nowMs())}</span>
                 </div>
-                <div class="mono" style="color:#93aba4;font-size:0.71rem">{shortHash(b.hash, 12, 8)}</div>
-                <div class="row-between" style="margin-top:0.35rem;font-size:0.72rem;color:#ecf4f1">
+                <div class="mono subtle" style="font-size:0.71rem">{shortHash(b.hash, 12, 8)}</div>
+                <div class="row-between" style="margin-top:0.35rem;font-size:0.72rem;color:var(--kda-ink-muted)">
                   <span>{`${b.txCount} user tx${b.txCount === 1 ? "" : "s"}`}</span>
-                  <span class="num">{`${formatKda(b.totalGasUsedInKda, 6)} KDA gas`}</span>
+                  <span class="num">{`${formatKda(b.totalGasUsedInKda, 6)} KDA`}</span>
                 </div>
                 <Show when={(b.neighbors?.length ?? 0) > 0}>
-                  <div style="margin-top:0.25rem;font-size:0.69rem;color:#7dd3fc">
-                    {`Braided with chains ${b.neighbors!.map((nb) => nb.chainId).join(", ")}`}
+                  <div style="margin-top:0.25rem;font-size:0.69rem;color:var(--kda-cyan)">
+                    {`Neighbors: ${b.neighbors!.map((nb) => `C${nb.chainId}`).join(", ")}`}
                   </div>
                 </Show>
               </div>

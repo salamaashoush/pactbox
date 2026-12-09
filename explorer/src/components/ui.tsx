@@ -254,14 +254,7 @@ export function CodeTerminal(props: {
   return (
     <div class="terminal">
       <div class="terminal-head">
-        <span class="terminal-title">
-          <span class="terminal-dots" aria-hidden="true">
-            <span />
-            <span />
-            <span />
-          </span>
-          <span>{props.title}</span>
-        </span>
+        <span class="terminal-title">{props.title}</span>
         <CopyButton value={props.code} label="Copy source" />
       </div>
       <Show

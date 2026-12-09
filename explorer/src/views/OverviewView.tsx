@@ -253,9 +253,9 @@ export function OverviewView() {
         </Card>
       </div>
 
-      {/* Compact Per-Chain Matrix */}
+      {/* Seamless Hairline Per-Chain Grid */}
       <Show when={chainRows().length > 0}>
-        <Card title={`Chains Matrix (${chainRows().length})`}>
+        <Card title={`Chains (${chainRows().length})`} flush>
           <div class="chain-matrix">
             <For each={chainRows()}>
               {(c) => (
@@ -264,13 +264,13 @@ export function OverviewView() {
                   href={routeHref({ kind: "blocks", chain: c.chainId, height: null })}
                 >
                   <div class="chain-cell-head">
-                    <span class="mono" style="color:var(--kda-cyan)">{`Chain ${c.chainId}`}</span>
+                    <span class="mono">{`Chain ${c.chainId}`}</span>
                     <span class="num subtle">{`#${formatNumber(c.blocksCount)}`}</span>
                   </div>
                   <div class="chain-cell-stat num">
                     {mode() === "indexer"
                       ? `${formatNumber(c.transactionCount)} txs`
-                      : "Click to browse"}
+                      : "Browse chain"}
                   </div>
                   <Show when={mode() === "indexer"}>
                     <div class="subtle num">{`${formatKda(c.totalGasUsedInKda, 4)} KDA`}</div>

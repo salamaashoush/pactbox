@@ -1,7 +1,7 @@
 /* ==========================================================================
-   PactBox Chainweb Explorer — "Emerald & Braided Cyan" Design Tokens
-   100% offline system font stacks + exact Porcelain Emerald / Obsidian Emerald
-   + Forged Terminal tokens from site/theme/theme.css.
+   PactBox Chainweb Explorer — Precision Neutral + Restrained Emerald Tokens
+   100% offline system font stacks, matte zinc surfaces, 1px hairline rules,
+   and theme-aware code & braid palettes (no always-dark window chrome).
    ========================================================================== */
 
 :root {
@@ -9,107 +9,147 @@
   --kda-font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --kda-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
 
-  /* Porcelain Emerald (Light) */
-  --kda-bg: #f6faf8;
+  /* Clean Neutral Matte (Light) */
+  --kda-bg: #ffffff;
   --kda-surface: #ffffff;
-  --kda-surface-muted: #edf4f1;
-  --kda-surface-hover: #f2f8f5;
-  --kda-border: rgba(11, 22, 20, 0.1);
-  --kda-border-strong: rgba(11, 22, 20, 0.18);
-  --kda-ink: #0b1614;
-  --kda-ink-muted: #3d524c;
-  --kda-ink-subtle: #5f756f;
+  --kda-surface-subtle: #fafafa;
+  --kda-surface-muted: #f4f4f5;
+  --kda-surface-hover: #f4f4f5;
+  --kda-border: rgba(9, 9, 11, 0.09);
+  --kda-border-strong: rgba(9, 9, 11, 0.16);
+  --kda-ink: #09090b;
+  --kda-ink-muted: #52525b;
+  --kda-ink-subtle: #71717a;
 
+  /* Restrained semantic accents */
   --kda-emerald: #059669;
   --kda-emerald-hover: #047857;
   --kda-emerald-hi: #10b981;
-  --kda-emerald-soft: rgba(5, 150, 105, 0.1);
-  --kda-emerald-border: rgba(5, 150, 105, 0.3);
-  --kda-emerald-glow: rgba(16, 185, 129, 0.16);
+  --kda-emerald-soft: rgba(5, 150, 105, 0.08);
+  --kda-emerald-border: rgba(5, 150, 105, 0.24);
+  --kda-emerald-glow: rgba(16, 185, 129, 0.14);
 
   --kda-cyan: #0284c7;
   --kda-cyan-hi: #0ea5e9;
-  --kda-cyan-soft: rgba(2, 132, 199, 0.1);
-  --kda-cyan-border: rgba(2, 132, 199, 0.28);
-  --kda-cyan-glow: rgba(14, 165, 233, 0.14);
+  --kda-cyan-soft: rgba(2, 132, 199, 0.08);
+  --kda-cyan-border: rgba(2, 132, 199, 0.22);
+  --kda-cyan-glow: rgba(14, 165, 233, 0.12);
 
-  --kda-amber: #d97706;
-  --kda-amber-soft: rgba(217, 119, 6, 0.11);
-  --kda-amber-border: rgba(217, 119, 6, 0.3);
+  --kda-amber: #b45309;
+  --kda-amber-soft: rgba(217, 119, 6, 0.09);
+  --kda-amber-border: rgba(217, 119, 6, 0.24);
 
   --kda-rose: #be123c;
-  --kda-rose-soft: rgba(190, 18, 60, 0.1);
-  --kda-rose-border: rgba(190, 18, 60, 0.3);
+  --kda-rose-soft: rgba(190, 18, 60, 0.08);
+  --kda-rose-border: rgba(190, 18, 60, 0.24);
 
-  --kda-grid-dot: rgba(11, 22, 20, 0.11);
+  /* Floating overlays only (command palette, tooltips, toasts) */
+  --kda-shadow-overlay: 0 16px 40px -12px rgba(9, 9, 11, 0.16), 0 2px 6px rgba(9, 9, 11, 0.06);
 
-  --kda-shadow-sm: 0 1px 2px rgba(7, 16, 14, 0.05), 0 1px 3px rgba(7, 16, 14, 0.03);
-  --kda-shadow-md: 0 14px 34px -14px rgba(7, 16, 14, 0.14), 0 2px 6px rgba(7, 16, 14, 0.04);
-  --kda-shadow-terminal: 0 22px 54px -22px rgba(7, 11, 14, 0.42), 0 4px 14px rgba(7, 11, 14, 0.16);
+  /* Theme-aware Code & GraphQL surface (Light) */
+  --kda-code-bg: #fafafa;
+  --kda-code-head: #f4f4f5;
+  --kda-code-ink: #18181b;
+  --kda-code-muted: #52525b;
+  --kda-code-subtle: #71717a;
 
-  /* Always-dark Forged Terminal surface */
-  --kda-term-bg: #0a1014;
-  --kda-term-header: #0f171d;
-  --kda-term-footer: #070c0f;
-  --kda-term-surface: #111b22;
-  --kda-term-border: rgba(236, 244, 241, 0.12);
-  --kda-term-border-soft: rgba(236, 244, 241, 0.07);
-  --kda-term-ink: #ecf4f1;
-  --kda-term-muted: #93aba4;
-  --kda-term-subtle: #6e8680;
-  --kda-term-dot: rgba(236, 244, 241, 0.08);
+  /* Syntax colors (Light) */
+  --kda-syn-kw: #047857;
+  --kda-syn-fn: #0369a1;
+  --kda-syn-str: #b45309;
+  --kda-syn-num: #c2410c;
+  --kda-syn-type: #6d28d9;
+  --kda-syn-comment: #71717a;
+  --kda-syn-punct: #71717a;
+  --kda-syn-key: #0369a1;
+  --kda-syn-sym: #be185d;
 
-  /* Syntax colors on Forged Terminal */
+  /* Theme-aware Braid SVG tokens (Light) */
+  --kda-braid-bg: #fafafa;
+  --kda-braid-guide: rgba(9, 9, 11, 0.06);
+  --kda-braid-edge: rgba(9, 9, 11, 0.15);
+  --kda-braid-node: #ffffff;
+  --kda-braid-node-hover: #f4f4f5;
+  --kda-braid-node-stroke: rgba(9, 9, 11, 0.14);
+  --kda-braid-node-ink: #52525b;
+  --kda-braid-tx: rgba(5, 150, 105, 0.11);
+  --kda-braid-tx-hover: #059669;
+  --kda-braid-tx-stroke: rgba(5, 150, 105, 0.42);
+  --kda-braid-tx-ink: #065f46;
+  --kda-braid-tx-ink-hover: #ffffff;
+  --kda-braid-label: #71717a;
+
+  --kda-radius-sm: 6px;
+  --kda-radius-md: 8px;
+  --kda-radius-lg: 10px;
+}
+
+html.dark {
+  /* True Matte Zinc (Dark) */
+  --kda-bg: #09090b;
+  --kda-surface: #0c0c0f;
+  --kda-surface-subtle: #111115;
+  --kda-surface-muted: #18181c;
+  --kda-surface-hover: #18181d;
+  --kda-border: rgba(255, 255, 255, 0.08);
+  --kda-border-strong: rgba(255, 255, 255, 0.15);
+  --kda-ink: #f4f4f5;
+  --kda-ink-muted: #a1a1aa;
+  --kda-ink-subtle: #71717a;
+
+  --kda-emerald: #34d399;
+  --kda-emerald-hover: #6ee7b7;
+  --kda-emerald-hi: #10b981;
+  --kda-emerald-soft: rgba(16, 185, 129, 0.12);
+  --kda-emerald-border: rgba(52, 211, 153, 0.28);
+  --kda-emerald-glow: rgba(16, 185, 129, 0.18);
+
+  --kda-cyan: #38bdf8;
+  --kda-cyan-hi: #7dd3fc;
+  --kda-cyan-soft: rgba(56, 189, 248, 0.11);
+  --kda-cyan-border: rgba(56, 189, 248, 0.26);
+  --kda-cyan-glow: rgba(56, 189, 248, 0.15);
+
+  --kda-amber: #fbbf24;
+  --kda-amber-soft: rgba(251, 191, 36, 0.11);
+  --kda-amber-border: rgba(251, 191, 36, 0.28);
+
+  --kda-rose: #fb7185;
+  --kda-rose-soft: rgba(251, 113, 133, 0.12);
+  --kda-rose-border: rgba(251, 113, 133, 0.28);
+
+  --kda-shadow-overlay: 0 20px 48px -14px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255, 255, 255, 0.06);
+
+  /* Theme-aware Code & GraphQL surface (Dark) */
+  --kda-code-bg: #0c0c0f;
+  --kda-code-head: #111115;
+  --kda-code-ink: #e4e4e7;
+  --kda-code-muted: #a1a1aa;
+  --kda-code-subtle: #71717a;
+
+  /* Syntax colors (Dark) */
   --kda-syn-kw: #34d399;
   --kda-syn-fn: #38bdf8;
   --kda-syn-str: #fbbf24;
   --kda-syn-num: #fb923c;
   --kda-syn-type: #a78bfa;
-  --kda-syn-comment: #627b74;
-  --kda-syn-punct: #7f9a93;
+  --kda-syn-comment: #71717a;
+  --kda-syn-punct: #71717a;
   --kda-syn-key: #7dd3fc;
+  --kda-syn-sym: #f472b6;
 
-  --kda-radius-sm: 6px;
-  --kda-radius-md: 10px;
-  --kda-radius-lg: 14px;
-}
-
-html.dark {
-  /* Deep Obsidian Emerald (Dark) */
-  --kda-bg: #070b0e;
-  --kda-surface: #0c1317;
-  --kda-surface-muted: #111b21;
-  --kda-surface-hover: #16222a;
-  --kda-border: rgba(236, 244, 241, 0.1);
-  --kda-border-strong: rgba(236, 244, 241, 0.19);
-  --kda-ink: #ecf4f1;
-  --kda-ink-muted: #9ab3ac;
-  --kda-ink-subtle: #78938b;
-
-  --kda-emerald: #34d399;
-  --kda-emerald-hover: #6ee7b7;
-  --kda-emerald-hi: #6ee7b7;
-  --kda-emerald-soft: rgba(52, 211, 153, 0.13);
-  --kda-emerald-border: rgba(52, 211, 153, 0.34);
-  --kda-emerald-glow: rgba(52, 211, 153, 0.22);
-
-  --kda-cyan: #38bdf8;
-  --kda-cyan-hi: #7dd3fc;
-  --kda-cyan-soft: rgba(56, 189, 248, 0.13);
-  --kda-cyan-border: rgba(56, 189, 248, 0.32);
-  --kda-cyan-glow: rgba(56, 189, 248, 0.18);
-
-  --kda-amber: #fbbf24;
-  --kda-amber-soft: rgba(251, 191, 36, 0.13);
-  --kda-amber-border: rgba(251, 191, 36, 0.34);
-
-  --kda-rose: #fb7185;
-  --kda-rose-soft: rgba(251, 113, 133, 0.14);
-  --kda-rose-border: rgba(251, 113, 133, 0.36);
-
-  --kda-grid-dot: rgba(236, 244, 241, 0.11);
-
-  --kda-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.42);
-  --kda-shadow-md: 0 16px 40px -16px rgba(0, 0, 0, 0.68);
-  --kda-shadow-terminal: 0 26px 64px -22px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(52, 211, 153, 0.14);
+  /* Theme-aware Braid SVG tokens (Dark) */
+  --kda-braid-bg: #0c0c0f;
+  --kda-braid-guide: rgba(255, 255, 255, 0.045);
+  --kda-braid-edge: rgba(255, 255, 255, 0.13);
+  --kda-braid-node: #141418;
+  --kda-braid-node-hover: #1e1e24;
+  --kda-braid-node-stroke: rgba(255, 255, 255, 0.11);
+  --kda-braid-node-ink: #a1a1aa;
+  --kda-braid-tx: rgba(16, 185, 129, 0.18);
+  --kda-braid-tx-hover: #10b981;
+  --kda-braid-tx-stroke: rgba(52, 211, 153, 0.46);
+  --kda-braid-tx-ink: #6ee7b7;
+  --kda-braid-tx-ink-hover: #04130e;
+  --kda-braid-label: #71717a;
 }

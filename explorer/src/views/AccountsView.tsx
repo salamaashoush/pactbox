@@ -200,7 +200,8 @@ export function AccountsView(props: { readonly pubkey: string | null }) {
       <Show when={isDevnet()}>
         <Card
           title="Devnet Quick Accounts (Chain 0)"
-          action={<span class="badge badge-emerald">sender00–09</span>}
+          flush
+          action={<span class="badge">sender00–09</span>}
         >
           <Show when={!quickLoading() || quickBalances().length > 0} fallback={<SkeletonRows count={3} />}>
             <div class="chain-matrix">
@@ -209,11 +210,11 @@ export function AccountsView(props: { readonly pubkey: string | null }) {
                   <button
                     type="button"
                     class="chain-cell"
-                    style="text-align:left;cursor:pointer"
+                    style="border:none;text-align:left;cursor:pointer"
                     onClick={() => navigate({ kind: "account", accountName: item.account })}
                   >
                     <div class="chain-cell-head">
-                      <span class="mono" style="color:var(--kda-emerald)">
+                      <span class="mono">
                         {item.account}
                       </span>
                     </div>

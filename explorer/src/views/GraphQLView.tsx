@@ -209,44 +209,41 @@ export function GraphQLView() {
     >
       <div class="gql-layout">
         {/* Preset Sidebar */}
-        <Card title="Presets">
-          <div class="outline-list">
-            <For each={PRESETS}>
-              {(preset) => (
-                <button
-                  type="button"
-                  class="outline-item"
-                  onClick={() => loadPreset(preset)}
-                >
-                  <span class="outline-kind">Q</span>
-                  <span class="truncate">{preset.label}</span>
-                </button>
-              )}
-            </For>
+        <aside class="terminal" aria-label="Query presets">
+          <div class="terminal-head">
+            <span class="terminal-title">Presets</span>
           </div>
-          <div class="subtle" style="margin-top:0.8rem;padding-top:0.65rem;border-top:1px solid var(--kda-border)">
-            100% offline workspace. Press <span class="exp-kbd">⌘↵</span> to execute.
+          <div style="padding:0.5rem">
+            <div class="outline-list">
+              <For each={PRESETS}>
+                {(preset) => (
+                  <button
+                    type="button"
+                    class="outline-item"
+                    onClick={() => loadPreset(preset)}
+                  >
+                    <span class="outline-kind">Q</span>
+                    <span class="truncate">{preset.label}</span>
+                  </button>
+                )}
+              </For>
+            </div>
+            <div class="subtle" style="margin-top:0.65rem;padding:0.55rem 0.35rem 0.15rem;border-top:1px solid var(--kda-border)">
+              100% offline. Press <span class="exp-kbd">⌘↵</span> to run.
+            </div>
           </div>
-        </Card>
+        </aside>
 
         {/* Editor + Response / Schema Explorer */}
         <div class="gql-panes">
           <div class="stack">
             <div class="terminal">
               <div class="terminal-head">
-                <span class="terminal-title">
-                  <span class="terminal-dots" aria-hidden="true">
-                    <span />
-                    <span />
-                    <span />
-                  </span>
-                  <span>GraphQL Operation</span>
-                </span>
+                <span class="terminal-title">GraphQL Operation</span>
                 <div class="row-inline">
                   <button
                     type="button"
                     class="btn btn-sm"
-                    style="background:transparent;border-color:rgba(236,244,241,0.16);color:#93aba4"
                     onClick={() => setVarsOpen(!varsOpen())}
                   >
                     {varsOpen() ? "Hide Variables" : "Variables"}
@@ -273,8 +270,8 @@ export function GraphQLView() {
               />
 
               <Show when={varsOpen()}>
-                <div style="border-top:1px solid var(--kda-term-border-soft)">
-                  <div class="terminal-head" style="padding:0.35rem 0.9rem;font-size:0.72rem">
+                <div style="border-top:1px solid var(--kda-border)">
+                  <div class="terminal-head" style="padding:0.35rem 0.85rem;font-size:0.72rem">
                     <span>Query Variables (JSON)</span>
                   </div>
                   <textarea

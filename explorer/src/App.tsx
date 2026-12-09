@@ -3,19 +3,12 @@ import { Match, Show, Switch, createSignal, onCleanup } from "@barqjs/core";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { DevnetBar } from "./components/DevnetBar.tsx";
 import {
-  IconActivity,
-  IconBox,
-  IconCode,
-  IconLayers,
   IconMoon,
   IconPause,
   IconPlay,
   IconRefresh,
   IconSearch,
   IconSun,
-  IconTerminal,
-  IconUsers,
-  IconZap,
   PactBoxLogo,
 } from "./components/Icons.tsx";
 import { Banner, ToastStack } from "./components/ui.tsx";
@@ -51,15 +44,14 @@ const NAV_ITEMS: readonly {
   readonly label: string;
   readonly route: Route;
   readonly kinds: readonly Route["kind"][];
-  readonly icon: () => unknown;
 }[] = [
-  { label: "Overview", route: { kind: "overview" }, kinds: ["overview"], icon: () => <IconLayers size={14} /> },
-  { label: "Blocks", route: { kind: "blocks", chain: null, height: null }, kinds: ["blocks", "block"], icon: () => <IconBox size={14} /> },
-  { label: "Transactions", route: { kind: "txs", chain: null, account: null, q: null }, kinds: ["txs", "tx"], icon: () => <IconActivity size={14} /> },
-  { label: "Events", route: { kind: "events", name: null, module: null, chain: null, params: null }, kinds: ["events"], icon: () => <IconZap size={14} /> },
-  { label: "Accounts", route: { kind: "accounts", pubkey: null }, kinds: ["accounts", "account"], icon: () => <IconUsers size={14} /> },
-  { label: "Modules", route: { kind: "modules", chain: null }, kinds: ["modules", "module"], icon: () => <IconCode size={14} /> },
-  { label: "GraphQL", route: { kind: "graphql" }, kinds: ["graphql"], icon: () => <IconTerminal size={14} /> },
+  { label: "Overview", route: { kind: "overview" }, kinds: ["overview"] },
+  { label: "Blocks", route: { kind: "blocks", chain: null, height: null }, kinds: ["blocks", "block"] },
+  { label: "Transactions", route: { kind: "txs", chain: null, account: null, q: null }, kinds: ["txs", "tx"] },
+  { label: "Events", route: { kind: "events", name: null, module: null, chain: null, params: null }, kinds: ["events"] },
+  { label: "Accounts", route: { kind: "accounts", pubkey: null }, kinds: ["accounts", "account"] },
+  { label: "Modules", route: { kind: "modules", chain: null }, kinds: ["modules", "module"] },
+  { label: "GraphQL", route: { kind: "graphql" }, kinds: ["graphql"] },
 ];
 
 export function App() {
@@ -128,8 +120,7 @@ export function App() {
                 class={item.kinds.includes(currentRoute().kind) ? "exp-nav-link active" : "exp-nav-link"}
                 aria-current={item.kinds.includes(currentRoute().kind) ? "page" : undefined}
               >
-                {item.icon() as never}
-                <span>{item.label}</span>
+                {item.label}
               </a>
             ))}
           </nav>
@@ -141,8 +132,8 @@ export function App() {
               onClick={() => setCmdkOpen(true)}
               aria-label="Open command palette"
             >
-              <IconSearch size={14} />
-              <span>Search chain…</span>
+              <IconSearch size={13} />
+              <span>Search…</span>
               <span class="exp-kbd">⌘K</span>
             </button>
 
@@ -173,7 +164,7 @@ export function App() {
               type="button"
               class="exp-icon-btn"
               aria-label={theme() === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-              title={theme() === "dark" ? "Porcelain Emerald (Light)" : "Obsidian Emerald (Dark)"}
+              title={theme() === "dark" ? "Light theme" : "Dark theme"}
               onClick={() => toggleTheme()}
             >
               <Show when={theme() === "dark"} fallback={<IconMoon size={14} />}>
@@ -184,8 +175,9 @@ export function App() {
         </div>
       </header>
 
+      <DevnetBar />
+
       <main class="exp-main">
-        <DevnetBar />
 
         <Show when={mode() === "rest" && !restNoticeDismissed()}>
           <Banner
