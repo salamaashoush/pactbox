@@ -255,7 +255,7 @@ impl BlockEnv<'_> {
       env.gas_limit = Some(meta.gas_limit.saturating_mul(1000));
     }
     env.chain = self.chain_data(&meta.sender, meta.gas_limit, meta.gas_price.clone());
-    env.signers = payload.signers.iter().map(|s| s.msg_sig(env.flags)).collect();
+    env.signers = payload.signers.iter().filter_map(|s| s.msg_sig(env.flags)).collect();
     for v in payload.verifiers.iter().flatten() {
       let Verifier { name, clist, .. } = v;
       let caps = env.verifiers.entry(name.as_str().into()).or_default();
@@ -457,7 +457,7 @@ pub fn apply_genesis(
     0,
     0,
   );
-  env.signers = payload.signers.iter().map(|s| s.msg_sig(env.flags)).collect();
+  env.signers = payload.signers.iter().filter_map(|s| s.msg_sig(env.flags)).collect();
   machine.set_tx_env(env);
   let coin = |name: &str| QualCap {
     name: QualifiedName {

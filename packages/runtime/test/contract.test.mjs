@@ -66,6 +66,57 @@ describe("vectors shared with pactbox-api", () => {
   });
 });
 
+describe("Ed448 keys", () => {
+  const ed = vectors.ed448;
+  const local = rt.network("development", { url: "http://x" });
+  const command = { cmd: ed.cmd, hash: rt.hash(ed.cmd), sigs: [{ pubKey: ed.publicKey, sig: null }] };
+
+  test("a signature pactbox-api made verifies, and a forged one names its key", () => {
+    const signed = rt.addSignatures(command, [{ pubKey: ed.publicKey, sig: ed.sig }]);
+    assert.equal(rt.isSigned(signed), true);
+    assert.equal(rt.decodePayload(ed.cmd).signers[0].scheme, "ED448");
+    const forged = `${ed.sig.slice(0, -4)}${ed.sig.endsWith("0000") ? "0100" : "0000"}`;
+    assert.throws(
+      () => rt.addSignatures(command, [{ pubKey: ed.publicKey, sig: forged }]),
+      (e) => e instanceof rt.SignatureError && e.publicKey === ed.publicKey,
+    );
+  });
+
+  test("derives, generates, builds signers, and signs with Ed448 on both @pactbox/wasm and @pactbox/node", () => {
+    const pair = rt.keyPair(ed.secret);
+    assert.equal(pair.scheme, "ED448");
+    assert.equal(pair.publicKey, ed.publicKey);
+    assert.equal(pair.keysetKey, ed.keysetKey);
+    assert.equal(pair.account, `k:${ed.keysetKey}`);
+    assert.equal(rt.publicKey({ secretKey: ed.secret, scheme: "ED448" }), ed.publicKey);
+
+    const tx = rt.exec("(+ 1 2)").signer(ed.publicKey).meta({ chainId: "0" }).build(local);
+    const [signer] = rt.decodePayload(tx.cmd).signers;
+    assert.equal(signer.scheme, "ED448");
+    assert.equal(signer.publicKey, ed.publicKey);
+
+    assert.deepEqual(rt.signWithKey(command, ed.secret).sigs, [{ pubKey: ed.publicKey, sig: ed.sig }]);
+
+    const fresh = rt.keygen("ED448");
+    assert.equal(fresh.scheme, "ED448");
+    assert.equal(fresh.publicKey.length, 114);
+    assert.equal(fresh.secretKey.length, 114);
+    assert.equal(fresh.keysetKey.length, 64);
+    assert.equal(fresh.account, `k:${fresh.keysetKey}`);
+
+    const freshTx = rt.exec("(+ 1 2)").signer(fresh.publicKey).meta({ chainId: "0" }).build(local);
+    const freshSigned = rt.signWithKey(freshTx, fresh.secretKey);
+    assert.equal(rt.isSigned(freshSigned), true);
+
+    const asEd25519 = rt
+      .exec("(+ 1 2)")
+      .signer({ publicKey: fresh.publicKey, scheme: "ED25519" })
+      .meta({ chainId: "0" })
+      .build(local);
+    assert.throws(() => rt.signWithKey(asEd25519, fresh.secretKey), rt.SignatureError);
+  });
+});
+
 describe("SLH-DSA keys", () => {
   const pq = vectors.slhDsa;
   const publicKey = pq.keysetKey.slice(1);

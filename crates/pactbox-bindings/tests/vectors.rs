@@ -55,6 +55,30 @@ mod vectors {
     (webauthn_key, webauthn_cmd, webauthn_sig)
   }
 
+  /// A command signed by an Ed448 key, deterministically (RFC 8032): the
+  /// key's secret, its 114-hex public key, its 64-hex keyset digest, the
+  /// command's text and the 228-hex signature.
+  fn ed448_vector(payload: &Payload) -> (String, String, String, String, String) {
+    let key = SigningKey::ed448([9; 57]);
+    let signed = Payload {
+      signers: vec![key.signer(Vec::new())],
+      meta: PublicMeta {
+        sender: key.account(),
+        ..payload.meta.clone()
+      },
+      ..payload.clone()
+    };
+    let cmd = signed.to_client_json().unwrap();
+    let sig = key.sign(&PactHash::of(cmd.as_bytes()));
+    (
+      key.secret_hex().to_string(),
+      key.public_hex(),
+      key.keyset_key(),
+      cmd,
+      sig,
+    )
+  }
+
   /// A command signed by an SLH-DSA-SHA2-128s key, deterministically: the
   /// key's secret, its keyset key, the command's text and the signature.
   fn slh_dsa_vector(payload: &Payload) -> (String, String, String, String) {
@@ -123,6 +147,7 @@ mod vectors {
     let cmd = payload.to_client_json().unwrap();
     let hash = PactHash::of(cmd.as_bytes());
     let (webauthn_key, webauthn_cmd, webauthn_sig) = p384_vector(&payload, &hash);
+    let (ed448_secret, ed448_pub, ed448_key, ed448_cmd, ed448_sig) = ed448_vector(&payload);
     let (slh_secret, slh_key, slh_cmd, slh_sig) = slh_dsa_vector(&payload);
     let texts = ["", "pact", "{\"a\":1}"];
     let hashes: Vec<String> = texts
@@ -130,7 +155,7 @@ mod vectors {
       .map(|t| format!("[{}, {}]", quoted(t), quoted(&PactHash::of(t.as_bytes()).to_text())))
       .collect();
     let text = format!(
-      "{{\n  \"secret\": {},\n  \"public\": {},\n  \"hashes\": [{}],\n  \"cmd\": {},\n  \"hash\": {},\n  \"sig\": {},\n  \"p384\": {{ \"publicKey\": {}, \"cmd\": {}, \"sig\": {} }},\n  \"slhDsa\": {{ \"secret\": {}, \"keysetKey\": {}, \"cmd\": {}, \"sig\": {} }}\n}}\n",
+      "{{\n  \"secret\": {},\n  \"public\": {},\n  \"hashes\": [{}],\n  \"cmd\": {},\n  \"hash\": {},\n  \"sig\": {},\n  \"p384\": {{ \"publicKey\": {}, \"cmd\": {}, \"sig\": {} }},\n  \"ed448\": {{ \"secret\": {}, \"publicKey\": {}, \"keysetKey\": {}, \"cmd\": {}, \"sig\": {} }},\n  \"slhDsa\": {{ \"secret\": {}, \"keysetKey\": {}, \"cmd\": {}, \"sig\": {} }}\n}}\n",
       quoted(&encode_base16(&SECRET)),
       quoted(&public),
       hashes.join(", "),
@@ -140,6 +165,11 @@ mod vectors {
       quoted(&webauthn_key),
       quoted(&webauthn_cmd),
       quoted(&webauthn_sig),
+      quoted(&ed448_secret),
+      quoted(&ed448_pub),
+      quoted(&ed448_key),
+      quoted(&ed448_cmd),
+      quoted(&ed448_sig),
       quoted(&slh_secret),
       quoted(&slh_key),
       quoted(&slh_cmd),

@@ -190,16 +190,16 @@ export interface PactEvent {
   readonly params: readonly PactValue[];
 }
 
-/** A scheme a key signs with here: Ed25519, or SLH-DSA (post-quantum, on a network that allows it) at one of its parameter sets. */
-export type SigningScheme = "ED25519" | "SLH-DSA-SHA2-128s" | "SLH-DSA-SHA2-192s" | "SLH-DSA-SHA2-256s";
+/** A scheme a key signs with here: Ed25519, Ed448, or SLH-DSA (post-quantum, on a network that allows it) at one of its parameter sets. */
+export type SigningScheme = "ED25519" | "ED448" | "SLH-DSA-SHA2-128s" | "SLH-DSA-SHA2-192s" | "SLH-DSA-SHA2-256s";
 
 /** A command signer's scheme: a signing scheme, or WebAuthn. */
 export type SignatureScheme = SigningScheme | "WebAuthn";
 
-/** A secret key: hex, whose length tells its scheme (32 bytes Ed25519; 64, 96 or 128 SLH-DSA-SHA2-128s, -192s or -256s), or with its scheme named. */
+/** A secret key: hex, whose length tells its scheme (32 bytes Ed25519; 57 bytes Ed448; 64, 96 or 128 SLH-DSA-SHA2-128s, -192s or -256s), or with its scheme named. */
 export type SecretKey = string | { readonly secretKey: string; readonly scheme?: SigningScheme };
 
-/** A key: its public key in hex as a signer names it, its secret in hex, its scheme, the key as a keyset holds it (`q` and hex for SLH-DSA) and its principal account (`k:` or `q:`). */
+/** A key: its public key in hex as a signer names it, its secret in hex, its scheme, the key as a keyset holds it (`q` and hex for SLH-DSA; 64-hex Blake2b-256 digest for Ed448) and its principal account (`k:` or `q:`). */
 export interface KeyPair {
   readonly publicKey: string;
   readonly secretKey: string;

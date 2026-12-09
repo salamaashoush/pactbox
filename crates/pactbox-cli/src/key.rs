@@ -248,7 +248,7 @@ pub(crate) fn deploy_key(name: &str, publics_only: bool) -> Result<Key, String> 
     ));
   }
   let ks = keystore()?;
-  let public = ks.public(name).map_err(|e| e.to_string())?.keyset_key();
+  let public = ks.public(name).map_err(|e| e.to_string())?.signer_key();
   if publics_only {
     return Ok(Key {
       public,

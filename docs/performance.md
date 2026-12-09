@@ -625,6 +625,28 @@ after (SLH-DSA wired, then with SIMD):
 - `@pactbox/toolchain-wasm`: 2,193,437; 2,194,530; 2,169,588 with
   SIMD.
 
+## Ed448
+
+`pactbox-crypto`'s pure-Rust, zero-`unsafe` RFC 8032 Ed448
+(Curve448-Goldilocks, `precomputed-tables` on native), measured on an
+Apple Silicon host with `cargo bench -p pactbox-crypto --features
+precomputed-tables --bench ed448`:
+
+- Public key derivation: 33.2 us (constant-time radix-16 signed-digit
+  comb table initialized once via Montgomery batch inversion).
+- Signing (deterministic RFC 8032): 66.7 us.
+- Verification (cofactored RFC 8032 / `crypton` `decaf_ed448_verify`,
+  5-bit/4-bit wNAF simultaneous double-scalar multiplication with
+  256-slot thread-local cofactored key cache): 105.2 us (against 15.3 us
+  for `verify_ed25519` on the same machine).
+- Field arithmetic uses 8 × 56-bit Goldilocks Karatsuba (`phi = 2^224`,
+  48 multiplies per `mul`, 30 per `sq`, optimal 13-multiply chain for
+  both inversion and square root). Size-constrained `@pactbox/wasm`
+  builds (`precomputed-tables` off) switch to a compact looped Curve448
+  + LFSR SHAKE256 path (~4.7 KB gzipped total for full keygen, signing,
+  and verification), keeping `pactbox_runtime_wasm_bg.wasm` at 307,153
+  bytes gzipped (under the 307,200-byte budget).
+
 Not done, measured or argued:
 
 - **GPU.** A WGSL kernel running a 128s signature's WOTS+ chains (125,440

@@ -192,4 +192,109 @@ mod tests {
       "reading JSON for transaction failed: Error in $.signers[0].scheme: Unsupported PPKScheme: \"SLH-DSA-SHA2-128s\""
     );
   }
+
+  /// Ed448 on `Chainweb33`: its 57-byte public key hashes with Blake2b-256 into
+  /// a standard 64-hex keyset key and `k:` principal, passes `/send` signature
+  /// verification, and rejects bit-flipped signatures; without `Chainweb33`,
+  /// `ED448` is rejected at decode time just like on chainweb-node 3.2.1.
+  #[test]
+  fn an_ed448_account_is_funded_and_spent_with_ed448() {
+    let secret = [0x33u8; 57];
+    let key = pactbox_api::SigningKey::ed448(secret);
+    let account = key.account();
+    assert!(account.starts_with("k:") && account.len() == 66, "{account}");
+
+    let fund_ed448 = |net: &mut Network| -> CommandResult {
+      let payer = ACCOUNTS[0];
+      let keyset = PactValue::Object(std::sync::Arc::new(Object::from_fields([
+        (
+          Field("keys".into()),
+          PactValue::List(vec![string(&key.keyset_key())].into()),
+        ),
+        (Field("pred".into()), string("keys-all")),
+      ])));
+      let data = PactValue::Object(std::sync::Arc::new(Object::from_fields([(Field("ks".into()), keyset)])));
+      let tx = Tx::exec(format!(
+        "(coin.transfer-create \"{}\" \"{account}\" (read-keyset \"ks\") 10.0)",
+        payer.name
+      ))
+      .data(data)
+      .sender(payer.name)
+      .signed_by(
+        payer.public_key,
+        payer.secret_bytes(),
+        vec![
+          cap("coin.GAS", Vec::new()).expect("cap"),
+          cap(
+            "coin.TRANSFER",
+            vec![string(payer.name), string(&account), decimal("10.0")],
+          )
+          .expect("cap"),
+        ],
+      );
+      net.send(C0, &tx).expect("runs")
+    };
+
+    let spend_ed448 = || {
+      Tx::exec(format!("(coin.transfer \"{account}\" \"sender01\" 1.0)"))
+        .sender(&account)
+        .gas_limit(2_500)
+        .signed_by_ed448(
+          secret,
+          vec![
+            cap("coin.GAS", Vec::new()).expect("cap"),
+            cap(
+              "coin.TRANSFER",
+              vec![string(&account), string("sender01"), decimal("1.0")],
+            )
+            .expect("cap"),
+          ],
+        )
+    };
+
+    let mut net = network(true);
+    let funded = fund_ed448(&mut net);
+    assert_eq!(value(&funded).map(|_| ()), Ok(()));
+    let principal = query(
+      &mut net,
+      &format!(
+        "[(is-principal \"{account}\") (typeof-principal \"{account}\") (validate-principal (at 'guard (coin.details \"{account}\")) \"{account}\")]"
+      ),
+    );
+    assert_eq!(
+      value(&principal).map(PactValue::to_stable_json),
+      Ok("[true,\"k:\",true]".to_owned())
+    );
+
+    let command = net.command(C0, &spend_ed448()).expect("chain 0");
+    let spent = net.submit(C0, &command).expect("accepted by /send");
+    assert_eq!(value(&spent).map(|_| ()), Ok(()));
+    assert!(spent.gas > 145, "gas was {}", spent.gas);
+    let left = balance(&mut net, &account);
+    assert!(left.starts_with("8.99"), "{left}");
+
+    let mut flipped = net.command(C0, &spend_ed448()).expect("chain 0");
+    let Some(UserSig::Ed448(sig)) = flipped.sigs.first_mut() else {
+      panic!("an ED448 signature");
+    };
+    let mut bytes = pactbox_crypto::decode_base16(sig.as_bytes()).expect("hex");
+    bytes[10] ^= 0x01;
+    *sig = pactbox_crypto::encode_base16(&bytes);
+    let refused = net.submit(C0, &flipped).expect_err("refused").to_string();
+    assert!(
+      refused.ends_with(
+        "failed with: Invalid transaction sigs: The signature at position 0 is invalid: Invalid ED448 Signature."
+      ),
+      "{refused}"
+    );
+
+    // Without Chainweb33, ED448 commands fail JSON decoding with Pact 4's error.
+    let mut classic = network(false);
+    let cmd = classic.command(C0, &spend_ed448()).expect("chain 0");
+    let refused = classic.submit(C0, &cmd).expect_err("refused").to_string();
+    assert_eq!(
+      refused,
+      "reading JSON for transaction failed: Error in $.signers[0].scheme: Unsupported PPKScheme: \"ED448\""
+    );
+  }
 }

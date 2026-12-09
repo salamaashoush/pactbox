@@ -4,8 +4,8 @@
 use std::fmt;
 
 use pactbox_crypto::{
-  PactHash, WebAuthnSignature, decode_base16, decode_base64url, encode_base16, verify_chainweb_slh_dsa, verify_ed25519,
-  verify_webauthn,
+  PactHash, WebAuthnSignature, decode_base16, decode_base64url, encode_base16, verify_chainweb_slh_dsa, verify_ed448,
+  verify_ed25519, verify_webauthn,
 };
 use pactbox_syntax::{Entry, Parse, parse};
 
@@ -153,12 +153,21 @@ pub fn verify_user_sig(hash: &PactHash, sig: &UserSig, signer: &Signer, schemes:
       if signer.address.as_ref().is_some_and(|a| *a != signer.pub_key) {
         return Err("address does not match pubkey".to_owned());
       }
-      let key = ed25519_part::<32>(&signer.pub_key, "pubkey", "Public Key")?;
-      let sig = ed25519_part::<64>(sig, "signature", "Signature")?;
+      let key = eddsa_part::<32>(&signer.pub_key, "ed25519", "ED25519", "pubkey", "Public Key")?;
+      let sig = eddsa_part::<64>(sig, "ed25519", "ED25519", "signature", "Signature")?;
       if verify_ed25519(&key, hash.as_bytes(), &sig) {
         Ok(())
       } else {
         Err("invalid ed25519 signature".to_owned())
+      }
+    },
+    (UserSig::Ed448(sig), Scheme::Ed448) => {
+      let key = eddsa_part::<57>(&signer.pub_key, "ed448", "ED448", "pubkey", "Public Key")?;
+      let sig = eddsa_part::<114>(sig, "ed448", "ED448", "signature", "Signature")?;
+      if verify_ed448(&key, hash.as_bytes(), &sig) {
+        Ok(())
+      } else {
+        Err("Invalid ED448 Signature".to_owned())
       }
     },
     (UserSig::SlhDsa(sig), Scheme::SlhDsa(params)) => {
@@ -186,6 +195,7 @@ pub fn verify_user_sig(hash: &PactHash, sig: &UserSig, signer: &Signer, schemes:
         .map_or_else(|| "Nothing".to_owned(), |s| format!("Just {}", s.haskell_name())),
       match sig {
         UserSig::Ed25519(_) => "ED25519",
+        UserSig::Ed448(_) => "ED448",
         UserSig::SlhDsa(_) => "SLH-DSA",
         UserSig::WebAuthn(_) => "WebAuthn",
       }
@@ -193,12 +203,12 @@ pub fn verify_user_sig(hash: &PactHash, sig: &UserSig, signer: &Signer, schemes:
   }
 }
 
-/// A hex key or signature of exactly `N` bytes.
-fn ed25519_part<const N: usize>(hex: &str, what: &str, title: &str) -> Result<[u8; N], String> {
-  let bytes = decode_base16(hex.as_bytes()).map_err(|e| format!("failed to parse ed25519 {what}: {e}"))?;
+/// A hex key or signature of exactly `N` bytes for Ed25519 or Ed448.
+fn eddsa_part<const N: usize>(hex: &str, lower: &str, upper: &str, what: &str, title: &str) -> Result<[u8; N], String> {
+  let bytes = decode_base16(hex.as_bytes()).map_err(|e| format!("failed to parse {lower} {what}: {e}"))?;
   <[u8; N]>::try_from(bytes.as_slice()).map_err(|_| {
     format!(
-      "failed to parse ed25519 {what}: Invalid ED25519 {title}: {}",
+      "failed to parse {lower} {what}: Invalid {upper} {title}: {}",
       show::string(&encode_base16(&bytes))
     )
   })

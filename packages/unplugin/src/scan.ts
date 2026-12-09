@@ -45,10 +45,10 @@ function encodings(raw: Buffer, hexText: Buffer): Needle["encoded"] {
 function needles(devSecrets: readonly string[]): { readonly hex: RegExp | null; readonly raw: readonly Needle[] } {
   const secrets = [...new Set(devSecrets.map((s) => s.trim().toLowerCase()))];
   for (const s of secrets) {
-    // An Ed25519 seed is 32 bytes; an SLH-DSA secret key 64, 96 or 128.
-    if (!/^(?:[0-9a-f]{64}){1,4}$/.test(s)) {
+    // An Ed25519 seed is 32 bytes; an Ed448 seed 57; an SLH-DSA secret key 64, 96 or 128.
+    if (!/^(?:[0-9a-f]{64}){1,4}$|^[0-9a-f]{114}$/.test(s)) {
       throw new Error(
-        `[pactbox] a development secret to scan for is not 64 hex digits, nor an SLH-DSA secret key's 128, 192 or 256 (prefix ${s.slice(0, 8)}...)`,
+        `[pactbox] a development secret to scan for is not 64 hex digits (Ed25519), 114 (Ed448), nor an SLH-DSA secret key's 128, 192 or 256 (prefix ${s.slice(0, 8)}...)`,
       );
     }
   }

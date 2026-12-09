@@ -76,6 +76,9 @@ pub struct Plan {
   pub target_modules: TargetModules,
   /// Each declared keyset with this network's keys, by role.
   pub keysets: BTreeMap<String, KeySet>,
+  /// Maps a keyset key (e.g. a 64-hex Blake2b-256 Ed448 digest) back to its
+  /// standalone signer key (114-hex Ed448 pubkey) for signing transactions.
+  pub signer_keys: BTreeMap<String, String>,
   pub gas: GasPayment,
   /// The development `ns` administrator, on a local network.
   pub ns_admin: Option<String>,
@@ -378,6 +381,14 @@ impl Plan {
       names,
       target_modules: input.target,
       keysets,
+      signer_keys: keys
+        .signers
+        .values()
+        .map(|k| {
+          let ks = pactbox_api::Signer::for_keyset_key(&k.public, Vec::new()).keyset_key();
+          (ks, k.public.clone())
+        })
+        .collect(),
       gas,
       ns_admin: local
         .then(|| DevAccount::genesis(DEV_ADMIN).map(|a| a.public))
@@ -392,6 +403,13 @@ impl Plan {
   #[must_use]
   pub fn keyset(&self, role: &str) -> Option<&KeySet> {
     self.keysets.get(role)
+  }
+
+  /// Resolves a keyset key (such as an Ed448 64-hex digest) back to its
+  /// standalone signer key (114-hex Ed448 pubkey), or returns `key` itself.
+  #[must_use]
+  pub fn signer_for_keyset_key<'a>(&'a self, key: &'a str) -> &'a str {
+    self.signer_keys.get(key).map_or(key, String::as_str)
   }
 }
 
@@ -510,7 +528,8 @@ fn keysets(project: &ProjectFiles, keys: &KeyRing) -> Result<BTreeMap<String, Ke
   for (role, decl) in &project.manifest.keysets {
     let mut set = BTreeSet::new();
     for signer in &decl.keys {
-      set.insert(Text::from(public(keys, signer)?));
+      let ks_key = pactbox_api::Signer::for_keyset_key(&public(keys, signer)?, Vec::new()).keyset_key();
+      set.insert(Text::from(ks_key));
     }
     out.insert(
       role.clone(),

@@ -44,6 +44,24 @@ function memoryStorage() {
 }
 
 describe("WalletRegistry & keypairWallet", () => {
+  it("keeps an Ed448 key under its k:<blake2b-digest> account and signs with it on both runtimes", async () => {
+    const { readFileSync } = await import("node:fs");
+    const vectors = JSON.parse(readFileSync(new URL("../../runtime/test/vectors.json", import.meta.url), "utf8"));
+    const kp = keypairWallet({ keys: [{ secret: vectors.ed448.secret, label: "ed448" }], networkId: "development", runtime });
+    const [account] = await kp.connect("development");
+    assert.equal(account.accountName, `k:${vectors.ed448.keysetKey}`);
+    assert.deepEqual(account.keyset.keys, [vectors.ed448.keysetKey]);
+    assert.deepEqual(account.publicKeys, [vectors.ed448.publicKey]);
+    assert.equal(account.keys[0].scheme, "ED448");
+    const command = runtime
+      .exec("(+ 1 2)")
+      .signer({ publicKey: account.keys[0].publicKey, scheme: "ED448" })
+      .meta({ chainId: "0", sender: account.accountName })
+      .build(runtime.network("development", { url: "http://x" }));
+    const [signed] = await kp.sign([command]);
+    assert.equal(runtime.isSigned(signed), true);
+  });
+
   it("keeps an SLH-DSA key under its q: account and signs with it where the runtime signs", async () => {
     const { readFileSync } = await import("node:fs");
     const vectors = JSON.parse(readFileSync(new URL("../../runtime/test/vectors.json", import.meta.url), "utf8"));

@@ -454,7 +454,10 @@ impl Host {
     // A network with `Chainweb33` has SLH-DSA from genesis, so its
     // session does too.
     if self.config.chains.as_ref().is_some_and(|c| c.post_quantum) {
-      env.flags = env.flags.without(Flag::DisableSlhDsaSignatures);
+      env.flags = env
+        .flags
+        .without(Flag::DisableSlhDsaSignatures)
+        .without(Flag::DisableEd448Signatures);
     }
     env.allow_recursion = self.config.allow_recursion;
     env

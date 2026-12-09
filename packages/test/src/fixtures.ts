@@ -440,7 +440,13 @@ export async function createWorkerSession(
         held.set(fromAcct.publicKey, { secretKey: fromAcct.secretKey, scheme: fromAcct.scheme });
       }
       const fromName = typeof spec.from === "string" ? spec.from : spec.from.account;
-      const publicKey = spec.publicKey ?? fromAcct?.keysetKey;
+      const publicKey =
+        spec.publicKey ??
+        (fromAcct === undefined
+          ? undefined
+          : fromAcct.scheme.startsWith("SLH-DSA")
+            ? fromAcct.keysetKey
+            : fromAcct.publicKey);
       if (publicKey === undefined) {
         throw new Error(`accounts.transfer() requires publicKey when transferring from unknown account "${fromName}"`);
       }

@@ -216,12 +216,12 @@ pub(crate) fn buy_gas(machine: &mut Machine, env: TxEnv, paying: &Paying<'_>) ->
   buy_env.signers = paying
     .signers
     .iter()
-    .map(|s| {
-      let (key, mut caps) = s.msg_sig(paying.fee_flags);
+    .filter_map(|s| {
+      let (key, mut caps) = s.msg_sig(paying.fee_flags)?;
       if caps.contains(&coin_cap("GAS", Vec::new())) {
         caps.insert(0, coin_cap("DEBIT", vec![PactValue::String(sender.as_str().into())]));
       }
-      (key, caps)
+      Some((key, caps))
     })
     .collect();
   buy_env.verifiers.clear();
@@ -338,7 +338,11 @@ pub(crate) fn apply_cmd(
   let mut redeem_env = TxEnv::new(suffixed(rk, b"-redeemgas"));
   redeem_env.mode = machine.tx_env().mode;
   redeem_env.chain = machine.tx_env().chain.clone();
-  redeem_env.signers = paying.signers.iter().map(|s| s.msg_sig(paying.fee_flags)).collect();
+  redeem_env.signers = paying
+    .signers
+    .iter()
+    .filter_map(|s| s.msg_sig(paying.fee_flags))
+    .collect();
   redeem_env.data = object(vec![
     ("fee", PactValue::Decimal(gas_supply(used, price))),
     ("miner-keyset", paying.miner.keyset()),
@@ -610,8 +614,11 @@ mod tests {
       address: Some("address".to_owned()),
       clist: Vec::new(),
     };
-    assert_eq!(&*s.msg_sig(Flags::default()).0, "key");
-    assert_eq!(&*s.msg_sig(Flags::default().with(Flag::DisablePact54Fix)).0, "address");
+    assert_eq!(&*s.msg_sig(Flags::default()).unwrap().0, "key");
+    assert_eq!(
+      &*s.msg_sig(Flags::default().with(Flag::DisablePact54Fix)).unwrap().0,
+      "address"
+    );
   }
 
   /// An SLH-DSA signer signs as `q` and its key, the form a keyset holds,
@@ -624,11 +631,44 @@ mod tests {
       address: None,
       clist: Vec::new(),
     };
-    assert_eq!(&*s.msg_sig(Flags::default()).0, "qab");
+    assert_eq!(&*s.msg_sig(Flags::default()).unwrap().0, "qab");
     assert_eq!(
-      &*s.msg_sig(Flags::default().with(Flag::DisableSlhDsaSignatures)).0,
+      &*s
+        .msg_sig(Flags::default().with(Flag::DisableSlhDsaSignatures))
+        .unwrap()
+        .0,
       "ab"
     );
+  }
+
+  /// An Ed448 signer signs as the Blake2b-256 digest of its 57-byte public key
+  /// unless `DisableEd448Signatures`, and malformed Ed448 keys are omitted.
+  #[test]
+  fn an_ed448_signer_signs_as_its_blake2b_digest() {
+    let raw = [0x42u8; 57];
+    let pub_hex = pactbox_crypto::encode_base16(&raw);
+    let expected = pactbox_crypto::ed448_keyset_key_hex(&raw);
+    let s = Signer {
+      scheme: Some(Scheme::Ed448),
+      pub_key: pub_hex.clone(),
+      address: None,
+      clist: Vec::new(),
+    };
+    assert_eq!(&*s.msg_sig(Flags::default()).unwrap().0, expected);
+    assert_eq!(
+      &*s
+        .msg_sig(Flags::default().with(Flag::DisableEd448Signatures))
+        .unwrap()
+        .0,
+      pub_hex
+    );
+    let bad = Signer {
+      scheme: Some(Scheme::Ed448),
+      pub_key: "abcd".to_owned(),
+      address: None,
+      clist: Vec::new(),
+    };
+    assert!(bad.msg_sig(Flags::default()).is_none());
   }
 
   #[test]

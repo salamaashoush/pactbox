@@ -36,10 +36,13 @@ pub enum Flag {
   /// `q`-prefixed signer keys (pact-5's `post_quantum` branch,
   /// unreleased).
   DisableSlhDsaSignatures,
+  /// No Ed448: do not digest Ed448 signer public keys with Blake2b-256
+  /// (pact-5 #34, unreleased).
+  DisableEd448Signatures,
 }
 
 impl Flag {
-  pub const ALL: [Self; 17] = [
+  pub const ALL: [Self; 18] = [
     Self::DisableModuleInstall,
     Self::DisableHistoryInTransactionalMode,
     Self::AllowReadInLocal,
@@ -57,6 +60,7 @@ impl Flag {
     Self::DisableSafeTime,
     Self::DisablePact54Fix,
     Self::DisableSlhDsaSignatures,
+    Self::DisableEd448Signatures,
   ];
 
   /// The reference's `flagRep`: its constructor name without `Flag`, as
@@ -81,6 +85,7 @@ impl Flag {
       Self::DisableSafeTime => "DisableSafeTime",
       Self::DisablePact54Fix => "DisablePact54Fix",
       Self::DisableSlhDsaSignatures => "DisableSlhDsaSignatures",
+      Self::DisableEd448Signatures => "DisableEd448Signatures",
     }
   }
 
@@ -120,6 +125,7 @@ impl Flags {
     Self::default()
       .with(Flag::DisableSafeTime)
       .with(Flag::DisableSlhDsaSignatures)
+      .with(Flag::DisableEd448Signatures)
   }
 
   /// The flags Chainweb sets for every transaction on the current fork.

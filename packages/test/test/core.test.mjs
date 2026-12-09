@@ -114,9 +114,10 @@ deployer = { dev = "${deployer}" }
 }
 
 async function execAndPoll(ctx, account, code) {
+  const signerKey = account.scheme?.startsWith("SLH-DSA") ? account.keysetKey : account.publicKey;
   const tx = runtime
     .exec(code)
-    .signer(account.keysetKey, [runtime.capability("coin.GAS")])
+    .signer(signerKey, [runtime.capability("coin.GAS")])
     .meta({ chainId: "0", sender: account.account, gasLimit: 150000, gasPrice: "0.00000001", ttl: 600 })
     .build(ctx.network);
   const signed = account.sign(tx);
@@ -313,6 +314,16 @@ describe("@pactbox/test + @pactbox/toolchain startHost", () => {
       assert.ok(dave.account.startsWith("q:"), dave.account);
       const byDave = await execAndPoll(ctx, dave, `(${ns}.counter.bump "dave" 1)`);
       assert.equal(matchToSucceed(byDave).pass, true, matchToSucceed(byDave).message());
+
+      const ed = await ctx.accounts.create("ed", { chain: "0", fund: "10.0", scheme: "ED448" });
+      assert.equal(ed.scheme, "ED448");
+      assert.equal(ed.publicKey.length, 114);
+      assert.equal(ed.keysetKey.length, 64);
+      assert.equal(ed.account, `k:${ed.keysetKey}`);
+      const byEd = await execAndPoll(ctx, ed, `(${ns}.counter.bump "ed448" 5)`);
+      assert.equal(matchToSucceed(byEd).pass, true, matchToSucceed(byEd).message());
+      const xfer = await ctx.accounts.transfer({ from: ed, to: ctx.accounts.alice, amount: "1.0", chain: "0" });
+      assert.equal(matchToSucceed(xfer).pass, true, matchToSucceed(xfer).message());
     } finally {
       await host?.close();
       rmSync(dir, { recursive: true, force: true });

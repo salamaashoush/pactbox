@@ -440,7 +440,7 @@ fn a_post_quantum_network_has_slh_dsa_accounts() {
       "{ name = \"carol\", scheme = \"WebAuthn\" }"
     )),
     [
-      "pact.toml:13:40: networks.local.accounts[0].scheme: `WebAuthn` is not a signing scheme: ED25519, SLH-DSA-SHA2-128s, SLH-DSA-SHA2-192s, SLH-DSA-SHA2-256s"
+      "pact.toml:13:40: networks.local.accounts[0].scheme: `WebAuthn` is not a signing scheme: ED25519, ED448, SLH-DSA-SHA2-128s, SLH-DSA-SHA2-192s, SLH-DSA-SHA2-256s"
     ]
   );
 }

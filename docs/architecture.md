@@ -322,32 +322,49 @@ made here:
   `recap-development`; here both stay chainweb-node 3.2.1's.
 - `read-keyset`'s predicate check and the time checks are in pact-5's
   chain evaluator only, not its REPL's; there is one evaluator here.
+- Ed448 (`kda-community/pact-5#34`, unreleased, RFC 8032 pure Ed448 with
+  empty context over Curve448-Goldilocks, `Flag::DisableEd448Signatures`,
+  `Chainweb33` scheme `"ED448"`, 57-byte keys in 114 hex digits,
+  114-byte signatures in 228 hex digits): an Ed448 signer's 57-byte raw
+  public key is hashed with Blake2b-256 (`ed448_keyset_key`) into a
+  standard 64-hex Pact keyset key and `k:` principal, so existing
+  keysets, `coin`, and `ns` principal namespaces work unchanged.
+  Upstream PR #34's draft `Pact/Crypto/Ed448/PublicKey.hs` checks
+  `BS.length raw == 114` after hex-decoding (confusing 114 hex chars
+  with 57 raw bytes); here we check 57 decoded bytes, and we use a
+  provisional `Post33` gas price of `145` per Ed448 signature (calibrated
+  against `ED25519`'s `21` gas via benchmark ratio) until upstream
+  settles the final gas constant.
 
-Clients sign and read post-quantum commands on any network and leave
-refusing them to the node, whose own text a released network answers
-with (`Invalid keyset format`, `Reserved protocol guard violation: q`,
-`Unsupported PPKScheme`):
+Clients sign and read post-quantum and Ed448 commands on any network and
+leave refusing them to the node, whose own text a released network
+answers with (`Invalid keyset format`,
+`Reserved protocol guard violation: q`, `Unsupported PPKScheme`):
 
-- A signing key is `pactbox-api`'s `SigningKey`, Ed25519 or SLH-DSA;
-  its signer, keyset key, `k:` or `q:` account and signature follow from
-  it. SLH-DSA signatures are FIPS 205's deterministic variant, which
-  needs no randomness. A key record seals either scheme.
+- A signing key is `pactbox-api`'s `SigningKey`, Ed25519, Ed448 or
+  SLH-DSA; its signer, keyset key, `k:` or `q:` account and signature
+  follow from it. Ed448 (RFC 8032) and SLH-DSA (FIPS 205) signatures are
+  deterministic, needing no randomness. A key record seals every scheme.
 - A key that stands alone, without a scheme beside it, is written as a
-  keyset holds it: hex for Ed25519, `q` and hex for SLH-DSA, the
-  parameter set the one its length is (`Signer::for_keyset_key`). The
-  manifest's `public`, a deploy plan's keys, account flows' signer keys,
-  `Transaction#signer` and a wallet's keyset keys take that form; a
-  command's signer and a quicksign request carry the bare hex.
+  self-describing signer key (`Signer::for_keyset_key`): 64 hex digits
+  for Ed25519, 114 hex digits for Ed448 (whose Pact keyset key is the
+  64-hex Blake2b-256 digest of those 57 bytes), or `q` and hex for
+  SLH-DSA, the parameter set the one its length is. The manifest's
+  `public`, a deploy plan's signer keys, account flows' signer keys,
+  `Transaction#signer` and wallets take that form; a command's signer
+  and a quicksign request carry the bare hex.
 - Client tools (signature data, quicksign, the request file's signers,
   wallets, the JS packages) decode a payload with every scheme
-  (`Payload::from_client_json`) and check a command with an SLH-DSA
-  signer as the branch does, every other as Pact 5.4.1 does
+  (`Payload::from_client_json`) and check a command with an Ed448 or
+  SLH-DSA signer as the branch does, every other as Pact 5.4.1 does
   (`Payload::client_schemes`), so classic commands keep their texts.
 - SLH-DSA signing and key generation are behind `pactbox-api`'s
   `slh-dsa-signing`, which the crates that sign turn on. Verification
   needs no feature: `@pactbox/wasm` verifies SLH-DSA signatures and
   refuses SLH-DSA keys, which keeps about 14 KB gzipped of signing code
-  out of it.
+  out of it. Ed448 verification, signing, and key generation fit inside
+  `@pactbox/wasm` under its 307,200-byte gzip budget via the compact
+  Curve448/SHAKE256 path when `precomputed-tables` is off.
 - The ns contract makes principal namespaces for `k:` and `w:` keysets
   only, so a project whose admin keyset holds a `q` key takes a named
   namespace until upstream's ns accepts `q:`.

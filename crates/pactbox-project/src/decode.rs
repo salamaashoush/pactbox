@@ -399,10 +399,11 @@ fn public_key(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<String> {
   }
 }
 
-/// An Ed25519 key in hex, or an SLH-DSA key as a keyset holds it, `q` and
-/// hex.
+/// An Ed25519 key (64 hex), Ed448 key (114 hex), or SLH-DSA key (`q` and hex).
 fn is_public_key(s: &str) -> bool {
-  is_slh_dsa_key_format(s) || decode_base16(s.as_bytes()).is_ok_and(|b| b.len() == 32)
+  is_slh_dsa_key_format(s)
+    || pactbox_crypto::is_ed448_public_key_format(s)
+    || decode_base16(s.as_bytes()).is_ok_and(|b| b.len() == 32)
 }
 
 /// A local network's account: its name, or `{ name, scheme }` for a key of

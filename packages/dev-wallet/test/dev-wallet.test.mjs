@@ -734,4 +734,60 @@ describe("@pactbox/dev-wallet & @pactbox/wallet-dev", () => {
     detach();
     wallet.destroy();
   });
+
+  it("creates, seals, imports, reviews, and signs Ed448 keys with k:<blake2b-digest> accounts", async () => {
+    const localNet = runtime.network("development", { url: "http://127.0.0.1:1848", local: true });
+    const wallet = new DevWallet({
+      local: "development",
+      store: memoryStore(),
+      settingsStorage: null,
+      backend: inlineBackend(),
+    });
+    wallet.onApproval(async (reviews) => {
+      assert.equal(reviews.length, 1);
+      assert.equal(reviews[0].signers[0].scheme, "ED448");
+      return [true];
+    });
+
+    const created = await wallet.create("ed448-main", "pass-448", "", "ED448");
+    assert.equal(created.scheme, "ED448");
+    assert.equal(created.public.length, 114);
+    assert.equal(created.keysetKey.length, 64);
+    assert.equal(created.account, `k:${created.keysetKey}`);
+
+    const adapter = devWalletAdapter(wallet, { runtime });
+    const accounts = await adapter.connect("development");
+    const acc = accounts.find((a) => a.accountName === created.account);
+    assert.ok(acc, "Ed448 account exposed by dev wallet adapter");
+    assert.deepEqual(acc.keyset, { keys: [created.keysetKey], pred: "keys-all" });
+    assert.deepEqual(acc.publicKeys, [created.public]);
+    assert.equal(acc.keys?.[0]?.scheme, "ED448");
+
+    const cmd = runtime
+      .exec("(+ 1 2)")
+      .signer({ publicKey: created.public, scheme: "ED448" }, [runtime.capability("coin.GAS")])
+      .meta({ chainId: "0", sender: created.account })
+      .build(localNet);
+    const [signed] = await adapter.sign([cmd]);
+    assert.equal(runtime.isSigned(signed), true);
+    assert.equal(signed.sigs[0].sig.length, 228);
+
+    // Export and import into a fresh DevWallet instance.
+    const exported = await wallet.exportRecord("ed448-main");
+    const wallet2 = new DevWallet({
+      local: "development",
+      store: memoryStore(),
+      settingsStorage: null,
+      backend: inlineBackend(),
+    });
+    const imported = await wallet2.import(exported);
+    assert.equal(imported.scheme, "ED448");
+    assert.equal(imported.public, created.public);
+    assert.equal(imported.keysetKey, created.keysetKey);
+    assert.equal(imported.account, created.account);
+
+    await adapter.disconnect();
+    wallet.destroy();
+    wallet2.destroy();
+  });
 });

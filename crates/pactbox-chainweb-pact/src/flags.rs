@@ -12,7 +12,7 @@ pub fn disabled_before(fork: Fork) -> &'static [Flag] {
     Fork::Chainweb230Pact => &[Flag::DisablePact52, Flag::DisablePact53, Flag::DisableReentrancyCheck],
     Fork::Chainweb231Pact => &[Flag::DisablePact54],
     Fork::Chainweb32 => &[Flag::DisablePact54Fix],
-    Fork::Chainweb33 => &[Flag::DisableSlhDsaSignatures],
+    Fork::Chainweb33 => &[Flag::DisableSlhDsaSignatures, Flag::DisableEd448Signatures],
     _ => &[],
   }
 }
@@ -63,7 +63,8 @@ mod tests {
     ];
     let unreleased = Flags::default()
       .with(Flag::DisableSafeTime)
-      .with(Flag::DisableSlhDsaSignatures);
+      .with(Flag::DisableSlhDsaSignatures)
+      .with(Flag::DisableEd448Signatures);
     let v = ChainwebVersion::development();
     let pq = ChainwebVersion::development().with_chainweb33(ForkHeight::Genesis);
     for chain in v.graph.chains() {

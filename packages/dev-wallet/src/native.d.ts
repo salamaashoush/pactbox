@@ -1,8 +1,8 @@
 // The native module of @pactbox/dev-wallet.
 // Generated from pactbox-bindings; regenerate rather than edit.
 
-/** A scheme a key signs with here: Ed25519, or SLH-DSA (post-quantum, on a network that allows it) at one of its parameter sets. */
-export type SigningScheme = "ED25519" | "SLH-DSA-SHA2-128s" | "SLH-DSA-SHA2-192s" | "SLH-DSA-SHA2-256s";
+/** A scheme a key signs with here: Ed25519, Ed448, or SLH-DSA (post-quantum, on a network that allows it) at one of its parameter sets. */
+export type SigningScheme = "ED25519" | "ED448" | "SLH-DSA-SHA2-128s" | "SLH-DSA-SHA2-192s" | "SLH-DSA-SHA2-256s";
 
 /** A command signer's scheme: a signing scheme, or WebAuthn. */
 export type SignatureScheme = SigningScheme | "WebAuthn";

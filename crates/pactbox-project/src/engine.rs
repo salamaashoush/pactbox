@@ -1666,7 +1666,7 @@ impl Engine {
       .values()
       .flat_map(|k| k.keys.iter().map(ToString::to_string))
       .collect();
-    keys.insert(self.plan.gas.public.clone());
+    keys.insert(Signer::for_keyset_key(&self.plan.gas.public, Vec::new()).keyset_key());
     keys.extend(self.plan.ns_admin.clone());
     keys
   }
@@ -1685,7 +1685,8 @@ impl Engine {
   fn signers(&self, extra: Vec<(String, SigCapability)>) -> Vec<(String, Vec<SigCapability>)> {
     let (gas_key, gas_caps) = self.gas_signer();
     let mut out: Vec<(String, Vec<SigCapability>)> = vec![(gas_key, gas_caps)];
-    for (key, c) in extra {
+    for (raw_key, c) in extra {
+      let key = self.plan.signer_for_keyset_key(&raw_key).to_owned();
       match out.iter_mut().find(|(k, _)| *k == key) {
         Some((_, caps)) => {
           if !caps.iter().any(|x| same_cap(x, &c)) {

@@ -2,7 +2,10 @@
 //! order, optional fields, number formats, and decoding that ignores
 //! unknown fields and reports aeson's errors.
 
-use pactbox_crypto::{PactHash, SlhDsa, decode_base16, decode_base64url, is_slh_dsa_key_format};
+use pactbox_crypto::{
+  PactHash, SlhDsa, decode_base16, decode_base64url, ed448_keyset_key_hex, is_ed448_public_key_format,
+  is_slh_dsa_key_format,
+};
 use pactbox_num::{Decimal, Integer, NumLiteral, parse_num_literal};
 use pactbox_value::json::{Json, decimal_from_number, integer_from_number};
 use pactbox_value::names::{DefPactId, QualifiedName};
@@ -26,6 +29,8 @@ pub enum UserSig {
   /// Lower-case hex of the 64-byte signature. Pact 5.4.1's request API
   /// reads any `sig` text that is not a WebAuthn assertion as one.
   Ed25519(String),
+  /// Lower-case hex of the 114-byte Ed448 signature (228 hex digits).
+  Ed448(String),
   /// Unpadded base64url of an SLH-DSA signature.
   SlhDsa(String),
   WebAuthn(WebAuthnSig),
@@ -118,6 +123,7 @@ impl Default for PublicMeta {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scheme {
   Ed25519,
+  Ed448,
   WebAuthn,
   SlhDsa(SlhDsa),
 }
@@ -128,6 +134,7 @@ impl Scheme {
   pub fn name(self) -> &'static str {
     match self {
       Self::Ed25519 => "ED25519",
+      Self::Ed448 => "ED448",
       Self::WebAuthn => "WebAuthn",
       Self::SlhDsa(p) => p.name(),
     }
@@ -138,6 +145,7 @@ impl Scheme {
   pub fn haskell_name(self) -> &'static str {
     match self {
       Self::Ed25519 => "ED25519",
+      Self::Ed448 => "ED448",
       Self::WebAuthn => "WebAuthn",
       Self::SlhDsa(SlhDsa::Sha128s) => "SlhDsaSha128s",
       Self::SlhDsa(SlhDsa::Sha192s) => "SlhDsaSha192s",
@@ -151,6 +159,7 @@ impl Scheme {
     match name {
       "ED25519" => Some(Self::Ed25519),
       "WebAuthn" => Some(Self::WebAuthn),
+      "ED448" if schemes == SigSchemes::PostQuantum => Some(Self::Ed448),
       _ if schemes == SigSchemes::PostQuantum => SlhDsa::from_name(name).map(Self::SlhDsa),
       _ => None,
     }
@@ -168,10 +177,10 @@ pub struct Signer {
 }
 
 impl Signer {
-  /// The signer of `key` as a keyset holds it: an SLH-DSA key is `q` and
-  /// hex (`is_slh_dsa_key_format`), its parameter set the one its length
-  /// is, and signs as the bare hex under that scheme; any other key is an
-  /// Ed25519 one, naming no scheme as wallets write it.
+  /// The signer of `key`: an SLH-DSA key is `q` and hex
+  /// (`is_slh_dsa_key_format`), an Ed448 key is 114 lowercase hex digits
+  /// (`is_ed448_public_key_format`), and any other key is an Ed25519 one,
+  /// naming no scheme as wallets write it.
   #[must_use]
   pub fn for_keyset_key(key: &str, clist: Vec<SigCapability>) -> Self {
     let slh_dsa = key
@@ -180,6 +189,7 @@ impl Signer {
       .and_then(|hex| SlhDsa::for_public_key_len(hex.len() / 2).map(|p| (p, hex)));
     let (scheme, pub_key) = match slh_dsa {
       Some((params, hex)) => (Some(Scheme::SlhDsa(params)), hex),
+      None if is_ed448_public_key_format(key) => (Some(Scheme::Ed448), key),
       None => (None, key),
     };
     Self {
@@ -195,6 +205,7 @@ impl Signer {
   #[must_use]
   pub fn user_sig(&self, sig: String) -> UserSig {
     match self.scheme {
+      Some(Scheme::Ed448) => UserSig::Ed448(sig),
       Some(Scheme::SlhDsa(_)) => UserSig::SlhDsa(sig),
       _ => UserSig::parse(&sig),
     }
@@ -206,25 +217,29 @@ impl Signer {
   #[must_use]
   pub fn placeholder_sig(&self) -> UserSig {
     match self.scheme {
+      Some(Scheme::Ed448) => UserSig::Ed448("0".repeat(228)),
       Some(Scheme::SlhDsa(params)) => UserSig::SlhDsa("A".repeat(params.signature_text_len())),
       _ => UserSig::Ed25519("0".repeat(128)),
     }
   }
 
   /// This signer's key as a keyset holds it: `q` and hex for SLH-DSA, the
-  /// key itself otherwise.
+  /// Blake2b-256 digest of the 57-byte public key for Ed448, and the key
+  /// itself otherwise.
   #[must_use]
   pub fn keyset_key(&self) -> String {
     Self::keyset_key_of(self.scheme.unwrap_or(Scheme::Ed25519), &self.pub_key)
   }
 
   /// The principal account of the key `public`, in hex, of `scheme`
-  /// alone under `keys-all`: `k:` for Ed25519, `q:` for SLH-DSA.
+  /// alone under `keys-all`: `k:` for Ed25519 and Ed448 (using its 32-byte
+  /// Blake2b-256 digest), `q:` for SLH-DSA.
   #[must_use]
   pub fn account_of(scheme: Scheme, public: &str) -> String {
+    let ks_key = Self::keyset_key_of(scheme, public);
     match scheme {
-      Scheme::SlhDsa(_) => Principal::SlhDsaKey(Self::keyset_key_of(scheme, public).into()),
-      _ => Principal::Key(public.into()),
+      Scheme::SlhDsa(_) => Principal::SlhDsaKey(ks_key.into()),
+      _ => Principal::Key(ks_key.into()),
     }
     .to_string()
   }
@@ -232,6 +247,21 @@ impl Signer {
   /// The key `public`, in hex, of `scheme` as a keyset holds it.
   #[must_use]
   pub fn keyset_key_of(scheme: Scheme, public: &str) -> String {
+    match scheme {
+      Scheme::Ed448 => decode_base16(public.as_bytes())
+        .ok()
+        .and_then(|bytes| <[u8; 57]>::try_from(bytes.as_slice()).ok())
+        .map_or_else(|| public.to_owned(), |raw| ed448_keyset_key_hex(&raw)),
+      Scheme::SlhDsa(_) => format!("q{public}"),
+      _ => public.to_owned(),
+    }
+  }
+
+  /// The standalone self-describing signer key string that [`Self::for_keyset_key`]
+  /// parses back losslessly: `q` and hex for SLH-DSA, 114-hex for Ed448,
+  /// and 64-hex for Ed25519.
+  #[must_use]
+  pub fn signer_key_of(scheme: Scheme, public: &str) -> String {
     match scheme {
       Scheme::SlhDsa(_) => format!("q{public}"),
       _ => public.to_owned(),
@@ -341,7 +371,7 @@ impl UserSig {
   pub(crate) fn write_json(&self, out: &mut String) {
     let mut o = ObjectWriter::new(out);
     match self {
-      Self::Ed25519(sig) | Self::SlhDsa(sig) => string(o.key("sig"), sig),
+      Self::Ed25519(sig) | Self::Ed448(sig) | Self::SlhDsa(sig) => string(o.key("sig"), sig),
       Self::WebAuthn(sig) => string(o.key("sig"), &sig.to_json()),
     }
     o.finish();
@@ -371,6 +401,9 @@ impl UserSig {
     if sig.chars().count() == 128 && decode_base16(sig.as_bytes()).is_ok() {
       return Some(Self::Ed25519(sig.to_owned()));
     }
+    if sig.chars().count() == 228 && decode_base16(sig.as_bytes()).is_ok() {
+      return Some(Self::Ed448(sig.to_owned()));
+    }
     if SlhDsa::ALL.iter().any(|p| p.signature_text_len() == sig.len())
       && !sig.ends_with('=')
       && decode_base64url(sig.as_bytes()).is_ok()
@@ -395,7 +428,7 @@ impl UserSig {
   #[must_use]
   pub fn reread_post_quantum(&self) -> Option<Self> {
     match self {
-      Self::Ed25519(text) | Self::SlhDsa(text) => Self::parse_post_quantum(text),
+      Self::Ed25519(text) | Self::Ed448(text) | Self::SlhDsa(text) => Self::parse_post_quantum(text),
       Self::WebAuthn(w) => Some(Self::WebAuthn(w.clone())),
     }
   }
@@ -503,7 +536,11 @@ impl Payload {
   /// texts it keeps.
   #[must_use]
   pub fn client_schemes(&self) -> SigSchemes {
-    if self.signers.iter().any(|s| matches!(s.scheme, Some(Scheme::SlhDsa(_)))) {
+    if self
+      .signers
+      .iter()
+      .any(|s| matches!(s.scheme, Some(Scheme::Ed448 | Scheme::SlhDsa(_))))
+    {
       SigSchemes::PostQuantum
     } else {
       SigSchemes::Pact5
@@ -761,10 +798,12 @@ impl Signer {
   /// The key this signer signs as in a transaction, and the capabilities
   /// it signed for (the reference's `mkMsgSigs`): its public key, or its
   /// address before the Pact 5.4 fixes (`DisablePact54Fix`); an SLH-DSA
-  /// key behind a `q`, as keysets hold it, unless `DisableSlhDsaSignatures`.
-  /// A capability signed twice counts once.
+  /// key behind a `q` unless `DisableSlhDsaSignatures`; an Ed448 key
+  /// hashed with Blake2b-256 (57 raw bytes -> 64 lowercase hex digits)
+  /// unless `DisableEd448Signatures`, returning `None` if an Ed448 key is
+  /// not 57 bytes of hex. A capability signed twice counts once.
   #[must_use]
-  pub fn msg_sig(&self, flags: pactbox_vm::Flags) -> (pactbox_value::Text, Vec<pactbox_vm::state::QualCap>) {
+  pub fn msg_sig(&self, flags: pactbox_vm::Flags) -> Option<(pactbox_value::Text, Vec<pactbox_vm::state::QualCap>)> {
     use pactbox_vm::Flag;
     let mut caps: Vec<pactbox_vm::state::QualCap> = Vec::with_capacity(self.clist.len());
     for c in &self.clist {
@@ -780,11 +819,16 @@ impl Signer {
       Some(address) if flags.has(Flag::DisablePact54Fix) => address.as_str(),
       _ => self.pub_key.as_str(),
     };
-    let key = match self.scheme {
+    let key: pactbox_value::Text = match self.scheme {
       Some(Scheme::SlhDsa(_)) if !flags.has(Flag::DisableSlhDsaSignatures) => format!("q{key}").into(),
+      Some(Scheme::Ed448) if !flags.has(Flag::DisableEd448Signatures) => {
+        let raw = decode_base16(key.as_bytes()).ok()?;
+        let arr: [u8; 57] = raw.as_slice().try_into().ok()?;
+        ed448_keyset_key_hex(&arr).into()
+      },
       _ => key.into(),
     };
-    (key, caps)
+    Some((key, caps))
   }
 }
 

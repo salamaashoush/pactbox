@@ -50,6 +50,14 @@ impl DevAccount {
   pub fn project(project: &str, account: &LocalAccount) -> Self {
     let name = &account.name;
     let key = match account.scheme {
+      Scheme::Ed448 => {
+        let mut seed = [0u8; 57];
+        let h0 = blake2b_256(format!("pact dev account\0ED448\0{project}\0{name}\00").as_bytes());
+        let h1 = blake2b_256(format!("pact dev account\0ED448\0{project}\0{name}\01").as_bytes());
+        seed[..32].copy_from_slice(&h0);
+        seed[32..57].copy_from_slice(&h1[..25]);
+        SigningKey::ed448(seed)
+      },
       Scheme::SlhDsa(params) => {
         let seeds: Vec<u8> = (0u8..3)
           .flat_map(|i| blake2b_256(format!("pact dev account\0{}\0{project}\0{name}\0{i}", params.name()).as_bytes()))
@@ -67,16 +75,25 @@ impl DevAccount {
     }
   }
 
-  /// The public key as a keyset holds it: `q` and hex for SLH-DSA.
+  /// The public key as a keyset holds it: `q` and hex for SLH-DSA, 64-hex
+  /// Blake2b-256 digest for Ed448, or 64-hex for Ed25519.
   #[must_use]
   pub fn keyset_key(&self) -> String {
     pactbox_api::Signer::keyset_key_of(self.scheme, &self.public)
   }
 
+  /// The standalone signer key that [`pactbox_api::Signer::for_keyset_key`]
+  /// parses back losslessly: `q` and hex for SLH-DSA, 114-hex for Ed448,
+  /// or 64-hex for Ed25519.
+  #[must_use]
+  pub fn signer_key(&self) -> String {
+    pactbox_api::Signer::signer_key_of(self.scheme, &self.public)
+  }
+
   #[must_use]
   pub fn key(&self) -> Key {
     Key {
-      public: self.keyset_key(),
+      public: self.signer_key(),
       secret: SigningKey::from_secret_hex(self.scheme, &self.secret).ok(),
       external: None,
     }
@@ -143,7 +160,7 @@ impl fmt::Display for KeyError {
       Self::Unset { signer, var } => write!(f, "signer `{signer}`: set {var} to its secret key"),
       Self::Malformed { signer, var } => write!(
         f,
-        "signer `{signer}`: {var} is not a hex secret key: 32 bytes for Ed25519, 64, 96 or 128 for SLH-DSA"
+        "signer `{signer}`: {var} is not a hex secret key: 32 bytes for Ed25519, 57 for Ed448, or 64, 96 or 128 for SLH-DSA"
       ),
       Self::Mismatch {
         signer,
@@ -218,7 +235,7 @@ impl KeyRing {
               signer: signer(),
               var: var.clone(),
             })?;
-            let found = secret.keyset_key();
+            let found = secret.signer_key();
             if let Some(expected) = public
               && *expected != found
             {

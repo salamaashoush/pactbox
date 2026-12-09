@@ -367,6 +367,7 @@ impl InitialGasModel {
     match (self, scheme) {
       (Self::Pre31 | Self::Post31, _) => 0,
       (Self::Post32 | Self::Post33, "ED25519") => 21,
+      (Self::Post33, "ED448") => 145,
       (Self::Post32 | Self::Post33, "WebAuthn") => 526,
       (Self::Post33, "SLH-DSA-SHA2-128s") => 816,
       (Self::Post33, "SLH-DSA-SHA2-192s") => 1_584,
@@ -380,9 +381,10 @@ impl InitialGasModel {
 pub const ED25519_SCHEMES: &[&str] = &["ED25519"];
 /// Ed25519 and WebAuthn.
 pub const CLASSIC_SCHEMES: &[&str] = &["ED25519", "WebAuthn"];
-/// Every scheme, with SLH-DSA from `Chainweb33`.
+/// Every scheme, with Ed448 and SLH-DSA from `Chainweb33`.
 pub const POST_QUANTUM_SCHEMES: &[&str] = &[
   "ED25519",
+  "ED448",
   "WebAuthn",
   "SLH-DSA-SHA2-128s",
   "SLH-DSA-SHA2-192s",

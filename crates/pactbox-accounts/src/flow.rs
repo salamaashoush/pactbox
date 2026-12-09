@@ -328,13 +328,14 @@ impl Draft<'_> {
   }
 }
 
-/// The gas SLH-DSA signers add to a command on a post-quantum network,
-/// which a limit sized for Ed25519 signers leaves out: each signature's
-/// price and a hundredth of a gas for each byte of its text.
+/// Extra gas added by non-Ed25519 signers on a `Chainweb33` network, which a
+/// limit sized for Ed25519 signers leaves out: each signature's price and a
+/// hundredth of a gas for each byte of its text.
 fn slh_dsa_gas(signers: &[Signer]) -> u64 {
   signers
     .iter()
     .filter_map(|s| match s.scheme {
+      Some(Scheme::Ed448) => Some(InitialGasModel::Post33.signature_cost("ED448").saturating_add(3)),
       Some(Scheme::SlhDsa(params)) => Some(
         InitialGasModel::Post33
           .signature_cost(params.name())

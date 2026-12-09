@@ -118,7 +118,7 @@ impl Transaction {
       .flat_map(|c| &c.sigs)
       .map(|s| TransactionSignature {
         sig: match s {
-          UserSig::Ed25519(text) | UserSig::SlhDsa(text) => text.clone(),
+          UserSig::Ed25519(text) | UserSig::Ed448(text) | UserSig::SlhDsa(text) => text.clone(),
           UserSig::WebAuthn(w) => w.to_json(),
         },
       })

@@ -169,7 +169,7 @@ pub fn execute(machine: &mut Machine, cmd: &Command, mode: ExecutionMode) -> Com
   let payload = verified.payload;
   let mut env = TxEnv::new(Hash(cmd.hash.as_bytes().to_vec().into()));
   env.mode = mode;
-  env.signers = payload.signers.iter().map(|s| s.msg_sig(env.flags)).collect();
+  env.signers = payload.signers.iter().filter_map(|s| s.msg_sig(env.flags)).collect();
   for v in payload.verifiers.into_iter().flatten() {
     let Verifier { name, clist, .. } = v;
     let caps = env.verifiers.entry(name.into()).or_default();

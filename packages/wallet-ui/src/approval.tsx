@@ -72,10 +72,13 @@ function factsOf(review: Review): DescriptionItem[] {
   const schemes = [
     ...new Set(review.signers.filter((s) => s.held !== null && s.scheme !== "ED25519").map((s) => s.scheme)),
   ];
+  const schemeSummary = schemes
+    .map((s) => (s.startsWith("SLH-DSA") ? `${s} (post-quantum)` : s))
+    .join(", ");
   return [
     { id: "sender", term: "Gas payer", details: <AddressChip address={review.sender} variant="text" /> },
     { id: "network", term: "Network", details: `${review.network ?? "none named"} · chain ${review.chain}` },
-    ...(schemes.length === 0 ? [] : [{ id: "scheme", term: "Signature", details: `${schemes.join(", ")} (post-quantum)` }]),
+    ...(schemes.length === 0 ? [] : [{ id: "scheme", term: "Signature", details: schemeSummary }]),
     {
       id: "fee",
       term: "Max fee",

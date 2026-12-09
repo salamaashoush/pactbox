@@ -247,7 +247,7 @@ fn signer(value: &Js, bindings: &BTreeMap<String, String>, path: &str) -> Result
     Some(name) => {
       let scheme = Scheme::from_name(name, SigSchemes::PostQuantum).ok_or_else(|| {
         BindingError::value(format!(
-          "{path}.scheme: {name:?} is not ED25519, WebAuthn or an SLH-DSA parameter set"
+          "{path}.scheme: {name:?} is not ED25519, ED448, WebAuthn or an SLH-DSA parameter set"
         ))
       })?;
       let mut signer = Signer::for_keyset_key(key, clist);

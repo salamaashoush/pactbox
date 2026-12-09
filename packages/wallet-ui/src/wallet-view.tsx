@@ -114,15 +114,16 @@ interface Row {
 
 const SCHEMES: readonly { readonly value: SigningScheme; readonly label: string; readonly hint?: string }[] = [
   { value: "ED25519", label: "Ed25519" },
+  { value: "ED448", label: "Ed448" },
   { value: "SLH-DSA-SHA2-128s", label: "SLH-DSA-128s", hint: "post-quantum" },
   { value: "SLH-DSA-SHA2-192s", label: "SLH-DSA-192s", hint: "post-quantum" },
   { value: "SLH-DSA-SHA2-256s", label: "SLH-DSA-256s", hint: "post-quantum" },
 ];
 
-/** A secret key in hex: 32 bytes Ed25519, or 64, 96 or 128 bytes SLH-DSA. */
-const SECRET_HEX = /^(?:[0-9a-fA-F]{64}){1,2}$|^[0-9a-fA-F]{192}$|^[0-9a-fA-F]{256}$/;
-/** A public key as a keyset holds it: 64 hex digits for Ed25519, `q` and 64, 96 or 128 for SLH-DSA. */
-const KEYSET_KEY = /^[0-9a-fA-F]{64}$|^q(?:[0-9a-f]{64}|[0-9a-f]{96}|[0-9a-f]{128})$/;
+/** A secret key in hex: 32 bytes Ed25519, 57 bytes Ed448, or 64, 96 or 128 bytes SLH-DSA. */
+const SECRET_HEX = /^(?:[0-9a-fA-F]{64}){1,2}$|^[0-9a-fA-F]{114}$|^[0-9a-fA-F]{192}$|^[0-9a-fA-F]{256}$/;
+/** A public key as a keyset or signer holds it: 64 hex digits for Ed25519 / Ed448 digest, 114 for Ed448 pubkey, or `q` and 64, 96 or 128 for SLH-DSA. */
+const KEYSET_KEY = /^[0-9a-fA-F]{64}$|^[0-9a-f]{114}$|^q(?:[0-9a-f]{64}|[0-9a-f]{96}|[0-9a-f]{128})$/;
 
 const OUTCOME_ICONS: Readonly<Record<WalletLogEntry["outcome"], StatusIconKind>> = {
   signed: "success",

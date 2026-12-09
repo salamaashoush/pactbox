@@ -1,7 +1,7 @@
 /** Wire protocol between test workers and `pactbox-server::Host` + `/dev/*` routes. */
 
-/** A scheme a key signs with: Ed25519, or SLH-DSA (post-quantum) at one of its parameter sets. */
-export type SigningScheme = "ED25519" | "SLH-DSA-SHA2-128s" | "SLH-DSA-SHA2-192s" | "SLH-DSA-SHA2-256s";
+/** A scheme a key signs with: Ed25519, Ed448, or SLH-DSA (post-quantum) at one of its parameter sets. */
+export type SigningScheme = "ED25519" | "ED448" | "SLH-DSA-SHA2-128s" | "SLH-DSA-SHA2-192s" | "SLH-DSA-SHA2-256s";
 
 export interface HostAccount {
   readonly name: string;

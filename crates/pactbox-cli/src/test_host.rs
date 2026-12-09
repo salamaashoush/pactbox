@@ -630,7 +630,7 @@ impl Remote {
       Some((from, key)) => (
         FundSource::Account {
           account: from,
-          public: key.keyset_key(),
+          public: key.signer_key(),
           keys: vec![key],
         },
         None::<SigningKey>,

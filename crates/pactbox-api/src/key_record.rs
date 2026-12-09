@@ -9,8 +9,8 @@
 use std::fmt;
 
 use pactbox_crypto::{
-  KdfParams, SealError, argon2id, decode_base64url, ed25519_public_key, encode_base16, encode_base64url, open,
-  random_bytes, seal,
+  Ed448Keypair, KdfParams, SealError, argon2id, decode_base64url, ed448_public_key, ed25519_public_key, encode_base16,
+  encode_base64url, open, random_bytes, seal,
 };
 use pactbox_value::json::Json;
 use unicode_normalization::UnicodeNormalization;
@@ -199,6 +199,11 @@ impl KeyRecord {
   pub fn open(&self, passphrase: &str) -> Result<KeyFile, KeyRecordError> {
     match self.open_key(passphrase)? {
       SigningKey::Ed25519(key) => Ok(key),
+      SigningKey::Ed448(_) => Err(KeyRecordError::Format(format!(
+        "`{}` is an {} key, not an ED25519 one",
+        self.name,
+        self.scheme.name()
+      ))),
       #[cfg(feature = "slh-dsa-signing")]
       SigningKey::SlhDsa(_) => Err(KeyRecordError::Format(format!(
         "`{}` is an {} key, not an ED25519 one",
@@ -225,6 +230,19 @@ impl KeyRecord {
       )
       .map_err(KeyRecordError::Seal)?,
     );
+    if self.scheme == Scheme::Ed448 {
+      let secret: [u8; 57] = secret
+        .as_slice()
+        .try_into()
+        .map_err(|_| KeyRecordError::Format("the sealed secret is not 57 bytes".to_owned()))?;
+      let public = ed448_public_key(&secret);
+      if encode_base16(&public) != self.public {
+        return Err(KeyRecordError::Format(
+          "the secret does not match the public key".to_owned(),
+        ));
+      }
+      return Ok(SigningKey::Ed448(Box::new(Ed448Keypair { public, secret })));
+    }
     #[cfg(not(feature = "slh-dsa-signing"))]
     if let Scheme::SlhDsa(params) = self.scheme {
       return Err(KeyRecordError::Format(format!(
@@ -304,7 +322,7 @@ mod tests {
       assert_eq!(parsed.public, key.public_key_hex());
       match parsed.open_key("pass").unwrap() {
         SigningKey::SlhDsa(opened) => assert_eq!(opened, key),
-        SigningKey::Ed25519(_) => panic!("an SLH-DSA key"),
+        SigningKey::Ed25519(_) | SigningKey::Ed448(_) => panic!("an SLH-DSA key"),
       }
       assert!(matches!(parsed.open("pass"), Err(KeyRecordError::Format(_))));
       // The scheme is authenticated with the secret.

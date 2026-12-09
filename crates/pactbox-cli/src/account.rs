@@ -497,7 +497,7 @@ fn create(args: &CreateArgs) -> Result<(), String> {
     (None, Some(key)) => (key.account(), key),
     (None, None) => operator(&t.id)?.ok_or("give the gas payer: --payer ACCOUNT with a signer")?,
   };
-  let public = key.keyset_key();
+  let public = key.signer_key();
   let mut flow = create_account(
     &cx,
     ChainId(args.chain),
@@ -525,7 +525,7 @@ fn transfer_command(args: &TransferArgs) -> Result<(), AccountFailure> {
       operator(&t.id)?.ok_or("this network has no cross-chain gas station; it cannot finish the transfer")?;
     Ok(ContinuationPayer::Account {
       account,
-      public: key.keyset_key(),
+      public: key.signer_key(),
       keys: vec![key],
     })
   };
@@ -538,7 +538,7 @@ fn transfer_command(args: &TransferArgs) -> Result<(), AccountFailure> {
     return Err("give FROM, TO, AMOUNT and --chain".to_owned().into());
   };
   let key = required(key)?;
-  let public = key.keyset_key();
+  let public = key.signer_key();
   let to_guard = keyset(&args.to_guard_keys);
   let spec = Transfer {
     from,
@@ -602,7 +602,7 @@ fn fund_command(args: &FundArgs) -> Result<(), String> {
       (
         FundSource::Account {
           account: from.clone(),
-          public: key.keyset_key(),
+          public: key.signer_key(),
           keys: Vec::new(),
         },
         Some(key),
@@ -612,7 +612,7 @@ fn fund_command(args: &FundArgs) -> Result<(), String> {
       Some((account, key)) => (
         FundSource::Account {
           account,
-          public: key.keyset_key(),
+          public: key.signer_key(),
           keys: vec![key],
         },
         None,

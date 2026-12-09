@@ -71,7 +71,7 @@ fn not_here() -> BindingError {
 /// A new random key of `scheme`.
 pub(crate) fn generate(scheme: Scheme) -> Result<SigningKey> {
   #[cfg(not(feature = "slh-dsa-signing"))]
-  if scheme != Scheme::Ed25519 {
+  if matches!(scheme, Scheme::SlhDsa(_)) {
     return Err(not_here());
   }
   SigningKey::generate(scheme).map_err(BindingError::value)

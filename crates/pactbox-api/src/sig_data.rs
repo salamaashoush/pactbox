@@ -276,9 +276,10 @@ impl SigData {
     let Some(cmd) = &self.cmd else {
       for (k, sig) in &self.sigs {
         if let Some(sig) = sig {
-          // With no payload to name the scheme, an SLH-DSA signature is
-          // known by its length, which is its parameter set's.
+          // With no payload to name the scheme, Ed448 and SLH-DSA signatures
+          // are known by their encoded form and length.
           let (scheme, schemes) = match UserSig::parse_post_quantum(sig) {
+            Some(UserSig::Ed448(_)) => (Scheme::Ed448, SigSchemes::PostQuantum),
             Some(UserSig::SlhDsa(text)) => (
               SlhDsa::ALL
                 .into_iter()

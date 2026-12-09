@@ -118,3 +118,81 @@ fn slh_dsa_signatures_verify_with_upstreams_texts() {
       .starts_with("invalid")
   );
 }
+
+#[test]
+fn ed448_scheme_and_signatures_verify_with_upstreams_texts() {
+  let text = payload("ED448");
+  let classic = Payload::from_json(&text).expect_err("Pact 5.4.1 has no ED448");
+  assert_eq!(classic.to_string(), "Error in $.signers[0].scheme: Invalid PPKScheme");
+  let chainweb = Payload::from_json_with(&text, SigSchemes::Pact4).expect_err("nor chainweb-node 3.2.1");
+  assert_eq!(
+    chainweb.to_string(),
+    "Error in $.signers[0].scheme: Unsupported PPKScheme: \"ED448\""
+  );
+  let pq_payload = Payload::from_json_with(&text, SigSchemes::PostQuantum).expect("decodes");
+  assert_eq!(pq_payload.signers[0].scheme, Some(Scheme::Ed448));
+  assert!(pq_payload.to_json().contains("\"scheme\":\"ED448\""));
+  assert_eq!(Scheme::Ed448.haskell_name(), "ED448");
+
+  let secret = [0x42u8; 57];
+  let key = pactbox_api::SigningKey::ed448(secret);
+  assert_eq!(key.public_hex().len(), 114);
+  assert_eq!(key.keyset_key().len(), 64);
+  assert_eq!(key.account(), format!("k:{}", key.keyset_key()));
+
+  // Round-trip via secret hex length auto-detection, YAML, and sealed KeyRecord.
+  assert_eq!(
+    pactbox_api::SigningKey::from_any_secret_hex(&key.secret_hex()).unwrap(),
+    key
+  );
+  assert_eq!(pactbox_api::SigningKey::from_yaml(&key.to_yaml()).unwrap(), key);
+  let kdf = pactbox_crypto::KdfParams {
+    memory_kib: 1024,
+    passes: 1,
+    lanes: 1,
+  };
+  let record = pactbox_api::KeyRecord::seal("ed448-test", &key, "pass", kdf).unwrap();
+  assert_eq!(record.scheme, Scheme::Ed448);
+  let parsed_rec = pactbox_api::KeyRecord::parse(&record.encode()).unwrap();
+  assert_eq!(parsed_rec.open_key("pass").unwrap(), key);
+
+  let hash = PactHash::of(b"an ed448 command");
+  let sig = key.sign(&hash);
+  assert_eq!(sig.len(), 228);
+  assert_eq!(UserSig::parse_post_quantum(&sig), Some(UserSig::Ed448(sig.clone())));
+  assert_eq!(UserSig::parse_post_quantum(&sig[2..]), None);
+
+  let signer = key.signer(Vec::new());
+  let pq = SigSchemes::PostQuantum;
+  assert_eq!(
+    verify_user_sig(&hash, &UserSig::Ed448(sig.clone()), &signer, pq),
+    Ok(())
+  );
+  // Pact 5.4.1 JSON decoding stores hex sigs as Ed25519; PostQuantum verification rereads as Ed448.
+  assert_eq!(
+    verify_user_sig(&hash, &UserSig::Ed25519(sig.clone()), &signer, pq),
+    Ok(())
+  );
+  let other = PactHash::of(b"different command");
+  assert_eq!(
+    verify_user_sig(&other, &UserSig::Ed448(sig.clone()), &signer, pq),
+    Err("Invalid ED448 Signature".to_owned())
+  );
+  let as_ed25519 = Signer {
+    scheme: None,
+    ..signer.clone()
+  };
+  assert_eq!(
+    verify_user_sig(&hash, &UserSig::Ed448(sig.clone()), &as_ed25519, pq),
+    Err("scheme of Nothing does not match signature type ED448".to_owned())
+  );
+  let short_key = Signer {
+    pub_key: "ab".repeat(32),
+    ..signer
+  };
+  assert!(
+    verify_user_sig(&hash, &UserSig::Ed448(sig), &short_key, pq)
+      .expect_err("wrong key length")
+      .starts_with("failed to parse ed448 pubkey: Invalid ED448 Public Key:")
+  );
+}

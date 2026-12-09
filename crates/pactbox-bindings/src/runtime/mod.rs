@@ -151,8 +151,8 @@ pub(crate) const UNSIGNED_COMMAND: Shape = Interface {
 /// carries.
 pub(crate) const SIGNING_SCHEME: Shape = Alias {
   name: "SigningScheme",
-  doc: "A scheme a key signs with here: Ed25519, or SLH-DSA (post-quantum, on a network that allows it) at one of its parameter sets.",
-  ty: "\"ED25519\" | \"SLH-DSA-SHA2-128s\" | \"SLH-DSA-SHA2-192s\" | \"SLH-DSA-SHA2-256s\"",
+  doc: "A scheme a key signs with here: Ed25519, Ed448, or SLH-DSA (post-quantum, on a network that allows it) at one of its parameter sets.",
+  ty: "\"ED25519\" | \"ED448\" | \"SLH-DSA-SHA2-128s\" | \"SLH-DSA-SHA2-192s\" | \"SLH-DSA-SHA2-256s\"",
 };
 
 pub(crate) const SIGNATURE_SCHEME: Shape = Alias {
@@ -163,13 +163,13 @@ pub(crate) const SIGNATURE_SCHEME: Shape = Alias {
 
 pub(crate) const SECRET_KEY: Shape = Alias {
   name: "SecretKey",
-  doc: "A secret key: hex, whose length tells its scheme (32 bytes Ed25519; 64, 96 or 128 SLH-DSA-SHA2-128s, -192s or -256s), or with its scheme named.",
+  doc: "A secret key: hex, whose length tells its scheme (32 bytes Ed25519; 57 bytes Ed448; 64, 96 or 128 SLH-DSA-SHA2-128s, -192s or -256s), or with its scheme named.",
   ty: "string | { readonly secretKey: string; readonly scheme?: SigningScheme }",
 };
 
 pub(crate) const KEY_PAIR: Shape = Interface {
   name: "KeyPair",
-  doc: "A key: its public key in hex as a signer names it, its secret in hex, its scheme, the key as a keyset holds it (`q` and hex for SLH-DSA) and its principal account (`k:` or `q:`).",
+  doc: "A key: its public key in hex as a signer names it, its secret in hex, its scheme, the key as a keyset holds it (`q` and hex for SLH-DSA; 64-hex Blake2b-256 digest for Ed448) and its principal account (`k:` or `q:`).",
   fields: &[
     ("publicKey", "string", false),
     ("secretKey", "string", false),

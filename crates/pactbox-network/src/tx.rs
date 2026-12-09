@@ -106,6 +106,15 @@ impl Tx {
   }
 
   /// A signer that signs the command when it is built with
+  /// [`Tx::command`] with an Ed448 key, deterministically (RFC 8032).
+  #[must_use]
+  pub fn signed_by_ed448(mut self, secret: [u8; 57], caps: Vec<SigCapability>) -> Self {
+    let key = SigningKey::ed448(secret);
+    self.signers.push((key.signer(caps), Some(key)));
+    self
+  }
+
+  /// A signer that signs the command when it is built with
   /// [`Tx::command`] with an SLH-DSA key, deterministically, under its
   /// scheme: Chainweb's KIP-0041 signature over the command's hash.
   #[must_use]

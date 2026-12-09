@@ -18,10 +18,18 @@ pub struct StoredKey {
 }
 
 impl StoredKey {
-  /// The public key as a keyset holds it: `q` and hex for SLH-DSA.
+  /// The public key as a keyset holds it: `q` and hex for SLH-DSA, 64-hex
+  /// Blake2b-256 digest for Ed448.
   #[must_use]
   pub fn keyset_key(&self) -> String {
     pactbox_api::Signer::keyset_key_of(self.scheme, &self.public)
+  }
+
+  /// The standalone signer key string that [`pactbox_api::Signer::for_keyset_key`]
+  /// parses back into this key's signer.
+  #[must_use]
+  pub fn signer_key(&self) -> String {
+    pactbox_api::Signer::signer_key_of(self.scheme, &self.public)
   }
 }
 

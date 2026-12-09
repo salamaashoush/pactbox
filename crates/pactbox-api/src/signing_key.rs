@@ -4,24 +4,37 @@
 
 use std::fmt;
 
-use pactbox_crypto::{PactHash, SlhDsa, decode_base16, ed25519_public_key, encode_base16, random_bytes};
+use pactbox_crypto::{
+  Ed448Keypair, PactHash, SlhDsa, decode_base16, ed448_keyset_key_hex, ed448_public_key, ed448_sign,
+  ed25519_public_key, encode_base16, random_bytes,
+};
 use zeroize::Zeroizing;
 
 use crate::KeyFile;
 use crate::command::{Scheme, SigCapability, Signer, UserSig};
 
 /// A key that signs commands.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum SigningKey {
   Ed25519(KeyFile),
+  Ed448(Box<Ed448Keypair>),
   #[cfg(feature = "slh-dsa-signing")]
   SlhDsa(pactbox_crypto::SlhDsaKeypair),
 }
+
+impl PartialEq for SigningKey {
+  fn eq(&self, other: &Self) -> bool {
+    self.scheme() == other.scheme() && self.secret_bytes() == other.secret_bytes()
+  }
+}
+
+impl Eq for SigningKey {}
 
 impl fmt::Debug for SigningKey {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
       Self::Ed25519(key) => key.fmt(f),
+      Self::Ed448(key) => key.fmt(f),
       #[cfg(feature = "slh-dsa-signing")]
       Self::SlhDsa(key) => key.fmt(f),
     }
@@ -31,6 +44,12 @@ impl fmt::Debug for SigningKey {
 impl From<KeyFile> for SigningKey {
   fn from(key: KeyFile) -> Self {
     Self::Ed25519(key)
+  }
+}
+
+impl From<Ed448Keypair> for SigningKey {
+  fn from(key: Ed448Keypair) -> Self {
+    Self::Ed448(Box::new(key))
   }
 }
 
@@ -51,8 +70,18 @@ impl SigningKey {
     })
   }
 
+  /// The Ed448 key whose seed is `secret`.
+  #[must_use]
+  pub fn ed448(secret: [u8; 57]) -> Self {
+    Self::Ed448(Box::new(Ed448Keypair {
+      public: ed448_public_key(&secret),
+      secret,
+    }))
+  }
+
   /// A key of `scheme` from its secret in hex: an Ed25519 seed (32 bytes),
-  /// or FIPS 205's secret key encoding (`4n` bytes) for SLH-DSA.
+  /// an Ed448 seed (57 bytes), or FIPS 205's secret key encoding (`4n` bytes)
+  /// for SLH-DSA.
   ///
   /// # Errors
   ///
@@ -65,6 +94,10 @@ impl SigningKey {
         let secret: [u8; 32] = bytes.as_slice().try_into().map_err(|_| secret_length(scheme))?;
         Ok(Self::ed25519(secret))
       },
+      Scheme::Ed448 => {
+        let secret: [u8; 57] = bytes.as_slice().try_into().map_err(|_| secret_length(scheme))?;
+        Ok(Self::ed448(secret))
+      },
       #[cfg(feature = "slh-dsa-signing")]
       Scheme::SlhDsa(params) => pactbox_crypto::SlhDsaKeypair::from_secret_key(params, &bytes)
         .map(Self::SlhDsa)
@@ -76,20 +109,30 @@ impl SigningKey {
   }
 
   /// The key whose secret `hex` is, its scheme told by its length: an
-  /// Ed25519 seed is 32 bytes, an SLH-DSA secret key 64, 96 or 128 (its
-  /// parameter set's `4n`).
+  /// Ed25519 seed is 32 bytes, an Ed448 seed is 57 bytes, and an SLH-DSA
+  /// secret key 64, 96 or 128 (its parameter set's `4n`).
   ///
   /// # Errors
   ///
   /// Text that is not hex of one of those lengths.
   pub fn from_any_secret_hex(hex: &str) -> Result<Self, String> {
-    let len = hex.trim().len() / 2;
-    let scheme = SlhDsa::ALL
-      .into_iter()
-      .find(|p| p.secret_key_len() == len)
-      .map_or(Scheme::Ed25519, Scheme::SlhDsa);
-    Self::from_secret_hex(scheme, hex).map_err(|_| {
-      "a secret key is hex: 32 bytes for ED25519, 64, 96 or 128 for SLH-DSA-SHA2-128s, -192s or -256s".to_owned()
+    let trimmed = hex.trim();
+    let len = if trimmed.len().is_multiple_of(2) {
+      trimmed.len() / 2
+    } else {
+      0
+    };
+    let scheme = if len == 57 {
+      Scheme::Ed448
+    } else {
+      SlhDsa::ALL
+        .into_iter()
+        .find(|p| p.secret_key_len() == len)
+        .map_or(Scheme::Ed25519, Scheme::SlhDsa)
+    };
+    Self::from_secret_hex(scheme, trimmed).map_err(|_| {
+      "a secret key is hex: 32 bytes for ED25519, 57 for ED448, or 64, 96 or 128 for SLH-DSA-SHA2-128s, -192s or -256s"
+        .to_owned()
     })
   }
 
@@ -107,11 +150,9 @@ impl SigningKey {
       None | Some("ED25519") => return KeyFile::from_yaml(text).map(Self::Ed25519),
       Some(name) => signing_scheme(name)?,
     };
-    let field = |name: &str| {
-      json
-        .get(name)
-        .and_then(pactbox_value::json::Json::as_str)
-        .ok_or_else(|| format!("Error parsing {name} key"))
+    let field = |name: &str| match json.get(name) {
+      Some(pactbox_value::json::Json::String(s) | pactbox_value::json::Json::Number(s)) => Ok(s.as_str()),
+      _ => Err(format!("Error parsing {name} key")),
     };
     let key = Self::from_secret_hex(scheme, field("secret")?)?;
     if key.public_hex() != field("public")? {
@@ -126,6 +167,7 @@ impl SigningKey {
   #[must_use]
   pub fn to_yaml(&self) -> Zeroizing<String> {
     let scheme = match self {
+      Self::Ed448(_) => "scheme: ED448\n".to_owned(),
       #[cfg(feature = "slh-dsa-signing")]
       Self::SlhDsa(key) => format!("scheme: {}\n", key.scheme().name()),
       Self::Ed25519(_) => String::new(),
@@ -149,6 +191,10 @@ impl SigningKey {
         let secret = Zeroizing::new(random_bytes::<32>().map_err(|e| e.to_string())?);
         Ok(Self::ed25519(*secret))
       },
+      Scheme::Ed448 => {
+        let secret = Zeroizing::new(random_bytes::<57>().map_err(|e| e.to_string())?);
+        Ok(Self::ed448(*secret))
+      },
       #[cfg(feature = "slh-dsa-signing")]
       Scheme::SlhDsa(params) => params.generate().map(Self::SlhDsa).map_err(|e| e.to_string()),
       #[cfg(not(feature = "slh-dsa-signing"))]
@@ -161,6 +207,7 @@ impl SigningKey {
   pub fn scheme(&self) -> Scheme {
     match self {
       Self::Ed25519(_) => Scheme::Ed25519,
+      Self::Ed448(_) => Scheme::Ed448,
       #[cfg(feature = "slh-dsa-signing")]
       Self::SlhDsa(key) => Scheme::SlhDsa(key.scheme()),
     }
@@ -171,6 +218,7 @@ impl SigningKey {
   pub fn public_hex(&self) -> String {
     match self {
       Self::Ed25519(key) => key.public_hex(),
+      Self::Ed448(key) => encode_base16(&key.public),
       #[cfg(feature = "slh-dsa-signing")]
       Self::SlhDsa(key) => key.public_key_hex(),
     }
@@ -181,6 +229,7 @@ impl SigningKey {
   pub fn secret_hex(&self) -> Zeroizing<String> {
     Zeroizing::new(match self {
       Self::Ed25519(key) => encode_base16(&key.secret),
+      Self::Ed448(key) => encode_base16(&key.secret),
       #[cfg(feature = "slh-dsa-signing")]
       Self::SlhDsa(key) => encode_base16(key.secret_key()),
     })
@@ -191,23 +240,35 @@ impl SigningKey {
   pub fn secret_bytes(&self) -> &[u8] {
     match self {
       Self::Ed25519(key) => &key.secret,
+      Self::Ed448(key) => &key.secret,
       #[cfg(feature = "slh-dsa-signing")]
       Self::SlhDsa(key) => key.secret_key(),
     }
   }
 
-  /// The key as a keyset holds it: hex, or `q` and hex for SLH-DSA.
+  /// The key as a keyset holds it: 64-hex public key for Ed25519, 64-hex
+  /// Blake2b-256 digest of the 57-byte public key for Ed448, or `q` and hex
+  /// for SLH-DSA.
   #[must_use]
   pub fn keyset_key(&self) -> String {
     match self {
       Self::Ed25519(key) => key.public_hex(),
+      Self::Ed448(key) => ed448_keyset_key_hex(&key.public),
       #[cfg(feature = "slh-dsa-signing")]
       Self::SlhDsa(key) => key.keyset_key(),
     }
   }
 
+  /// The standalone signer key string that [`Signer::for_keyset_key`] reads
+  /// back into this key's [`Signer`]: 64-hex for Ed25519, 114-hex for Ed448,
+  /// or `q` and hex for SLH-DSA.
+  #[must_use]
+  pub fn signer_key(&self) -> String {
+    Signer::signer_key_of(self.scheme(), &self.public_hex())
+  }
+
   /// The principal account of this key alone under `keys-all`: `k:` for
-  /// Ed25519, `q:` for SLH-DSA.
+  /// Ed25519 and Ed448, `q:` for SLH-DSA.
   #[must_use]
   pub fn account(&self) -> String {
     Signer::account_of(self.scheme(), &self.public_hex())
@@ -216,17 +277,26 @@ impl SigningKey {
   /// This key as a command's signer, scoped to `clist` unless empty.
   #[must_use]
   pub fn signer(&self, clist: Vec<SigCapability>) -> Signer {
-    Signer::for_keyset_key(&self.keyset_key(), clist)
+    let scheme = match self.scheme() {
+      Scheme::Ed25519 => None,
+      other => Some(other),
+    };
+    Signer {
+      scheme,
+      pub_key: self.public_hex(),
+      address: None,
+      clist,
+    }
   }
 
   /// The signature of a command hash as a command carries it: hex for
-  /// Ed25519; for SLH-DSA, KIP-0041's signature in unpadded base64url,
-  /// FIPS 205's deterministic variant, which needs no randomness and so
-  /// cannot fail.
+  /// Ed25519 (64 bytes) and Ed448 (114 bytes); for SLH-DSA, KIP-0041's
+  /// signature in unpadded base64url.
   #[must_use]
   pub fn sign(&self, hash: &PactHash) -> String {
     match self {
       Self::Ed25519(key) => key.sign(hash),
+      Self::Ed448(key) => encode_base16(&ed448_sign(&key.secret, hash.as_bytes())),
       #[cfg(feature = "slh-dsa-signing")]
       Self::SlhDsa(key) => pactbox_crypto::encode_base64url(&key.sign_chainweb_deterministic(hash)),
     }
@@ -237,14 +307,15 @@ impl SigningKey {
   pub fn user_sig(&self, hash: &PactHash) -> UserSig {
     match self {
       Self::Ed25519(_) => UserSig::Ed25519(self.sign(hash)),
+      Self::Ed448(_) => UserSig::Ed448(self.sign(hash)),
       #[cfg(feature = "slh-dsa-signing")]
       Self::SlhDsa(_) => UserSig::SlhDsa(self.sign(hash)),
     }
   }
 }
 
-/// The scheme named `name` that a signing key can have: `ED25519` or an
-/// SLH-DSA parameter set.
+/// The scheme named `name` that a signing key can have: `ED25519`, `ED448`,
+/// or an SLH-DSA parameter set.
 ///
 /// # Errors
 ///
@@ -252,9 +323,10 @@ impl SigningKey {
 pub fn signing_scheme(name: &str) -> Result<Scheme, String> {
   match name {
     "ED25519" => Ok(Scheme::Ed25519),
+    "ED448" => Ok(Scheme::Ed448),
     _ => SlhDsa::from_name(name).map(Scheme::SlhDsa).ok_or_else(|| {
       format!(
-        "`{name}` is not a signing scheme: ED25519, {}",
+        "`{name}` is not a signing scheme: ED25519, ED448, {}",
         SlhDsa::ALL.map(SlhDsa::name).join(", ")
       )
     }),
@@ -263,6 +335,7 @@ pub fn signing_scheme(name: &str) -> Result<Scheme, String> {
 
 fn secret_length(scheme: Scheme) -> String {
   match scheme {
+    Scheme::Ed448 => "an ED448 secret key is 57 bytes of hex".to_owned(),
     Scheme::SlhDsa(params) => format!(
       "an {} secret key is {} bytes of hex",
       params.name(),

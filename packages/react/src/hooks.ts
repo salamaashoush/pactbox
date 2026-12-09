@@ -602,7 +602,11 @@ export function useSendTransaction<DefaultR = unknown>(): UseSendTransactionResu
           const targetChainId = options.chainId !== undefined ? String(options.chainId) : ctxChainId;
           const activeAccount = registry.account;
           const senderAccount = activeAccount?.accountName ?? null;
-          const signerKey = activeAccount?.keys?.[0]?.keysetKey ?? activeAccount?.publicKeys[0] ?? null;
+          const signerKey = (() => {
+            const k = activeAccount?.keys?.[0];
+            if (k) return k.scheme.startsWith("SLH-DSA") ? k.keysetKey : k.publicKey;
+            return activeAccount?.publicKeys[0] ?? null;
+          })();
 
           let tx: Transaction<R> = input;
           let probe: Command<R> | null = null;
@@ -914,7 +918,12 @@ export function useCrossChainTransfer(): UseCrossChainTransferResult {
         throw err;
       }
       const publicKey =
-        params.publicKey ?? activeAccount?.keys?.[0]?.keysetKey ?? activeAccount?.publicKeys[0];
+        params.publicKey ??
+        (() => {
+          const k = activeAccount?.keys?.[0];
+          if (k) return k.scheme.startsWith("SLH-DSA") ? k.keysetKey : k.publicKey;
+          return activeAccount?.publicKeys[0];
+        })();
       if (!publicKey) {
         const err = new Error("No signing public key available for cross-chain transfer");
         setError(err);
