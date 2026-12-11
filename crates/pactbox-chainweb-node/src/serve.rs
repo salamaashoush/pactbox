@@ -1,7 +1,7 @@
 //! The node's multi-threaded server runtime: serves Chainweb's service API,
 //! P2P TLS API, mining coordinator, non-blocking WAL backups, metrics, and
-//! optional embedded indexer concurrently across CPU cores while each chain
-//! executes blocks and mempool checks in parallel on its own worker thread.
+//! optional embedded indexer concurrently across CPU cores while the chains'
+//! drivers execute blocks and mempool checks in parallel on their shards.
 
 use std::collections::BTreeMap;
 use std::fmt;

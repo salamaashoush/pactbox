@@ -1,9 +1,9 @@
-//! The validating side of a node: each chain runs on its own dedicated
-//! worker thread ([`crate::worker::ChainWorker`]) owning its Pact state and
+//! The validating side of a node: each chain that runs a provider is a
+//! driver ([`crate::driver`]) owning its provider's state, Pact's with its
 //! mempool, so block validation, atomic fork reorganisations, mining block
 //! priming, mempool checks, and online compaction execute in parallel across
 //! all chains. `/local` queries run lock-free in parallel across CPU cores
-//! over shared `RocksDB` snapshots without blocking any chain worker.
+//! over shared `RocksDB` snapshots without waiting on any driver.
 //!
 //! A chain starts from its genesis block where the version runs it, or
 //! from a chainweb-node's Pact database at a block after the `pact5` fork

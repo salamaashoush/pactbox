@@ -95,8 +95,8 @@ impl P2pConfig {
 }
 
 /// Shared handle populated once `Server::spawn` attaches the live `Arc<Node>`
-/// so each chain's mempool sync thread talks straight to its `ChainWorker`
-/// in parallel, and stops cleanly when the node drops.
+/// so mempool sync reaches each chain's driver, and stops cleanly when the
+/// node drops.
 #[derive(Clone, Default)]
 pub(super) struct NodeSlot(Arc<OnceLock<(Weak<Node>, Option<Mining>)>>);
 

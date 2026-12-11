@@ -32,7 +32,7 @@ use crate::node::{NodeError, Submission};
 /// A parent header paired with a newly built candidate block.
 pub(crate) type BuiltBlock = (BlockHeader, NewBlock);
 
-/// Shared immutable configuration cloned into every chain worker thread.
+/// A Pact chain's configuration, the node's with the chain's own limits.
 #[derive(Clone)]
 pub(crate) struct WorkerConfig {
   pub store: Store,

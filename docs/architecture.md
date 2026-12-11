@@ -91,14 +91,23 @@ chain's provider the fork from the chain's branch to the cut's header,
 each block with the context it runs in and the chain's safe and final
 blocks (`pactbox-chainweb-node`, `fork`), and the heads they reach become the
 node's cut only once every chain has synced, which is the cut it serves,
-publishes and mines on. Pact is the provider of every chain of a 3.2.1
-network: the chain's worker thread, rewinding first when a fork leaves
-its branch below the head. On the Revolution branch's evm-* networks a node runs the Minimal
-provider on the Minimal chains, an EVM provider on any EVM chain
-configured under `chainweb.payloadProviders` (embedded stock `reth` when
-built with `evm` and no `engineUri`, or an external Engine API client
-when `engineUri` is given), and no provider on the others, whose headers
-it follows without payloads (`pactbox-chainweb-node`, `provider`).
+publishes and mines on. What runs each chain is resolved once at start:
+the version's provider kind for the chain (every chain of a 3.2.1
+network is Pact's) intersected with `chainweb.payloadProviders` and
+`--disable-chain-<c>` (`pactbox-chainweb-node`, `provider`, `config`), and
+every part of the node reads that map. Every chain that runs a provider
+is a driver (`pactbox-chainweb-node`, `driver`): Pact (rewinding first
+when a fork leaves its branch below the head), Minimal, or EVM (embedded
+stock `reth` when built with `evm` and no `engineUri`, or an external
+Engine API client when `engineUri` is given) behind one sync over the
+seam, so syncing, refusing, keeping the blocks before a failure and the
+reorg limit are one implementation. Drivers live on one thread per core
+and a chain's jobs always run on its thread, in order, as Pact's state is
+not `Send`; an EVM driver, which waits on its engine, has a thread of its
+own. A chain with no provider is followed header-only: braiding and
+proof of work still check it, and it has no driver, mempool, Pact
+database or mempool sync. Mempool sync is one scheduler for every Pact
+chain handing due chains to four I/O workers.
 
 Syntax, numbers, values, IR, the VM and the analysis crates do no I/O
 and take no async runtime, and everything up to the REPL and the language
@@ -837,13 +846,59 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   saying so, and on a Pact or Minimal chain with a 500, the provider's
   `eventProof` being `error` there. 3.2.1 networks keep 3.2.1's routes
   (`pactbox-chainweb-rest`, `providers`).
-- A header joins the store before its provider has accepted its payload,
-  so `header/<hash>` and header pages can answer one the node's cut does
-  not hold yet, or one Pact refused; chainweb-node, 3.2.1 and the branch,
-  stores a header only once its payload validated. The node's cut, which
-  `/cut`, the published cut and mining read, moves only once every chain
-  has synced, as chainweb-node's does (`pactbox-chainweb-node`, `follow`,
-  `node`).
+- **Headers are served once their block is accepted.** chainweb-node,
+  3.2.1 and the branch, stores a header only once its payload validated
+  (`WebBlockHeaderStore.hs:176-187`). Here the follower keeps a fetched
+  header as a candidate (`pactbox-chainweb-store`, `known_header`), and it
+  joins the headers `header/<hash>` and header pages serve as it joins its
+  chain's branch, after the chain's provider accepted its block; on a
+  chain with no provider, after header validation alone. Upstream
+  validates every header it fetches, so it also serves the headers of a
+  lighter fork it never followed; this node validates the blocks its cut
+  runs through, and serves a lighter fork's headers only if it once
+  followed them. A follower with no node (`follow`) stores headers as it
+  validates them. The node's cut, which `/cut`, the published cut and
+  mining read, moves only once every chain has synced, as chainweb-node's
+  does (`pactbox-chainweb-node`, `follow`, `driver`).
+- **Choosing chains.** `chainweb.payloadProviders` takes both upstream
+  shapes on every network: `bad4d1ae`'s `default` and `chain-<c>`, a
+  later file's entry merged into an earlier one field by field, and PR
+  #52's range keys (`'*'`, `0-19`, `20-`, `-19`, `0-11,13-`), each entry
+  parsed against its provider's defaults, a later file replacing an
+  earlier one's entries on the chains it names, and within one object
+  the first matching key in key order winning, as #52 reads them (overlap
+  only warns). `--disable-chain-<c>` exists for every chain of a known
+  network and wins over the files. Differences: a `chain-<c>` entry wins
+  over a range naming its chain; `null` leaves a chain of any kind
+  without a provider (`bad4d1ae` drops only a Pact entry, #52 refuses
+  `null`); and with no entry a chain runs what the version defines,
+  except an EVM chain, which needs an engine, and a Pact chain with no
+  genesis payload to start from (evm-testnet's), where #52's empty
+  default runs nothing and `bad4d1ae`'s runs Minimal only. A Pact entry
+  takes upstream's keys; the node acts on `reintroTxs`,
+  `mempoolP2p.enabled`, `gasLimitOfBlock`, `minGasPrice` and
+  `enableLocalTimeout`, a key left out taking the top-level `chainweb`
+  key of the same name on every network, and refuses the others
+  (`logGas`, `allowReadsInLocal`, `miner`, a per-chain
+  `mempoolP2p.configuration`, ...) unless at upstream's default.
+  `Node::open` with no configuration (`PayloadProviders::default`) runs
+  what each network's reference runs unconfigured: every chain on a 3.2.1
+  network, no Pact chain on a Revolution one, which the recorded
+  evm-development node ran without (`pactbox-chainweb-node`, `provider`,
+  `config`).
+- **evm-development's Pact chains run.** As upstream's Pact provider
+  does (`PayloadProvider/Pact/Genesis.hs`), chains 0 to 19 run the
+  branch's own `Development0Payload` and `Development1to19Payload`
+  (`1I4C...`, `jrfV...`) under genesis headers committing to the
+  version's stale pins (`QzxV...`, `66JS...`), the payloads kept under
+  their own hashes (`pactbox-chainweb-store`, `init_genesis_under`).
+- **Bounded catch-up and the reorg limit.** Upstream hands a provider a
+  catch-up in one trace (`_forkInfoChunkSize` is defined and unused,
+  `ForkInfo.hs:71-72`) and plumbs `reorgLimit` without reading it. Here a
+  driver runs an extension longer than 1000 blocks in parts, each kept
+  before the next, and refuses a fork deeper than the reorg limit for
+  every provider, as 3.2.1 does for Pact (`pactbox-chainweb-node`,
+  `driver`).
 - **EVM payload validation differences (Decision D4).** In `bad4d1ae`'s
   `Chainweb.PayloadProvider.EVM` (`EVM.hs:1609-1646`), `validatePayload`
   ignores the evaluation context and only hands the payload to
@@ -885,8 +940,8 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   serves is the highest braided cut below its chains' heads. A provider
   that stops short of a fork's target (its base unknown) moves nothing,
   and the fork is resolved again from where the provider stands, as
-  `resolveForkInfoForProviderState` does (`pactbox-chainweb-node`,
-  `node`, `follow`).
+  `resolveForkInfoForProviderState` does, for every kind of provider
+  (`pactbox-chainweb-node`, `driver`, `follow`).
 - **Payloads from peers are candidates.** A Minimal or EVM payload a peer
   sends is kept as a candidate, which the service API does not serve,
   until its provider validates it, as upstream serves only validated
@@ -912,7 +967,7 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   below it. Here the node finds the highest branch block the engine
   holds and replays the stored blocks above it into the engine
   (`EvmProvider::replay`), or, if that fails, takes the branch back to
-  that block (`pactbox-chainweb-node`, `node`).
+  that block (`pactbox-chainweb-node`, `driver`).
 - **EVM configuration layering and embedded `reth` (`pactbox-chainweb-reth`).**
   Multi-file YAML layering lets `null` under `chainweb.payloadProviders.chain-<c>`
   disable an EVM chain (upstream `bad4d1ae` loses the disable on merge).

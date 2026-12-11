@@ -4,7 +4,7 @@
 //!
 //! For each chain the node keeps a block primed on the chain's executed
 //! head, built for the configured miner from the mempool by the chain's
-//! worker thread in parallel across all chains; it is built again whenever
+//! driver in parallel across all chains; it is built again whenever
 //! the head moves and refilled with what the mempool gained every refresh
 //! period. `mining/work` picks at random a chain whose primed block sits on
 //! the cut's header there and whose next block the cut lets through

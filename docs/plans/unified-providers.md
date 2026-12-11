@@ -160,3 +160,39 @@ revolution we need to be highly scalable and highly efficient".
   cache and write buffer (P3, first option).
 - D4. Order: "all at once", U1 to U5 on one branch, committed piece by
   piece.
+
+## 8. Status
+
+Implemented on `plan/unified-providers` (2026-12-11), U1 to U5 in
+order; numbers in `docs/performance.md`, differences from upstream in
+`docs/architecture.md`.
+
+- U1. `Resolved` (`pactbox-chainweb-node`, `provider`) is the one map;
+  the follower, REST, mining, P2P mempool sync and the banner read it.
+  Pact entries, PR #52 ranges, `--disable-chain-<c>`, top-level Pact keys
+  as defaults. evm-development's Pact chains run the branch's genesis
+  payloads under the pinned headers.
+- U2. `driver`: one sync over the seam for Pact, Minimal and EVM, drivers
+  on per-core shards (Pact state is not `Send`, so a chain stays on its
+  shard), EVM drivers on a thread each; `Other`, `sync_minimal` and
+  `sync_evm` are gone.
+- U3. Candidate headers in the store, served once their chain's branch
+  takes them; catch-up in parts of 1000 blocks; the reorg limit for every
+  provider.
+- U4. One mempool sync scheduler with four I/O workers; payload offers
+  and refreshes in parallel; metrics read counters; one RocksDB
+  environment, 16 open table files per chain database.
+- U5. `benches/scale.rs`.
+
+Open, for the owner:
+
+- `PayloadProviders::default` (library, tests) runs no Pact chain on a
+  Revolution network, as the recorded evm-development node ran; the
+  binary's configuration runs them (D1). It is the one place
+  `is_revolution()` decides execution.
+- A Pact chain with no genesis payload to start from and no entry of its
+  own (evm-testnet's) runs no provider by default rather than failing at
+  start.
+- The provider summary test in `present.rs` was changed to D1's default
+  (Pact 0 to 19 on evm-development).
+

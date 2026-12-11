@@ -682,6 +682,58 @@ Not done, measured or argued:
   overhead, at most about a third of single-thread signing given the 15
   ns floor.
 
+## A node as the chain count grows
+
+`cargo bench -p pactbox-chainweb-node --bench scale` runs a node as the
+binary runs it (service API, P2P side, mempool sync) following an
+in-process peer over development's genesis on the twenty-chain graph,
+`d4k4` (98) and `d5k4` (212), every chain running Pact: blocks generated
+once by `pactbox-network` (coinbase only), 100 blocks a chain to catch
+up, then 20 cuts of one block a chain. Each order runs in a process of
+its own. Measured on 2026-12-11 on an Apple M5 Max (18 cores) with
+`unified-providers.md`'s changes, before (U1, one thread per Pact chain
+and per mempool network, Minimal and EVM run in turn on the caller),
+after the driver (U2: per-core shards, every provider dispatched at
+once), after validate-before-insert (U3), and after U4 (one mempool
+sync scheduler, offers in parallel, one RocksDB environment and a cap on
+each chain database's open files). Threads, resident memory and open
+files are the process's once following; per cut is the mean, with the
+worst of the 20 after the slash.
+
+| chains | stage | threads | RSS MiB | open files | start ms | catch-up ms | per cut ms |
+|---|---|---|---|---|---|---|---|
+| 20 | before | 73 | 65 | 212 | 73 | 67 | 1.8 / 2.0 |
+| 20 | U2 | 71 | 68 | 212 | 73 | 62 | 1.4 / 1.9 |
+| 20 | U3 | 71 | 72 | 258 | 72 | 74 | 1.7 / 2.5 |
+| 20 | U4 | 56 | 74 | 281 | 78 | 79 | 1.7 / 2.2 |
+| 98 | before | 229 | 323 | 2,306 | 330 | 948 | 15.9 / 19.3 |
+| 98 | U2 | 149 | 313 | 2,305 | 347 | 981 | 10.5 / 15.4 |
+| 98 | U3 | 149 | 319 | 2,365 | 345 | 1,173 | 10.3 / 15.1 |
+| 98 | U4 | 56 | 319 | 2,196 | 358 | 1,077 | 10.8 / 14.8 |
+| 212 | before | 457 | 643 | 5,492 | 823 | 2,976 | 89.6 / 100.9 |
+| 212 | U2 | 263 | 589 | 5,100 | 710 | 2,353 | 25.6 / 32.2 |
+| 212 | U3 | 263 | 601 | 5,139 | 774 | 2,604 | 27.5 / 36.1 |
+| 212 | U4 | 56 | 626 | 4,706 | 799 | 2,880 | 33.4 / 48.0 |
+
+- Threads no longer grow with the chains: 56 at every order, from 457
+  at 212 chains. What is left is the tokio runtime and the driver
+  shards (one per core each), four mempool workers, RocksDB's shared
+  background pool and the node's own few.
+- A cut on 212 chains takes a third of the time it did: every chain's
+  fork is built and synced on its shard at once, where the cut used to
+  wait on 212 threads handing jobs over channels. Per cut varies by about
+  a fifth between runs at 212 chains (25.6 to 33.4 ms for the same code);
+  the catch-up likewise.
+- Open files stay about 22 per Pact chain: each chain keeps its own
+  RocksDB (the owner's D3), whose directories, WAL, manifest, info log and
+  lock come to six, and up to 16 table files under the new cap. Moving
+  every chain into one database would remove most of them.
+- Memory is RocksDB's shared cache and write buffers plus each chain's
+  memtables; the drivers changed little.
+- Validate-before-insert costs a candidate write and its deletion per
+  header: 10 to 20 per cent more catch-up time in these runs, within
+  reach of the variation between runs.
+
 ## Proposals
 
 The first round's proposals are all done except the server's remaining
