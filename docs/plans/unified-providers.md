@@ -178,7 +178,11 @@ order; numbers in `docs/performance.md`, differences from upstream in
   `sync_evm` are gone.
 - U3. Candidate headers in the store, served once their chain's branch
   takes them; catch-up in parts of 1000 blocks; the reorg limit for every
-  provider.
+  provider. The follower takes the node's resolved map at start; the
+  `follow` command, with no node, resolves `Verified` chains, whose
+  payloads are checked against their headers and kept, not executed.
+  `is_revolution()` no longer decides execution anywhere: the library
+  default follows D1 too.
 - U4. One mempool sync scheduler with four I/O workers; payload offers
   and refreshes in parallel; metrics read counters; one RocksDB
   environment, 16 open table files per chain database.
@@ -186,10 +190,6 @@ order; numbers in `docs/performance.md`, differences from upstream in
 
 Open, for the owner:
 
-- `PayloadProviders::default` (library, tests) runs no Pact chain on a
-  Revolution network, as the recorded evm-development node ran; the
-  binary's configuration runs them (D1). It is the one place
-  `is_revolution()` decides execution.
 - A Pact chain with no genesis payload to start from and no entry of its
   own (evm-testnet's) runs no provider by default rather than failing at
   start.

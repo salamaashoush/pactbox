@@ -856,8 +856,13 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   validates every header it fetches, so it also serves the headers of a
   lighter fork it never followed; this node validates the blocks its cut
   runs through, and serves a lighter fork's headers only if it once
-  followed them. A follower with no node (`follow`) stores headers as it
-  validates them. The node's cut, which `/cut`, the published cut and
+  followed them. The follower is given the node's resolved providers when
+  it starts. A follower with no node (`follow`) resolves the chains the
+  configuration would run to a provider that accepts a block once its
+  payload is fetched and checked against the hash its header commits to
+  (the Merkle root for a Pact payload), keeping the payload without
+  executing it; on evm-development that includes the Pact chains, which
+  decision D1 runs. The node's cut, which `/cut`, the published cut and
   mining read, moves only once every chain has synced, as chainweb-node's
   does (`pactbox-chainweb-node`, `follow`, `driver`).
 - **Choosing chains.** `chainweb.payloadProviders` takes both upstream
@@ -882,10 +887,9 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   (`logGas`, `allowReadsInLocal`, `miner`, a per-chain
   `mempoolP2p.configuration`, ...) unless at upstream's default.
   `Node::open` with no configuration (`PayloadProviders::default`) runs
-  what each network's reference runs unconfigured: every chain on a 3.2.1
-  network, no Pact chain on a Revolution one, which the recorded
-  evm-development node ran without (`pactbox-chainweb-node`, `provider`,
-  `config`).
+  every Pact chain the version defines too; tests replaying the recorded
+  evm-development node, which ran no Pact provider, configure none
+  (`pactbox-chainweb-node`, `provider`, `config`).
 - **evm-development's Pact chains run.** As upstream's Pact provider
   does (`PayloadProvider/Pact/Genesis.hs`), chains 0 to 19 run the
   branch's own `Development0Payload` and `Development1to19Payload`

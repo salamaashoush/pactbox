@@ -696,7 +696,8 @@ and per mempool network, Minimal and EVM run in turn on the caller),
 after the driver (U2: per-core shards, every provider dispatched at
 once), after validate-before-insert (U3), and after U4 (one mempool
 sync scheduler, offers in parallel, one RocksDB environment and a cap on
-each chain database's open files). Threads, resident memory and open
+each chain database's open files), and finally with the follower given
+the node's provider map at start. Threads, resident memory and open
 files are the process's once following; per cut is the mean, with the
 worst of the 20 after the slash.
 
@@ -706,14 +707,17 @@ worst of the 20 after the slash.
 | 20 | U2 | 71 | 68 | 212 | 73 | 62 | 1.4 / 1.9 |
 | 20 | U3 | 71 | 72 | 258 | 72 | 74 | 1.7 / 2.5 |
 | 20 | U4 | 56 | 74 | 281 | 78 | 79 | 1.7 / 2.2 |
+| 20 | final | 56 | 73 | 285 | 72 | 70 | 1.5 / 2.2 |
 | 98 | before | 229 | 323 | 2,306 | 330 | 948 | 15.9 / 19.3 |
 | 98 | U2 | 149 | 313 | 2,305 | 347 | 981 | 10.5 / 15.4 |
 | 98 | U3 | 149 | 319 | 2,365 | 345 | 1,173 | 10.3 / 15.1 |
 | 98 | U4 | 56 | 319 | 2,196 | 358 | 1,077 | 10.8 / 14.8 |
+| 98 | final | 56 | 309 | 2,184 | 321 | 948 | 9.4 / 14.6 |
 | 212 | before | 457 | 643 | 5,492 | 823 | 2,976 | 89.6 / 100.9 |
 | 212 | U2 | 263 | 589 | 5,100 | 710 | 2,353 | 25.6 / 32.2 |
 | 212 | U3 | 263 | 601 | 5,139 | 774 | 2,604 | 27.5 / 36.1 |
 | 212 | U4 | 56 | 626 | 4,706 | 799 | 2,880 | 33.4 / 48.0 |
+| 212 | final | 56 | 583 | 4,737 | 744 | 2,499 | 25.3 / 32.9 |
 
 - Threads no longer grow with the chains: 56 at every order, from 457
   at 212 chains. What is left is the tokio runtime and the driver
