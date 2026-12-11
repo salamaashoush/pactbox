@@ -47,9 +47,9 @@ use pactbox_chainweb_store::{Store, StoreError};
 use pactbox_chainweb_sync::{
   CutHashes, Dial, HostAddress, NetworkId, Peer, PeerInfo, Peers, Requests, RestError, sync_peers,
 };
-use pactbox_chainweb_version::{ChainId, ChainwebVersion};
+use pactbox_chainweb_version::{ChainId, ChainwebVersion, ProviderKind};
 
-use crate::provider::{ChainProvider, PactChainConfig, PayloadProviders};
+use crate::provider::ChainProvider;
 
 /// Chainweb's `farAheadThreshold`: a cut whose highest block is this far
 /// above the node's highest is not taken.
@@ -205,10 +205,6 @@ struct Net<'s, D: Dial> {
   /// What runs each chain on this node, which says which payloads to
   /// fetch and keep.
   providers: BTreeMap<ChainId, ChainProvider>,
-  /// Whether a node's providers validate the blocks this follower
-  /// fetches, so a chain's headers wait as candidates until its provider
-  /// accepts them.
-  validated: bool,
   /// EVM chains whose engine fetches block bodies from its own peers, so
   /// a header-only payload serves it.
   evm_backfill: BTreeSet<ChainId>,
@@ -224,22 +220,30 @@ pub struct Follower<'s, D: Dial> {
 }
 
 impl<'s, D: Dial> Follower<'s, D> {
-  /// A follower of the store's version, its cut taken from `start`.
+  /// A follower of the store's version, its cut taken from `start`, for a
+  /// node whose chains run `providers`: which payloads it fetches and
+  /// keeps. A chain's headers wait as candidates until its provider
+  /// accepts their blocks, as Chainweb stores a header only once its
+  /// payload is validated; a chain with no provider takes them once they
+  /// pass header validation.
   ///
   /// # Errors
   ///
   /// No stored cut to resume, no peer answering, a starting cut that is
   /// not one, or storage failing.
-  pub fn start(store: &'s Store, dial: D, peers: impl Into<Peers>, start: Start) -> Result<Self, FollowError> {
+  pub fn start(
+    store: &'s Store,
+    dial: D,
+    peers: impl Into<Peers>,
+    start: Start,
+    providers: BTreeMap<ChainId, ChainProvider>,
+  ) -> Result<Self, FollowError> {
     let version = store.version().clone();
     let genesis = version
       .graph
       .chains()
       .filter_map(|c| Some((c, genesis_header(&version, c, genesis_payload_hash(&version, c)?)?)))
       .collect();
-    let providers = PayloadProviders::default()
-      .resolve(&version, &PactChainConfig::default())
-      .kinds();
     let mut net = Net {
       store,
       versions: Versions::new(vec![version.clone()]),
@@ -254,7 +258,6 @@ impl<'s, D: Dial> Follower<'s, D> {
       dial,
       open: BTreeMap::new(),
       providers,
-      validated: false,
       evm_backfill: BTreeSet::new(),
     };
     let cut = match start {
@@ -350,27 +353,6 @@ impl<'s, D: Dial> Follower<'s, D> {
         hash: header.parent(),
       })
     })
-  }
-
-  /// What runs each chain on the node this follower feeds, which says
-  /// which payloads it fetches and keeps. A chain's headers then wait as
-  /// candidates until its provider accepts their blocks, as Chainweb
-  /// stores a header only once its payload is validated; a chain with no
-  /// provider takes them once they pass header validation.
-  #[must_use]
-  pub fn with_providers(mut self, providers: BTreeMap<ChainId, ChainProvider>) -> Self {
-    self.net.providers = providers;
-    self.net.validated = true;
-    self
-  }
-
-  /// Marks `evm_chains` as running an EVM provider.
-  #[must_use]
-  pub fn with_evm_chains(mut self, evm_chains: BTreeSet<ChainId>) -> Self {
-    for chain in evm_chains {
-      self.net.providers.insert(chain, ChainProvider::Evm);
-    }
-    self
   }
 
   /// Configures the EVM chains whose engine fetches block bodies from its
@@ -732,6 +714,21 @@ impl<D: Dial> Net<'_, D> {
     self.providers.get(&chain).copied().unwrap_or(ChainProvider::Disabled)
   }
 
+  /// Which payloads the chain's blocks carry, to fetch and check: those of
+  /// the chain's provider, or for a chain whose payloads are only verified,
+  /// those of the provider the version gives it.
+  fn payloads_of(&self, chain: ChainId) -> ChainProvider {
+    match self.chain_provider(chain) {
+      ChainProvider::Verified => match self.version.provider(chain) {
+        Some(ProviderKind::Pact) => ChainProvider::Pact,
+        Some(ProviderKind::Minimal) => ChainProvider::Minimal,
+        Some(ProviderKind::Evm { .. }) => ChainProvider::Evm,
+        None => ChainProvider::Disabled,
+      },
+      kind => kind,
+    }
+  }
+
   /// Stores the payloads a pushed cut attached for `headers`: Pact's
   /// without outputs, and those in a provider's encoding that hash to what
   /// their header names.
@@ -741,7 +738,7 @@ impl<D: Dial> Net<'_, D> {
         self.store.insert_payload_data(data)?;
       }
       if let Some(bytes) = offer.encoded.get(&h.payload_hash()) {
-        match self.chain_provider(h.chain()) {
+        match self.payloads_of(h.chain()) {
           ChainProvider::Minimal => {
             if let Ok(payload) = MinimalPayload::decode(bytes)
               && payload.hash() == h.payload_hash()
@@ -758,7 +755,7 @@ impl<D: Dial> Net<'_, D> {
               self.store.insert_evm_candidate(&h.payload_hash(), bytes)?;
             }
           },
-          ChainProvider::Pact | ChainProvider::Disabled => {},
+          ChainProvider::Pact | ChainProvider::Verified | ChainProvider::Disabled => {},
         }
       }
     }
@@ -779,8 +776,15 @@ impl<D: Dial> Net<'_, D> {
   fn has_payload(&self, header: &BlockHeader) -> Result<bool, FollowError> {
     let hash = header.payload_hash();
     let chain = header.chain();
-    Ok(match self.chain_provider(chain) {
-      ChainProvider::Pact => self.store.payload(&hash)?.is_some() || self.store.payload_data(&hash)?.is_some(),
+    Ok(match self.payloads_of(chain) {
+      // A Pact chain's provider runs its genesis payload from the recorded
+      // one; on evm-development the header commits to a pin that is not that
+      // payload's hash, so no peer serves a payload under it.
+      ChainProvider::Pact => {
+        self.version.genesis_height(chain) == Some(header.height())
+          || self.store.payload(&hash)?.is_some()
+          || self.store.payload_data(&hash)?.is_some()
+      },
       ChainProvider::Minimal => {
         self.version.genesis_height(chain) == Some(header.height()) || self.store.minimal_candidate(&hash)?.is_some()
       },
@@ -793,7 +797,7 @@ impl<D: Dial> Net<'_, D> {
             .and_then(|bytes| EvmPayload::decode_rlp(&bytes).ok())
             .is_some_and(|p| self.serves(&p, chain))
       },
-      ChainProvider::Disabled => true,
+      ChainProvider::Verified | ChainProvider::Disabled => true,
     })
   }
 
@@ -803,7 +807,7 @@ impl<D: Dial> Net<'_, D> {
   fn store_blocks(&mut self, info: &PeerInfo, headers: &[BlockHeader]) -> Result<u64, FollowError> {
     let mut wanted = Vec::new();
     for h in headers {
-      if self.chain_provider(h.chain()) == ChainProvider::Pact && !self.has_payload(h)? {
+      if self.payloads_of(h.chain()) == ChainProvider::Pact && !self.has_payload(h)? {
         wanted.push((h.chain(), h.height(), h.payload_hash()));
       }
     }
@@ -824,10 +828,13 @@ impl<D: Dial> Net<'_, D> {
           what: format!("payload {} of {}", h.payload_hash(), h.hash()),
         });
       }
-      if self.validated && self.chain_provider(h.chain()) != ChainProvider::Disabled {
-        self.store.insert_candidate_header(h)?;
-      } else {
+      if matches!(
+        self.chain_provider(h.chain()),
+        ChainProvider::Verified | ChainProvider::Disabled
+      ) {
         self.store.insert_header(h)?;
+      } else {
+        self.store.insert_candidate_header(h)?;
       }
       self.index.headers.insert(h.hash(), h.clone());
     }
@@ -852,10 +859,10 @@ impl<D: Dial> Net<'_, D> {
         continue;
       }
       let at = (h.chain(), h.height(), h.payload_hash());
-      match self.chain_provider(h.chain()) {
+      match self.payloads_of(h.chain()) {
         ChainProvider::Minimal => minimal.push(at),
         ChainProvider::Evm => evm.push(at),
-        ChainProvider::Pact | ChainProvider::Disabled => {},
+        ChainProvider::Pact | ChainProvider::Verified | ChainProvider::Disabled => {},
       }
     }
     let mut stored = 0;

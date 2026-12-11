@@ -29,7 +29,9 @@ use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
 use pactbox_chainweb_header::{BlockHash, BlockHeader, genesis_header};
-use pactbox_chainweb_node::{Follower, Node, NodeConfig, P2p, P2pConfig, Running, Services, Start};
+use pactbox_chainweb_node::{
+  Follower, Node, NodeConfig, P2p, P2pConfig, PactChainConfig, PayloadProviders, Running, Services, Start,
+};
 use pactbox_chainweb_payload::PayloadWithOutputs;
 use pactbox_chainweb_rest::AccessLog;
 use pactbox_chainweb_store::Store;
@@ -278,7 +280,16 @@ fn measure(order: u32, args: &Args) -> Outcome<String> {
   std::thread::sleep(Duration::from_millis(500));
   let idle = usage();
 
-  let mut follower = Follower::start(&store, net, PeerDb::of(&version, [peer]), Start::At(0)).ctx("the genesis cut")?;
+  let mut follower = Follower::start(
+    &store,
+    net,
+    PeerDb::of(&version, [peer]),
+    Start::At(0),
+    PayloadProviders::default()
+      .resolve(&version, &PactChainConfig::default())
+      .kinds(),
+  )
+  .ctx("the genesis cut")?;
   let caught = Instant::now();
   let executed = follow_to(&mut follower, &running)?;
   let catchup = caught.elapsed();

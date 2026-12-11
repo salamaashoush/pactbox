@@ -300,7 +300,7 @@ impl Node {
     for chain in node.version.graph.chains() {
       let started = match node.provider(chain) {
         ChainProvider::Pact => node.store.head(chain)?.is_some(),
-        ChainProvider::Disabled => false,
+        ChainProvider::Verified | ChainProvider::Disabled => false,
         ChainProvider::Minimal | ChainProvider::Evm => node.store.tip(chain)?.is_some(),
       };
       if started {

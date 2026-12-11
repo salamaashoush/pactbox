@@ -364,7 +364,12 @@ mod tests {
   }
 
   fn open(store: &Store, engine: &Engine) -> Node {
-    let mut providers = PayloadProviders::default();
+    // The peer here serves Minimal and EVM payloads only, so the node runs
+    // no Pact provider and follows the Pact chains header-only.
+    let mut providers = PayloadProviders {
+      pact: Some(BTreeMap::new()),
+      ..PayloadProviders::default()
+    };
     providers.engines.insert(EVM, Arc::new(engine.clone()));
     let config = NodeConfig {
       payload_providers: providers,
@@ -633,9 +638,14 @@ mod tests {
       };
 
       let (net, peer) = peer_with(&poisoned);
-      let mut follower = Follower::start(&store, net, PeerDb::of(&world.version, [peer]), Start::Stored)
-        .expect("the stored cut")
-        .with_evm_chains(node.evm_chains());
+      let mut follower = Follower::start(
+        &store,
+        net,
+        PeerDb::of(&world.version, [peer]),
+        Start::Stored,
+        node.providers().kinds(),
+      )
+      .expect("the stored cut");
       let round = follower.round(None).expect("the peer answers");
       assert!(round.from.is_none(), "{round:?}");
       assert!(round.refused.iter().any(|r| r.contains("payload")), "{round:?}");
@@ -643,9 +653,14 @@ mod tests {
       assert_eq!(store.refused().expect("refused"), BTreeSet::new());
 
       let (net, peer) = peer_with(&good);
-      let mut follower = Follower::start(&store, net, PeerDb::of(&world.version, [peer]), Start::Stored)
-        .expect("the stored cut")
-        .with_evm_chains(node.evm_chains());
+      let mut follower = Follower::start(
+        &store,
+        net,
+        PeerDb::of(&world.version, [peer]),
+        Start::Stored,
+        node.providers().kinds(),
+      )
+      .expect("the stored cut");
       let round = follower.round(None).expect("the peer answers");
       assert!(round.from.is_some(), "{round:?}");
       for (chain, r) in node.advance(follower.cut()) {

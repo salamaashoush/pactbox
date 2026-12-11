@@ -32,12 +32,12 @@ use pactbox_chainweb_node::config::{Color, Config, Format, Handle, Loaded, Overr
 use pactbox_chainweb_node::ui::{self, ColorMode};
 use pactbox_chainweb_node::{
   ChainProvider, Divergence, FollowError, Follower, InNode, IndexerService, Metrics, MiningConfig, Node, NodeConfig,
-  P2p, P2pConfig, Progress, Running, Services, Shadow, Start, local_api, read_queries,
+  P2p, P2pConfig, PayloadProviders, Progress, Running, Services, Shadow, Start, local_api, read_queries,
 };
 use pactbox_chainweb_pact::executes;
 use pactbox_chainweb_rest::AccessLog;
 use pactbox_chainweb_store::{ForkPruning, Retention, Store, consensus_final};
-use pactbox_chainweb_sync::{CutHashes, Dial, Http, Https, NetworkId, NodeApi, PeerDb, PeerInfo, RestSource};
+use pactbox_chainweb_sync::{CutHashes, Dial, Http, Https, NetworkId, NodeApi, PeerDb, PeerInfo, Peers, RestSource};
 use pactbox_chainweb_version::{ChainId, ChainwebVersion};
 
 /// True once structured JSON logging has been installed on stderr, so human
@@ -336,7 +336,26 @@ fn follow(config: &Config, from: Option<u64>, max_height: Option<u64>, http_peer
   } else {
     Start::Tip
   };
-  let mut follower = Follower::start(&store, Dialler::new(&version, http_peers), peers, start)?;
+  // With no node to run them, the chains it would run have their payloads
+  // verified and kept.
+  let kinds = config
+    .providers(&version)
+    .resolve(&version, &config.pact_defaults())
+    .kinds()
+    .into_iter()
+    .map(|(c, k)| {
+      (
+        c,
+        if k == ChainProvider::Disabled {
+          k
+        } else {
+          ChainProvider::Verified
+        },
+      )
+    })
+    .collect();
+  let mut follower = Follower::start(&store, Dialler::new(&version, http_peers), peers, start, kinds)?
+    .with_evm_backfill(config.payload_providers.evm_backfill(&version));
   let start_desc = format!("{} ({start:?})", describe(follower.cut()));
   present::print_follow_banner(&version, config, &data, &start_desc, max_height, peer_count, http_peers);
   tracing::info!(target: "cut", "starting at {start_desc}");
@@ -456,10 +475,10 @@ fn mining_config(config: &Config, version: &ChainwebVersion) -> Result<Option<Mi
 fn node_config(
   config: &Config,
   version: &ChainwebVersion,
+  mut payload_providers: PayloadProviders,
   data: &Path,
   metrics: &Arc<Metrics>,
 ) -> Result<NodeConfig, String> {
-  let mut payload_providers = config.providers(version);
   payload_providers.start_embedded(version, data)?;
   Ok(NodeConfig {
     limits: Limits {
@@ -558,6 +577,22 @@ fn start_point(
   Ok((from, resumed))
 }
 
+/// The follower feeding a node whose chains run `kinds`.
+fn follower_of<'s>(
+  config: &Config,
+  store: &'s Store,
+  version: &ChainwebVersion,
+  http_peers: bool,
+  peers: Peers,
+  from: Start,
+  kinds: BTreeMap<ChainId, ChainProvider>,
+) -> Result<Follower<'s, Dialler>, FollowError> {
+  Ok(
+    Follower::start(store, Dialler::new(version, http_peers), peers, from, kinds)?
+      .with_evm_backfill(config.payload_providers.evm_backfill(version)),
+  )
+}
+
 fn p2p_banner_info(p2p: &P2p) -> Result<(std::net::SocketAddr, String, Option<String>), Box<dyn std::error::Error>> {
   Ok((
     p2p.address()?,
@@ -585,14 +620,10 @@ fn run(loaded: &Loaded, start: &Launch, shadow: Option<&ShadowArgs>) -> Outcome 
   let offered = p2p.offered();
   let version_name = version.name.clone();
   let store = Store::open(&data, version.clone())?;
-  let kinds = config
-    .providers(&version)
-    .resolve(&version, &config.pact_defaults())
-    .kinds();
+  let providers = config.providers(&version);
+  let kinds = providers.resolve(&version, &config.pact_defaults()).kinds();
   let (from, resumed) = start_point(&store, &version, start, &kinds)?;
-  let mut follower = Follower::start(&store, Dialler::new(&version, start.http_peers), p2p.peers(), from)?
-    .with_providers(kinds)
-    .with_evm_backfill(config.payload_providers.evm_backfill(&version));
+  let mut follower = follower_of(config, &store, &version, start.http_peers, p2p.peers(), from, kinds)?;
   tracing::info!(target: "cut", "following from {} ({from:?})", describe(follower.cut()));
   let source = match (&start.snapshot, resumed) {
     (Some(_), false) => Some(
@@ -605,7 +636,7 @@ fn run(loaded: &Loaded, start: &Launch, shadow: Option<&ShadowArgs>) -> Outcome 
   let init = importing_init(
     store.clone(),
     start,
-    node_config(config, &version, &data, &metrics)?,
+    node_config(config, &version, providers, &data, &metrics)?,
     follower.cut().headers().values().cloned().collect(),
     source,
   );
@@ -817,7 +848,7 @@ fn mine_alone(
   let init = {
     let data = data.to_owned();
     let version = version.clone();
-    let node_config = node_config(config, &version, &data, metrics)?;
+    let node_config = node_config(config, &version, config.providers(&version), &data, metrics)?;
     move || -> Result<Node, String> {
       let store = Store::open(&data, version).map_err(|e| e.to_string())?;
       let node = Node::open_with(store, Box::new(now), node_config).map_err(|e| e.to_string())?;

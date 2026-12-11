@@ -124,9 +124,14 @@ mod tests {
     };
     let mut net = FakeNet::default();
     let (peer, _, _) = net.add("reference.example.com", web);
-    let mut follower = Follower::start(store, net, PeerDb::of(version, [peer]), Start::At(0))
-      .expect("the genesis cut")
-      .with_providers(node.providers().kinds());
+    let mut follower = Follower::start(
+      store,
+      net,
+      PeerDb::of(version, [peer]),
+      Start::At(0),
+      node.providers().kinds(),
+    )
+    .expect("the genesis cut");
     while follower.round(None).expect("the peer answers").from.is_some() {
       for (chain, r) in node.advance(follower.cut()) {
         r.unwrap_or_else(|e| panic!("chain {chain}: {e}"));
@@ -285,9 +290,14 @@ mod tests {
     };
     let mut net = FakeNet::default();
     let (peer, _, _) = net.add("forger.example.com", web);
-    let mut follower = Follower::start(&store, net, PeerDb::of(&version, [peer]), Start::At(0))
-      .expect("the genesis cut")
-      .with_providers(node.providers().kinds());
+    let mut follower = Follower::start(
+      &store,
+      net,
+      PeerDb::of(&version, [peer]),
+      Start::At(0),
+      node.providers().kinds(),
+    )
+    .expect("the genesis cut");
     assert!(follower.round(None).expect("the peer answers").from.is_some());
     assert_eq!(follower.cut().get(chain), Some(&forged));
     let api = Served::new(Arc::clone(&node));

@@ -17,7 +17,9 @@ mod tests {
   use pactbox_api::{Command, PactResult};
   use pactbox_chainweb_genesis::genesis_payload;
   use pactbox_chainweb_header::{BlockHash, BlockHeader, Cut, Versions, child_fields, genesis_header};
-  use pactbox_chainweb_node::{Follower, Node, NodeConfig, NodeError, Start};
+  use pactbox_chainweb_node::{
+    ChainProvider, Follower, Node, NodeConfig, NodeError, PactChainConfig, PayloadProviders, Start,
+  };
   use pactbox_chainweb_payload::{BlockOutputs, PayloadHash, PayloadWithOutputs};
   use pactbox_chainweb_store::Store;
   use pactbox_chainweb_sync::PeerDb;
@@ -97,6 +99,12 @@ mod tests {
   /// answers chainweb-node's `LocalTimeout`: the interrupt stops Pact at
   /// its next gas charge. A call within the limit, or with no limit,
   /// answers as before.
+  /// What a follower with no node behind it runs: every chain's payloads
+  /// verified against their headers and kept, not executed.
+  fn verifying(version: &ChainwebVersion) -> BTreeMap<ChainId, ChainProvider> {
+    version.graph.chains().map(|c| (c, ChainProvider::Verified)).collect()
+  }
+
   #[test]
   fn a_local_call_out_of_time_answers_timed_out() {
     let mut net = network();
@@ -270,7 +278,8 @@ mod tests {
     let mut net = FakeNet::default();
     let (peer, _, counts) = net.add("bad.example.com", web);
     let store = Store::in_memory(v.clone()).expect("a store");
-    let mut f = Follower::start(&store, net, PeerDb::of(&v, [peer.clone()]), Start::At(1)).expect("a root cut");
+    let mut f =
+      Follower::start(&store, net, PeerDb::of(&v, [peer.clone()]), Start::At(1), verifying(&v)).expect("a root cut");
     while f.round(None).expect("the peer answers").from.is_some() {}
     assert_eq!(f.cut().headers(), &tip);
 
@@ -333,7 +342,16 @@ mod tests {
     let height = tips[&ChainId(0)].header.height() - 1;
     let mut fake = FakeNet::default();
     let (peer, _, counts) = fake.add("pusher.example.com", web);
-    let mut f = Follower::start(&store, fake, PeerDb::of(&v, [peer.clone()]), Start::At(height)).expect("a root cut");
+    let mut f = Follower::start(
+      &store,
+      fake,
+      PeerDb::of(&v, [peer.clone()]),
+      Start::At(height),
+      PayloadProviders::default()
+        .resolve(&v, &PactChainConfig::default())
+        .kinds(),
+    )
+    .expect("a root cut");
     let now = net.now();
     let node = Node::open(store.clone(), Box::new(move || now)).expect("the node");
     node.start_from_genesis().expect("genesis runs");

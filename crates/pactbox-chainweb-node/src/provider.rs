@@ -25,6 +25,10 @@ pub enum ChainProvider {
   Pact,
   Minimal,
   Evm,
+  /// Payloads fetched, checked against the hash their header commits to
+  /// and kept, but not executed: a follower with no node behind it
+  /// accepts a block once its payload verifies.
+  Verified,
   /// No provider: the chain's headers are followed, its payloads not.
   Disabled,
 }
@@ -51,7 +55,7 @@ impl ChainProvider {
   pub fn kind(self, version: &ChainwebVersion, chain: ChainId) -> Option<ProviderKind> {
     match self {
       Self::Pact => Some(ProviderKind::Pact),
-      Self::Minimal | Self::Evm => version.provider(chain),
+      Self::Minimal | Self::Evm | Self::Verified => version.provider(chain),
       Self::Disabled => None,
     }
   }
@@ -249,7 +253,6 @@ impl PayloadProviders {
           .get(&chain)
           .cloned()
           .map_or(Configured::Disabled, Configured::Pact),
-        None if version.is_revolution() => Configured::Disabled,
         None => Configured::Pact(pact.clone()),
       },
       Some(ProviderKind::Minimal) => {

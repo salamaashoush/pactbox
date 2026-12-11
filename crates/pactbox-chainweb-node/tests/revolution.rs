@@ -257,7 +257,12 @@ mod tests {
   fn recorded_evm_providers() -> PayloadProviders {
     let eth = fixture("eth.json");
     let chains = eth.get("chains").expect("chains");
-    let mut providers = PayloadProviders::default();
+    // The recorded node ran upstream's default configuration, which
+    // enables no Pact provider: its Pact chains are header-only.
+    let mut providers = PayloadProviders {
+      pact: Some(BTreeMap::new()),
+      ..PayloadProviders::default()
+    };
     for cid in 20u32..=24 {
       let entry = chains.get(&cid.to_string()).expect("chain entry");
       let block0 = entry
@@ -392,9 +397,14 @@ mod tests {
       );
     }
 
-    let mut follower = Follower::start(&store, net, PeerDb::of(&version, [peer]), Start::At(0))
-      .expect("the genesis cut")
-      .with_evm_chains(node.evm_chains());
+    let mut follower = Follower::start(
+      &store,
+      net,
+      PeerDb::of(&version, [peer]),
+      Start::At(0),
+      node.providers().kinds(),
+    )
+    .expect("the genesis cut");
     let mut executed: BTreeMap<ChainId, u64> = BTreeMap::new();
     while follower.round(None).expect("the peer answers").from.is_some() {
       for (chain, r) in node.advance(follower.cut()) {

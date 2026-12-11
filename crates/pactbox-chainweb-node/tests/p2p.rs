@@ -22,7 +22,7 @@ mod tests {
   use pactbox_chainweb_genesis::genesis_payload;
   use pactbox_chainweb_header::{BlockHeader, Cut, Versions, genesis_header};
   use pactbox_chainweb_mempool::{hashes_json, parse_members};
-  use pactbox_chainweb_node::{Follower, Node, P2p, P2pConfig, Running, Start};
+  use pactbox_chainweb_node::{Follower, Node, P2p, P2pConfig, PactChainConfig, PayloadProviders, Running, Start};
   use pactbox_chainweb_rest::AccessLog;
   use pactbox_chainweb_store::Store;
   use pactbox_chainweb_sync::{BlockSource, CutHashes, Dial, Https, Method, NetworkId, PeerDb, Recorded, RestSource};
@@ -226,8 +226,16 @@ mod tests {
     let history = RestSource::over(Https::new("development").dial(&a).expect("the first node"));
     let store_b = Store::open(&dir_b, version.clone()).expect("a store");
     let (running_b, _) = node(store_b.clone(), &databases_b, history, p2p_b);
-    let mut follower =
-      Follower::start(&store_b, Https::new("development"), peers_b, Start::At(0)).expect("the genesis cut, over P2P");
+    let mut follower = Follower::start(
+      &store_b,
+      Https::new("development"),
+      peers_b,
+      Start::At(0),
+      PayloadProviders::default()
+        .resolve(&version, &PactChainConfig::default())
+        .kinds(),
+    )
+    .expect("the genesis cut, over P2P");
     while follower.round(None).expect("the first node answers").from.is_some() {
       advance(&running_b, follower.cut().clone());
     }

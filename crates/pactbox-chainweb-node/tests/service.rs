@@ -17,7 +17,7 @@ mod tests {
 
   use pactbox_chainweb_genesis::genesis_payload;
   use pactbox_chainweb_header::genesis_header;
-  use pactbox_chainweb_node::{Follower, Node, Running, Start};
+  use pactbox_chainweb_node::{Follower, Node, PactChainConfig, PayloadProviders, Running, Start};
   use pactbox_chainweb_rest::AccessLog;
   use pactbox_chainweb_store::Store;
   use pactbox_chainweb_sync::{PeerDb, Recorded};
@@ -116,8 +116,16 @@ mod tests {
     };
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
     let running = Running::start(init, listener, AccessLog::Stdout).expect("the node starts");
-    let mut follower =
-      Follower::start(&store, net, PeerDb::of(&version, [peer]), Start::At(0)).expect("the genesis cut");
+    let mut follower = Follower::start(
+      &store,
+      net,
+      PeerDb::of(&version, [peer]),
+      Start::At(0),
+      PayloadProviders::default()
+        .resolve(&version, &PactChainConfig::default())
+        .kinds(),
+    )
+    .expect("the genesis cut");
     let mut executed = 0;
     while follower.round(None).expect("the peer answers").from.is_some() {
       running.advance(follower.cut().clone()).expect("the node runs");
