@@ -34,8 +34,12 @@ use super::{Draw, NodeSlot, P2pConfig, SlotState, now};
 /// how soon a chain that could start no session tries again.
 const TICK: Duration = Duration::from_secs(1);
 
-/// I/O workers running sessions' requests.
-const WORKERS: usize = 4;
+/// I/O workers running sessions' requests: as many as a chain may hold
+/// sessions at once, but no more than the machine has cores.
+fn workers(sessions: usize) -> usize {
+  let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+  sessions.min(cores).max(1)
+}
 
 /// A chain's mempool on a peer, through its P2P API.
 struct Remote<'a> {
@@ -210,7 +214,7 @@ where
   pub(super) fn run(self) -> std::io::Result<()> {
     let (done_tx, done) = mpsc::channel::<ChainSync>();
     let mut work = Vec::new();
-    for i in 0..WORKERS {
+    for i in 0..workers(self.shared.sessions) {
       let (tx, rx) = mpsc::channel::<ChainSync>();
       let shared = Arc::clone(&self.shared);
       let done_tx = done_tx.clone();
@@ -377,5 +381,19 @@ where
         Err(_) => self.peers.lock().failed(&info.address),
       }
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::workers;
+
+  #[test]
+  fn workers_follow_sessions_up_to_the_cores() {
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    assert_eq!(workers(0), 1);
+    assert_eq!(workers(1), 1);
+    assert_eq!(workers(6), 6.min(cores));
+    assert_eq!(workers(10_000), cores);
   }
 }
