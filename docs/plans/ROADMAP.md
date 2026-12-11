@@ -275,6 +275,12 @@ and isolated browser `pactbox-evm-wasm`); M10 (replacing API/config
 changes) waits for an upstream release (D1), and M11 (mainnet migration
 rehearsal) is deferred by owner decision.
 
+`unified-providers.md` (2026-12-11) makes every chain on every network,
+Pact included, run through the one provider architecture: one
+resolution from version and config, one driver per chain on a bounded
+pool, validation before insert, chain selection with PR #52's
+`payloadProviders`, and per-chain costs that stay flat at 212 chains.
+
 ## Remaining (external / operator-gated)
 
 1. Mainnet shadow mode against a Haskell node from a real snapshot (your decision; the community's compacted Pact snapshot is 57.3 GB, compacted at height 6,424,368) and a live soak on `testnet06` as a real peer (down on 2026-12-05).
@@ -297,6 +303,7 @@ rehearsal) is deferred by owner decision.
 ## Where decisions are recorded
 
 Each plan ends with a "Decisions" section in your words: `chainweb.md`,
+`unified-providers.md`,
 `indexer.md`, `project-and-deploy.md`, `packages-design.md`,
 `packages-and-genesis.md`, `js-layer.md`, `ecosystem-tools.md`, and
 `../../playground/DESIGN.md`.
