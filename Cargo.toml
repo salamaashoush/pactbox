@@ -60,7 +60,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100.0"
 license = "BSD-3-Clause"
@@ -70,50 +70,50 @@ homepage = "https://salamaashoush.github.io/pactbox/"
 publish = true
 
 [workspace.dependencies]
-pactbox-chainweb-version = { version = "0.1.2", path = "crates/pactbox-chainweb-version" }
-pactbox-chainweb-payload = { version = "0.1.2", path = "crates/pactbox-chainweb-payload" }
-pactbox-chainweb-header = { version = "0.1.2", path = "crates/pactbox-chainweb-header" }
-pactbox-chainweb-spv = { version = "0.1.2", path = "crates/pactbox-chainweb-spv" }
-pactbox-chainweb-sync = { version = "0.1.2", path = "crates/pactbox-chainweb-sync", default-features = false }
-pactbox-chainweb-pact = { version = "0.1.2", path = "crates/pactbox-chainweb-pact" }
-pactbox-chainweb-provider = { version = "0.1.2", path = "crates/pactbox-chainweb-provider" }
-pactbox-chainweb-evm = { version = "0.1.2", path = "crates/pactbox-chainweb-evm" }
+pactbox-chainweb-version = { version = "0.2.0", path = "crates/pactbox-chainweb-version" }
+pactbox-chainweb-payload = { version = "0.2.0", path = "crates/pactbox-chainweb-payload" }
+pactbox-chainweb-header = { version = "0.2.0", path = "crates/pactbox-chainweb-header" }
+pactbox-chainweb-spv = { version = "0.2.0", path = "crates/pactbox-chainweb-spv" }
+pactbox-chainweb-sync = { version = "0.2.0", path = "crates/pactbox-chainweb-sync", default-features = false }
+pactbox-chainweb-pact = { version = "0.2.0", path = "crates/pactbox-chainweb-pact" }
+pactbox-chainweb-provider = { version = "0.2.0", path = "crates/pactbox-chainweb-provider" }
+pactbox-chainweb-evm = { version = "0.2.0", path = "crates/pactbox-chainweb-evm" }
 pactbox-chainweb-reth = { path = "crates/pactbox-chainweb-reth" }
-pactbox-chainweb-genesis = { version = "0.1.2", path = "crates/pactbox-chainweb-genesis" }
+pactbox-chainweb-genesis = { version = "0.2.0", path = "crates/pactbox-chainweb-genesis" }
 pactbox-chainweb-fixtures = { path = "crates/pactbox-chainweb-fixtures" }
-pactbox-chainweb-indexer = { version = "0.1.2", path = "crates/pactbox-chainweb-indexer" }
-pactbox-chainweb-mempool = { version = "0.1.2", path = "crates/pactbox-chainweb-mempool" }
-pactbox-chainweb-miner = { version = "0.1.2", path = "crates/pactbox-chainweb-miner" }
-pactbox-chainweb-store = { version = "0.1.2", path = "crates/pactbox-chainweb-store" }
-pactbox-chainweb-rest = { version = "0.1.2", path = "crates/pactbox-chainweb-rest" }
-pactbox-accounts = { version = "0.1.2", path = "crates/pactbox-accounts" }
-pactbox-api = { version = "0.1.2", path = "crates/pactbox-api", default-features = false }
-pactbox-bindings = { version = "0.1.2", path = "crates/pactbox-bindings" }
-pactbox-cli = { version = "0.1.2", path = "crates/pactbox-cli" }
-pactbox-codegen = { version = "0.1.2", path = "crates/pactbox-codegen" }
+pactbox-chainweb-indexer = { version = "0.2.0", path = "crates/pactbox-chainweb-indexer" }
+pactbox-chainweb-mempool = { version = "0.2.0", path = "crates/pactbox-chainweb-mempool" }
+pactbox-chainweb-miner = { version = "0.2.0", path = "crates/pactbox-chainweb-miner" }
+pactbox-chainweb-store = { version = "0.2.0", path = "crates/pactbox-chainweb-store" }
+pactbox-chainweb-rest = { version = "0.2.0", path = "crates/pactbox-chainweb-rest" }
+pactbox-accounts = { version = "0.2.0", path = "crates/pactbox-accounts" }
+pactbox-api = { version = "0.2.0", path = "crates/pactbox-api", default-features = false }
+pactbox-bindings = { version = "0.2.0", path = "crates/pactbox-bindings" }
+pactbox-cli = { version = "0.2.0", path = "crates/pactbox-cli" }
+pactbox-codegen = { version = "0.2.0", path = "crates/pactbox-codegen" }
 pactbox-conformance = { path = "crates/pactbox-conformance" }
-pactbox-ir = { version = "0.1.2", path = "crates/pactbox-ir" }
-pactbox-lsp = { version = "0.1.2", path = "crates/pactbox-lsp" }
-pactbox-crypto = { version = "0.1.2", path = "crates/pactbox-crypto" }
-pactbox-db = { version = "0.1.2", path = "crates/pactbox-db" }
-pactbox-db-sqlite = { version = "0.1.2", path = "crates/pactbox-db-sqlite" }
-pactbox-network = { version = "0.1.2", path = "crates/pactbox-network", default-features = false }
-pactbox-fmt = { version = "0.1.2", path = "crates/pactbox-fmt" }
-pactbox-num = { version = "0.1.2", path = "crates/pactbox-num" }
-pactbox-packages = { version = "0.1.2", path = "crates/pactbox-packages" }
-pactbox-project = { version = "0.1.2", path = "crates/pactbox-project" }
-pactbox-repl = { version = "0.1.2", path = "crates/pactbox-repl" }
-pactbox-repl-targets = { version = "0.1.2", path = "crates/pactbox-repl-targets" }
-pactbox-server = { version = "0.1.2", path = "crates/pactbox-server" }
-pactbox-syntax = { version = "0.1.2", path = "crates/pactbox-syntax" }
-pactbox-target = { version = "0.1.2", path = "crates/pactbox-target" }
-pactbox-target-midnight = { version = "0.1.2", path = "crates/pactbox-target-midnight" }
-pactbox-typecheck = { version = "0.1.2", path = "crates/pactbox-typecheck" }
-pactbox-value = { version = "0.1.2", path = "crates/pactbox-value" }
-pactbox-verify = { version = "0.1.2", path = "crates/pactbox-verify" }
-pactbox-vm = { version = "0.1.2", path = "crates/pactbox-vm" }
-pactbox-zk-ir = { version = "0.1.2", path = "crates/pactbox-zk-ir" }
-pactbox-zk-kadena = { version = "0.1.2", path = "crates/pactbox-zk-kadena" }
+pactbox-ir = { version = "0.2.0", path = "crates/pactbox-ir" }
+pactbox-lsp = { version = "0.2.0", path = "crates/pactbox-lsp" }
+pactbox-crypto = { version = "0.2.0", path = "crates/pactbox-crypto" }
+pactbox-db = { version = "0.2.0", path = "crates/pactbox-db" }
+pactbox-db-sqlite = { version = "0.2.0", path = "crates/pactbox-db-sqlite" }
+pactbox-network = { version = "0.2.0", path = "crates/pactbox-network", default-features = false }
+pactbox-fmt = { version = "0.2.0", path = "crates/pactbox-fmt" }
+pactbox-num = { version = "0.2.0", path = "crates/pactbox-num" }
+pactbox-packages = { version = "0.2.0", path = "crates/pactbox-packages" }
+pactbox-project = { version = "0.2.0", path = "crates/pactbox-project" }
+pactbox-repl = { version = "0.2.0", path = "crates/pactbox-repl" }
+pactbox-repl-targets = { version = "0.2.0", path = "crates/pactbox-repl-targets" }
+pactbox-server = { version = "0.2.0", path = "crates/pactbox-server" }
+pactbox-syntax = { version = "0.2.0", path = "crates/pactbox-syntax" }
+pactbox-target = { version = "0.2.0", path = "crates/pactbox-target" }
+pactbox-target-midnight = { version = "0.2.0", path = "crates/pactbox-target-midnight" }
+pactbox-typecheck = { version = "0.2.0", path = "crates/pactbox-typecheck" }
+pactbox-value = { version = "0.2.0", path = "crates/pactbox-value" }
+pactbox-verify = { version = "0.2.0", path = "crates/pactbox-verify" }
+pactbox-vm = { version = "0.2.0", path = "crates/pactbox-vm" }
+pactbox-zk-ir = { version = "0.2.0", path = "crates/pactbox-zk-ir" }
+pactbox-zk-kadena = { version = "0.2.0", path = "crates/pactbox-zk-kadena" }
 moonproof-contracts = "0.3.0"
 moonproof-ir = { version = "0.3.0", default-features = false }
 moonproof-ledger = "0.3.0"
