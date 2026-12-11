@@ -5,10 +5,17 @@ oracle := env_var_or_default("PACT_ORACLE", justfile_directory() / "../kadena-re
 default: ready
 
 # Format check, clippy with warnings as errors, and the test suite.
+# pactbox-vm turns on pactbox-crypto's `precomputed-tables` for the whole
+# workspace, so the build the browser runtime ships (the compact Ed448
+# path, curve25519-dalek without its tables) is linted and tested by
+# building pactbox-crypto alone, with the feature off.
 ready:
   cargo fmt --check
   cargo clippy --locked --workspace --all-targets -- -D warnings
   cargo test --locked --workspace
+  cargo clippy --locked -p pactbox-crypto --all-targets -- -D warnings
+  cargo test --locked -p pactbox-crypto --lib -- ed25519:: ed448::
+  cargo test --locked -p pactbox-crypto --test ed448
 
 # Every dependency resolves from a registry or from inside this repository,
 # so a fresh clone builds alone, and no crate links at a second version
