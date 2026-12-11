@@ -330,11 +330,16 @@ made here:
   standard 64-hex Pact keyset key and `k:` principal, so existing
   keysets, `coin`, and `ns` principal namespaces work unchanged.
   Upstream PR #34's draft `Pact/Crypto/Ed448/PublicKey.hs` checks
-  `BS.length raw == 114` after hex-decoding (confusing 114 hex chars
-  with 57 raw bytes); here we check 57 decoded bytes, and we use a
-  provisional `Post33` gas price of `145` per Ed448 signature (calibrated
-  against `ED25519`'s `21` gas via benchmark ratio) until upstream
-  settles the final gas constant.
+  `BS.length raw == 114` after hex-decoding (confusing 114 hex digits
+  with 57 raw bytes). A real Ed448 key decodes to 57 bytes, so upstream's
+  `mkMsgSigs` drops every Ed448 signer and no keyset or capability an
+  Ed448 key signs for is ever satisfied, while a 228-hex key, which no
+  Ed448 signature verifies under, would be kept. That is a bug: here an
+  Ed448 signer counts by its 57 decoded bytes and a key of any other
+  length is dropped (`Signer::msg_sig`). We use a provisional `Post33`
+  gas price of `145` per Ed448 signature (calibrated against
+  `ED25519`'s `21` gas via benchmark ratio) until upstream settles the
+  final gas constant.
 - Ed448 verification accepts exactly what libdecaf (`crypton`'s
   `Crypto.PubKey.Ed448`, which Haskell nodes run) accepts, where that
   differs from RFC 8032. Its point decoder takes the inverse square root

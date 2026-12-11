@@ -196,3 +196,27 @@ fn ed448_scheme_and_signatures_verify_with_upstreams_texts() {
       .starts_with("failed to parse ed448 pubkey: Invalid ED448 Public Key:")
   );
 }
+
+/// Upstream's `digestEd448PubKey` requires 114 decoded bytes, so it would
+/// keep a 228-hex key and drop every real 57-byte Ed448 signer from the
+/// signatures a transaction runs with. Here a 57-byte key signs as its
+/// digest and a 114-byte one is dropped.
+#[test]
+fn an_ed448_signer_counts_by_its_57_byte_key_only() {
+  let signer = |pub_key: String| Signer {
+    scheme: Some(Scheme::Ed448),
+    pub_key,
+    address: None,
+    clist: Vec::new(),
+  };
+  let flags = pactbox_vm::Flags::default();
+  let key = [0x42u8; 57];
+  let (signs_as, _) = signer(pactbox_crypto::encode_base16(&key))
+    .msg_sig(flags)
+    .expect("kept");
+  assert_eq!(&*signs_as, pactbox_crypto::ed448_keyset_key_hex(&key));
+  assert_eq!(
+    signer(pactbox_crypto::encode_base16(&[0x42u8; 114])).msg_sig(flags),
+    None
+  );
+}
