@@ -12,4 +12,4 @@ mod rpc;
 mod state;
 
 pub use chain::{SimBlock, SimEvmChain, SimTxRecord};
-pub use state::{SimAccount, SimState, kadena_precompiles};
+pub use state::{SimAccount, SimState};

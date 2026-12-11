@@ -18,6 +18,8 @@ pub mod engine;
 pub mod genesis;
 pub mod header;
 pub mod payload;
+#[cfg(feature = "precompile")]
+pub mod precompile;
 pub mod provider;
 #[cfg(feature = "sim")]
 pub mod sim;
@@ -43,9 +45,11 @@ pub use header::{
   EMPTY_OMMERS_HASH, EMPTY_ROOT_HASH, EvmHeader, HeaderError, requests_hash, transactions_root, withdrawals_root,
 };
 pub use payload::{EvmPayload, ExecutionPayloadData, PayloadError};
+#[cfg(feature = "precompile")]
+pub use precompile::kadena_precompiles;
 pub use provider::{EvmError, EvmProvider, EvmProviderConfig, EvmStore, ValidationPolicy};
 #[cfg(feature = "sim")]
-pub use sim::{SimBlock, SimEvmChain, SimState, SimTxRecord, kadena_precompiles};
+pub use sim::{SimBlock, SimEvmChain, SimState, SimTxRecord};
 pub use spv::{
   CROSSCHAIN_INITIALIZED_TOPIC, CrosschainEvent, FAKE_PROOF_OBJECT, SpvEventError, XEventId, format_fake_event_proof,
   parse_crosschain_log, to_address32,

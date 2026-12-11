@@ -1,17 +1,9 @@
-//! Kadena EVM factory and executor builder on stock `reth` + `evm2`.
-//!
-//! Installs the active hardfork's full base precompile set (`Precompiles::base(spec)`)
-//! — preserving Prague, Osaka, and any later hardfork precompiles — and adds
-//! Kadena's SHA-512/256 precompile at `0x0000...0420` backed by
-//! `pactbox_crypto::sha512_256`.
+//! Kadena EVM factory and executor builder on stock `reth` + `evm2`, with
+//! the active hardfork's precompile set and Kadena's SHA-512/256 precompile
+//! at `0x0000...0420` ([`kadena_precompiles`]).
 
-use alloy_primitives::Bytes;
-use evm2::{
-  BaseEvmTypes, SpecId,
-  evm::precompile::PrecompileOutput,
-  precompiles::{Precompile, PrecompileId},
-};
-use pactbox_chainweb_evm::{SHA512_256_PRECOMPILE_ADDRESS, sha512_256_precompile_gas};
+use evm2::{BaseEvmTypes, SpecId};
+use pactbox_chainweb_evm::kadena_precompiles;
 use reth_ethereum::{
   EthPrimitives,
   chainspec::ChainSpec,
@@ -40,19 +32,7 @@ impl EvmFactory for KadenaEvmFactory {
   }
 
   fn precompiles(&self, spec: SpecId) -> evm2::Precompiles<BaseEvmTypes> {
-    let mut precompiles = evm2::Precompiles::base(spec);
-    precompiles.as_map_mut().insert(Precompile::new(
-      SHA512_256_PRECOMPILE_ADDRESS,
-      PrecompileId::custom("kadena-sha512-256"),
-      |evm, message, gas| {
-        let input = evm.message_input(message);
-        let cost = sha512_256_precompile_gas(input.len());
-        gas.spend(cost)?;
-        let digest = pactbox_crypto::sha512_256(&[input]);
-        Ok(PrecompileOutput::new(Bytes::copy_from_slice(&digest)))
-      },
-    ));
-    precompiles
+    kadena_precompiles(spec)
   }
 }
 

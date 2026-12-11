@@ -13,6 +13,7 @@ use alloy_eips::{
   eip2718::{Decodable2718, Encodable2718},
   eip4895::Withdrawal,
 };
+use alloy_genesis::ChainConfig;
 use alloy_primitives::{Address, B64, B256, Bloom, Bytes, Signature, TxKind, U256, keccak256};
 use alloy_trie::root::ordered_trie_root_with_encoder;
 use evm2::{
@@ -29,11 +30,11 @@ use pactbox_chainweb_header::BlockHash;
 use pactbox_chainweb_payload::PayloadHash;
 use pactbox_chainweb_version::{ChainId, ChainwebVersion, ProviderKind};
 
-use super::state::{SimState, kadena_precompiles};
+use super::state::SimState;
 use crate::{
   EMPTY_OMMERS_HASH, EMPTY_ROOT_HASH, EvmHeader, EvmPayload, ExecutionPayloadData, SpvEventError, XEventId,
-  beacon_block_root, chain_spec, evm_timestamp, format_fake_event_proof, parse_crosschain_log, requests_hash,
-  reward_withdrawal, transactions_root, withdrawals_root,
+  beacon_block_root, chain_spec, evm_timestamp, format_fake_event_proof, kadena_precompiles, parse_crosschain_log,
+  requests_hash, reward_withdrawal, transactions_root, withdrawals_root,
 };
 
 /// Result of a simulated `eth_call`.
@@ -84,6 +85,8 @@ pub struct SimEvmChain {
   version: ChainwebVersion,
   chain: ChainId,
   eth_chain_id: u64,
+  /// The chain spec's fork schedule, which picks each block's rules.
+  config: ChainConfig,
   miner_address: Address,
   state: SimState,
   blocks: Vec<SimBlock>,
@@ -148,6 +151,7 @@ impl SimEvmChain {
     let mut payloads_by_hash = BTreeMap::new();
     payloads_by_hash.insert(payload_hash, 0);
     Ok(Self {
+      config: spec.config.clone(),
       version,
       chain,
       eth_chain_id,
@@ -427,16 +431,17 @@ impl SimEvmChain {
       blob_basefee: U256::ONE,
       ..BlockEnvExt::default()
     };
-    let mut version = Version::new(SpecId::PRAGUE);
+    let spec = spec_at(&self.config, timestamp, number);
+    let mut version = Version::new(spec);
     version.chain_id = self.eth_chain_id;
-    let exec_cfg = ExecutionConfig::<BaseEvmTypes>::for_spec_and_version(SpecId::PRAGUE, version);
+    let exec_cfg = ExecutionConfig::<BaseEvmTypes>::for_spec_and_version(spec, version);
     let evm = Evm::new_with_execution_config(
       exec_cfg,
-      SpecId::PRAGUE,
+      spec,
       block_env,
-      ethereum_tx_registry(SpecId::PRAGUE),
+      ethereum_tx_registry(spec),
       DbRef::new(&self.state),
-      kadena_precompiles(SpecId::PRAGUE),
+      kadena_precompiles(spec),
     );
     let ctx = EthBlockExecutionCtx {
       tx_count_hint: Some(candidates.len()),
@@ -610,7 +615,8 @@ impl SimEvmChain {
       blob_basefee: U256::ONE,
       ..BlockEnvExt::default()
     };
-    let mut version = Version::new(SpecId::PRAGUE);
+    let spec = spec_at(&self.config, head.timestamp, head.number);
+    let mut version = Version::new(spec);
     version.chain_id = self.eth_chain_id;
     version.features.remove(
       EvmFeatures::NONCE_CHECK
@@ -620,14 +626,14 @@ impl SimEvmChain {
         | EvmFeatures::FEE_CHARGE
         | EvmFeatures::EIP3607,
     );
-    let exec_cfg = ExecutionConfig::<BaseEvmTypes>::for_spec_and_version(SpecId::PRAGUE, version);
+    let exec_cfg = ExecutionConfig::<BaseEvmTypes>::for_spec_and_version(spec, version);
     let mut evm = Evm::new_with_execution_config(
       exec_cfg,
-      SpecId::PRAGUE,
+      spec,
       block_env,
-      ethereum_tx_registry(SpecId::PRAGUE),
+      ethereum_tx_registry(spec),
       DbRef::new(&self.state),
-      kadena_precompiles(SpecId::PRAGUE),
+      kadena_precompiles(spec),
     );
     let tx = TxLegacy {
       chain_id: Some(self.eth_chain_id),
@@ -731,5 +737,44 @@ impl SimEvmChain {
   #[must_use]
   pub fn raw_tx_hash(raw: &[u8]) -> B256 {
     keccak256(raw)
+  }
+}
+
+/// The rules in force for the block at `number` with `timestamp`, the
+/// latest fork the chain spec activates by then, as reth picks them
+/// (`spec_id_by_timestamp_and_block_number`).
+fn spec_at(config: &ChainConfig, timestamp: u64, number: u64) -> SpecId {
+  let by_time = |at: Option<u64>| at.is_some_and(|t| t <= timestamp);
+  let by_block = |at: Option<u64>| at.is_some_and(|b| b <= number);
+  if by_time(config.amsterdam_time) {
+    SpecId::AMSTERDAM
+  } else if by_time(config.osaka_time) {
+    SpecId::OSAKA
+  } else if by_time(config.prague_time) {
+    SpecId::PRAGUE
+  } else if by_time(config.cancun_time) {
+    SpecId::CANCUN
+  } else if by_time(config.shanghai_time) {
+    SpecId::SHANGHAI
+  } else if config.terminal_total_difficulty_passed || by_block(config.merge_netsplit_block) {
+    SpecId::MERGE
+  } else if by_block(config.london_block) {
+    SpecId::LONDON
+  } else if by_block(config.berlin_block) {
+    SpecId::BERLIN
+  } else if by_block(config.istanbul_block) {
+    SpecId::ISTANBUL
+  } else if by_block(config.petersburg_block) {
+    SpecId::PETERSBURG
+  } else if by_block(config.byzantium_block) {
+    SpecId::BYZANTIUM
+  } else if by_block(config.eip158_block) {
+    SpecId::SPURIOUS_DRAGON
+  } else if by_block(config.eip150_block) {
+    SpecId::TANGERINE
+  } else if by_block(config.homestead_block) {
+    SpecId::HOMESTEAD
+  } else {
+    SpecId::FRONTIER
   }
 }

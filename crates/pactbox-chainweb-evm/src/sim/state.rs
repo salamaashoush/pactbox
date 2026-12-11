@@ -1,5 +1,5 @@
 //! Deterministic in-memory Ethereum state with `alloy-trie` MPT state roots
-//! and Kadena's shared `0x420` SHA-512/256 precompile over `evm2`.
+//! over `evm2`.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -9,33 +9,10 @@ use alloy_primitives::{Address, B256, Bytes, KECCAK256_EMPTY, U256, keccak256};
 use alloy_rlp::RlpEncodable;
 use alloy_trie::{EMPTY_ROOT_HASH, HashBuilder, Nibbles};
 use evm2::{
-  BaseEvmTypes, SpecId,
   block::BundleState,
   bytecode::Bytecode,
-  evm::{AccountInfo, DatabaseRef, precompile::PrecompileOutput},
-  precompiles::{Precompile, PrecompileId},
+  evm::{AccountInfo, DatabaseRef},
 };
-
-use crate::{SHA512_256_PRECOMPILE_ADDRESS, sha512_256_precompile_gas};
-
-/// Builds `evm2`'s base precompile set for `spec` with Kadena's `0x0420`
-/// SHA-512/256 precompile backed by `pactbox_crypto::sha512_256`.
-#[must_use]
-pub fn kadena_precompiles(spec: SpecId) -> evm2::Precompiles<BaseEvmTypes> {
-  let mut precompiles = evm2::Precompiles::base(spec);
-  precompiles.as_map_mut().insert(Precompile::new(
-    SHA512_256_PRECOMPILE_ADDRESS,
-    PrecompileId::custom("kadena-sha512-256"),
-    |evm, message, gas| {
-      let input = evm.message_input(message);
-      let cost = sha512_256_precompile_gas(input.len());
-      gas.spend(cost)?;
-      let digest = pactbox_crypto::sha512_256(&[input]);
-      Ok(PrecompileOutput::new(Bytes::copy_from_slice(&digest)))
-    },
-  ));
-  precompiles
-}
 
 /// Persisted Ethereum account record.
 #[derive(Clone, Debug, PartialEq, Eq)]
