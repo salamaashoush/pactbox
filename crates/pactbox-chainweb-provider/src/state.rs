@@ -48,7 +48,7 @@ pub fn final_height(version: &ChainwebVersion, chain: ChainId, height: u64) -> u
 #[must_use]
 pub fn safe_height(version: &ChainwebVersion, chain: ChainId, height: u64) -> u64 {
   let genesis = version.genesis_height(chain).unwrap_or(0);
-  let diameter = u64::try_from(version.graph_at(height).diameter()).unwrap_or(u64::MAX);
+  let diameter = u64::from(version.graph_at(height).diameter());
   height
     .saturating_sub(6u64.saturating_mul(diameter.saturating_add(1)))
     .max(genesis)

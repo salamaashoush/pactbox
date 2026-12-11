@@ -958,7 +958,7 @@ impl<D: Dial> Net<'_, D> {
           what: "an empty cut".to_owned(),
         })?,
     };
-    let chains = self.version.graph_at(height).order() as u64;
+    let chains = u64::from(self.version.graph_at(height).order());
     let offer = self.with_peer(info, |p| p.cut(Some(height * chains)))?;
     if offer.instance != self.version.name || offer.hashes.values().any(|(h, _)| *h != height) {
       return Err(FollowError::Unexpected {

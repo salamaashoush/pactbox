@@ -198,7 +198,7 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
     .to_owned();
   let accounts = dev_accounts(&project, &net);
   print_startup(
-    local.chains.order(),
+    local.chains.order() as usize,
     &url,
     graphql.as_deref(),
     &accounts,

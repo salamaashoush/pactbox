@@ -295,7 +295,7 @@ fn inspect_database(args: &Args, version: &ChainwebVersion, reader: &Reader, add
   let db_size_bytes = std::fs::metadata(&args.indexer_database).ok().map(|m| m.len());
   StartupInfo {
     network: version.name.clone(),
-    chains: version.graph.order(),
+    chains: version.graph.order() as usize,
     history_label: history_label(args),
     address,
     explorer_enabled: !args.server.no_explorer,
@@ -524,8 +524,8 @@ fn run(args: &Args) -> Result<(), CliError> {
   let version = ChainwebVersion::by_name(&args.chainweb_version).ok_or_else(|| {
     CliError::new(format!("unknown network `{}`", args.chainweb_version)).with_hint("networks", KNOWN_NETWORKS)
   })?;
-  let chain_count = version.graph.order();
-  let chains = u32::try_from(chain_count).unwrap_or(1).max(1);
+  let chains = version.graph.order().max(1);
+  let chain_count = chains as usize;
   // A block is due on some chain every block delay over the chain count.
   let poll = Duration::from_micros(version.block_delay) / chains;
   let mut config = Config::new(args.indexer_database.clone(), version.clone());

@@ -22,7 +22,7 @@ pub(super) fn env_chains(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Re
   let graph = match graph {
     PactValue::Integer(n) => n
       .to_i64()
-      .and_then(|n| usize::try_from(n).ok())
+      .and_then(|n| u32::try_from(n).ok())
       .and_then(ChainGraph::of_order),
     PactValue::String(name) => ChainGraph::by_name(name),
     _ => return call.args_error(m, args),

@@ -402,7 +402,7 @@ fn try_resume_sqlite_chains(
   limits: &Limits,
 ) -> Result<Option<Vec<Chain>>, NetworkError> {
   let graph = &version.graph;
-  let mut loaded = Vec::with_capacity(graph.order());
+  let mut loaded = Vec::with_capacity(graph.order() as usize);
   for cid in graph.chains() {
     let journal_path = dir.join(format!("chain-{cid}.blocks.jsonl"));
     let blocks = crate::chain::load_block_journal(&journal_path);
@@ -411,7 +411,7 @@ fn try_resume_sqlite_chains(
     }
     loaded.push((cid, journal_path, blocks));
   }
-  let mut chains = Vec::with_capacity(graph.order());
+  let mut chains = Vec::with_capacity(graph.order() as usize);
   for (cid, journal_path, blocks) in loaded {
     let mempool = Config::new(cid, version.name.clone(), limits.clone());
     let end_tx_id = blocks.last().map_or(pactbox_db::TxId(0), |b| b.end_tx_id);
@@ -539,7 +539,7 @@ fn build_chains(
     &[]
   };
   let mut built = BuiltChains {
-    chains: Vec::with_capacity(graph.order()),
+    chains: Vec::with_capacity(graph.order() as usize),
     minimal: BTreeMap::new(),
     #[cfg(feature = "evm")]
     evm: BTreeMap::new(),
@@ -1102,7 +1102,7 @@ impl Network {
   /// The reward of the block being built, the same height on every chain.
   fn reward(&self) -> pactbox_num::Decimal {
     let height = self.chains.first().map_or(1, |c| c.height() + 1);
-    block_reward(height, self.chains.len())
+    block_reward(height, u32::try_from(self.chains.len()).unwrap_or(u32::MAX))
   }
 
   /// The node's clock, in microseconds since the POSIX epoch: the system
@@ -1532,7 +1532,7 @@ impl Network {
       .graph
       .distance(target, source)
       .ok_or(ProofError::TargetNotReachable)?;
-    let needed = height + distance as u64;
+    let needed = height + u64::from(distance);
     for _ in trg.height()..needed {
       self.mine()?;
     }

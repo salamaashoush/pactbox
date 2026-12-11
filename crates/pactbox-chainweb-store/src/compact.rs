@@ -453,7 +453,7 @@ impl Store {
   ///
   /// A kept header or payload that fails its check, or `RocksDB` failing.
   pub fn prune_forks(&self, mode: ForkPruning, now: i64) -> Result<u64, StoreError> {
-    let depth = 3 * self.version.graph.diameter() as u64;
+    let depth = 3 * u64::from(self.version.graph.diameter());
     let depth = match mode {
       ForkPruning::None => return Ok(0),
       ForkPruning::Headers | ForkPruning::HeadersChecked => depth + 1,

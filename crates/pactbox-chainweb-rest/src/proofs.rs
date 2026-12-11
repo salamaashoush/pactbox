@@ -63,7 +63,7 @@ fn prove(
   };
   let depth = request
     .minimal_proof_depth
-    .unwrap_or_else(|| b.version().graph_at(header.height()).diameter() as u64);
+    .unwrap_or_else(|| u64::from(b.version().graph_at(header.height()).diameter()));
   let Some(payload) = b.payload(chain, &header.payload_hash()).map_err(internal)? else {
     return Err(Failure::from(crate::http::status(StatusCode::INTERNAL_SERVER_ERROR)));
   };

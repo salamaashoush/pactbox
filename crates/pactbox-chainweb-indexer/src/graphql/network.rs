@@ -143,7 +143,7 @@ impl NetworkInfo {
     let complete = (top.saturating_sub(3)..=top).rev().map(at).find(|blocks| {
       blocks
         .first()
-        .is_some_and(|b| blocks.len() == version.graph_at(b.height()).order())
+        .is_some_and(|b| blocks.len() == version.graph_at(b.height()).order() as usize)
     });
     complete
       .unwrap_or_else(|| at(top))

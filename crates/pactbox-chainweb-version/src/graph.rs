@@ -699,7 +699,7 @@ impl ChainGraph {
 
   /// The known graph over `order` chains.
   #[must_use]
-  pub fn of_order(order: usize) -> Option<Self> {
+  pub fn of_order(order: u32) -> Option<Self> {
     match order {
       1 => Some(Self::singleton()),
       2 => Some(Self::pair()),
@@ -719,7 +719,7 @@ impl ChainGraph {
   /// takes it.
   #[must_use]
   pub fn parse(spec: &str) -> Option<Self> {
-    match spec.parse::<usize>() {
+    match spec.parse::<u32>() {
       Ok(order) => Self::of_order(order),
       Err(_) => Self::by_name(spec),
     }
@@ -730,9 +730,10 @@ impl ChainGraph {
     &self.name
   }
 
+  /// The number of chains.
   #[must_use]
-  pub fn order(&self) -> usize {
-    self.adjacency.len()
+  pub fn order(&self) -> u32 {
+    u32::try_from(self.adjacency.len()).unwrap_or(u32::MAX)
   }
 
   pub fn chains(&self) -> impl Iterator<Item = ChainId> + '_ {
@@ -759,7 +760,7 @@ impl ChainGraph {
   /// Breadth-first from `from`, each chain's distance and predecessor;
   /// neighbours are visited in ascending order, so paths are deterministic.
   fn search(&self, from: ChainId) -> Vec<Option<(usize, ChainId)>> {
-    let mut seen = vec![None; self.order()];
+    let mut seen = vec![None; self.adjacency.len()];
     if !self.contains(from) {
       return seen;
     }
@@ -794,18 +795,24 @@ impl ChainGraph {
   }
 
   #[must_use]
-  pub fn distance(&self, from: ChainId, to: ChainId) -> Option<usize> {
-    self.distances(from).get(to.index()).copied().flatten()
+  pub fn distance(&self, from: ChainId, to: ChainId) -> Option<u32> {
+    self
+      .distances(from)
+      .get(to.index())
+      .copied()
+      .flatten()
+      .and_then(|d| u32::try_from(d).ok())
   }
 
   #[must_use]
-  pub fn diameter(&self) -> usize {
-    self
+  pub fn diameter(&self) -> u32 {
+    let longest = self
       .chains()
       .flat_map(|c| self.distances(c))
       .map(Option::unwrap_or_default)
       .max()
-      .unwrap_or_default()
+      .unwrap_or_default();
+    u32::try_from(longest).unwrap_or(u32::MAX)
   }
 }
 
@@ -867,7 +874,7 @@ mod tests {
     for from in g.chains() {
       for to in g.chains() {
         let path = g.shortest_path(from, to).expect("connected");
-        assert_eq!(Some(path.len()), g.distance(from, to));
+        assert_eq!(u32::try_from(path.len()).ok(), g.distance(from, to));
         let mut at = from;
         for next in path {
           assert!(g.adjacent(at).contains(&next), "{at} -> {next}");

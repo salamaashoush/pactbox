@@ -164,12 +164,12 @@ impl SpvProofs {
   pub fn root_height(&self, source: ChainId, target: ChainId, height: u64) -> Option<u64> {
     let at = |h| graph_at(&self.graph, &self.earlier_graphs, h);
     let graph = at(height);
-    let distance = graph.distance(target, source)? as u64;
+    let distance = u64::from(graph.distance(target, source)?);
     let after = at(height + distance);
     if after == graph {
       Some(height + distance)
     } else {
-      Some(height + distance + after.distance(target, source)? as u64)
+      Some(height + distance + u64::from(after.distance(target, source)?))
     }
   }
 

@@ -278,7 +278,7 @@ mod tests {
     );
     let proof = net.mine_spv_proof(C0, &key(&step0), C2).expect("provable");
     let height = net.chain(C0).expect("chain 0").locate(&key(&step0)).expect("sealed").0;
-    let distance = net.version().graph.distance(C2, C0).expect("connected") as u64;
+    let distance = u64::from(net.version().graph.distance(C2, C0).expect("connected"));
     let root = proof.root().expect("well-formed");
     let target = net
       .chain(C2)

@@ -115,11 +115,12 @@ impl MinerReward {
 /// in 10^-12 KDA; on ten or twenty chains the two differ only at height
 /// 125,538,056.
 #[must_use]
-pub fn miner_reward(height: u64, chains: usize) -> MinerReward {
+pub fn miner_reward(height: u64, chains: u32) -> MinerReward {
   let i = REWARDS.partition_point(|(h, _)| *h < height);
-  let (Some((_, total)), Ok(n)) = (REWARDS.get(i), u64::try_from(chains)) else {
+  let Some((_, total)) = REWARDS.get(i) else {
     return MinerReward(0);
   };
+  let n = u64::from(chains);
   if n == 0 {
     return MinerReward(0);
   }
@@ -134,14 +135,14 @@ pub fn miner_reward(height: u64, chains: usize) -> MinerReward {
 
 /// [`miner_reward`] in KDA, as a coinbase pays it.
 #[must_use]
-pub fn block_reward(height: u64, chains: usize) -> Decimal {
+pub fn block_reward(height: u64, chains: u32) -> Decimal {
   miner_reward(height, chains).kda()
 }
 
 /// The rewards of the blocks at heights `from` to `to` (inclusive) on
 /// one of `chains` chains, summed a row of the table at a time.
 #[must_use]
-pub fn rewards_between(from: u64, to: u64, chains: usize) -> Decimal {
+pub fn rewards_between(from: u64, to: u64, chains: u32) -> Decimal {
   let mut total = Decimal::from_integer(Integer::ZERO);
   let mut low = 1u64;
   for (high, _) in REWARDS.iter() {

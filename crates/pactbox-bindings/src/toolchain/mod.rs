@@ -104,7 +104,7 @@ pub fn format(text: &Js, repl: &Js, width: &Js) -> Result<Js> {
 #[must_use]
 pub fn networks() -> Js {
   let entry = |version: ChainwebVersion, signable: bool| {
-    let count = u64::try_from(version.graph_at(u64::MAX).order()).unwrap_or(u64::MAX);
+    let count = u64::from(version.graph_at(u64::MAX).order());
     Js::object([
       ("id", Js::String(version.name)),
       ("count", Js::count(count)),

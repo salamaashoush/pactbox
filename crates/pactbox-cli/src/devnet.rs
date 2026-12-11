@@ -645,7 +645,7 @@ fn plan_start(args: &StartArgs, dir: &Path) -> Result<PlannedStart, String> {
     MiningMode::OnDemand(_) => "on-demand",
     MiningMode::Manual => "manual",
   };
-  let chains_count = u32::try_from(graph.order()).unwrap_or(20);
+  let chains_count = graph.order();
   let config = NodeConfig {
     port,
     graph,
