@@ -16,7 +16,7 @@ use pactbox_chainweb_version::{ChainId, ChainwebVersion};
 use pactbox_db::TxId;
 use rocksdb::checkpoint::Checkpoint;
 use rocksdb::{
-  BlockBasedOptions, Cache, ColumnFamily, ColumnFamilyDescriptor, DB, DBCompressionType, Options, SliceTransform,
+  BlockBasedOptions, Cache, ColumnFamily, ColumnFamilyDescriptor, DB, DBCompressionType, Env, Options, SliceTransform,
   WriteBatch, WriteBufferManager, WriteOptions,
 };
 use tempfile::TempDir;
@@ -56,13 +56,20 @@ pub(crate) const ALL_BLOCK_CFS: [&str; 14] = [
   CF_HEADER_CANDIDATES,
 ];
 
-/// Shared LRU block cache and write-buffer cap across `blocks/` and every
-/// `chain-<id>/` `RocksDB` owned by one [`crate::Store`].
+/// What `blocks/` and every `chain-<id>/` `RocksDB` of one
+/// [`crate::Store`] share: one environment and its background threads, an
+/// LRU block cache, and a write-buffer cap, so a chain's database adds
+/// files but no threads or memory of its own.
 pub(crate) struct RocksBudget {
+  env: Option<Env>,
   cache: Cache,
   write_buffers: WriteBufferManager,
   file_backed: bool,
 }
+
+/// Files a chain's Pact database keeps open at once; the rest are opened
+/// as read, through the shared cache.
+const CHAIN_OPEN_FILES: i32 = 16;
 
 impl RocksBudget {
   #[must_use]
@@ -74,10 +81,25 @@ impl RocksBudget {
     };
     let cache = Cache::new_lru_cache(cache_bytes);
     let write_buffers = WriteBufferManager::new_write_buffer_manager_with_cache(wb_bytes, false, cache.clone());
+    let env = Env::new().ok().map(|mut env| {
+      let threads = i32::try_from(Self::background(file_backed)).unwrap_or(4);
+      env.set_background_threads(threads);
+      env.set_high_priority_background_threads(threads.div_euclid(4).max(1));
+      env
+    });
     Self {
+      env,
       cache,
       write_buffers,
       file_backed,
+    }
+  }
+
+  fn background(file_backed: bool) -> usize {
+    if file_backed {
+      std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8))
+    } else {
+      2
     }
   }
 
@@ -86,17 +108,22 @@ impl RocksBudget {
     opts.create_if_missing(true);
     opts.create_missing_column_families(true);
     opts.set_write_buffer_manager(&self.write_buffers);
-    let bg = if self.file_backed {
-      std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8))
-    } else {
-      2
-    };
-    let bg_i32 = i32::try_from(bg).unwrap_or(4);
-    opts.increase_parallelism(bg_i32);
-    opts.set_max_background_jobs(bg_i32);
+    match &self.env {
+      Some(env) => opts.set_env(env),
+      None => opts.increase_parallelism(i32::try_from(Self::background(self.file_backed)).unwrap_or(4)),
+    }
+    opts.set_max_background_jobs(i32::try_from(Self::background(self.file_backed)).unwrap_or(4));
+    opts.set_keep_log_file_num(1);
     if self.file_backed {
       opts.set_bytes_per_sync(1024 * 1024);
     }
+    opts
+  }
+
+  /// [`RocksBudget::db_options`] for a chain's Pact database.
+  pub(crate) fn chain_options(&self) -> Options {
+    let mut opts = self.db_options();
+    opts.set_max_open_files(CHAIN_OPEN_FILES);
     opts
   }
 

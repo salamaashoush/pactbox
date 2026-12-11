@@ -154,7 +154,7 @@ pub(crate) struct ChainDb {
 
 impl ChainDb {
   pub(crate) fn open(path: &Path, budget: &RocksBudget) -> Result<Arc<Self>, StoreError> {
-    let db_opts = budget.db_options();
+    let db_opts = budget.chain_options();
     let cfs = vec![
       ColumnFamilyDescriptor::new(CF_ROWS, budget.pact_rows_cf_options()),
       ColumnFamilyDescriptor::new(CF_TX_INDEX, budget.cf_options(false, false)),
