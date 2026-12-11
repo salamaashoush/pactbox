@@ -367,7 +367,10 @@ answers with (`Invalid keyset format`,
   since such a key signs nothing that verifies (`from_secret_key`, a key
   generation's work: about 1 ms on every core); a key record's is taken
   as sealed (`from_authenticated_secret_key`), the seal authenticating it
-  with the record's public key.
+  with the record's public key. A secret told by its length reads 64
+  bytes as an Ed25519 seed then its public key (the form wallets export)
+  when the second half is the first's public key, and otherwise as an
+  SLH-DSA-SHA2-128s key, root checked; neither is refused naming both.
 - A key that stands alone, without a scheme beside it, is written as a
   self-describing signer key (`Signer::for_keyset_key`): 64 hex digits
   for Ed25519, 114 hex digits for Ed448 (whose Pact keyset key is the

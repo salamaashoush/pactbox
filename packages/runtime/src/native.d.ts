@@ -196,7 +196,7 @@ export type SigningScheme = "ED25519" | "ED448" | "SLH-DSA-SHA2-128s" | "SLH-DSA
 /** A command signer's scheme: a signing scheme, or WebAuthn. */
 export type SignatureScheme = SigningScheme | "WebAuthn";
 
-/** A secret key: hex, whose length tells its scheme (32 bytes Ed25519; 57 bytes Ed448; 64, 96 or 128 SLH-DSA-SHA2-128s, -192s or -256s), or with its scheme named. */
+/** A secret key: hex, whose length tells its scheme (32 bytes Ed25519, or 64 the seed then its public key; 57 bytes Ed448; 64, 96 or 128 SLH-DSA-SHA2-128s, -192s or -256s), or with its scheme named. */
 export type SecretKey = string | { readonly secretKey: string; readonly scheme?: SigningScheme };
 
 /** A key: its public key in hex as a signer names it, its secret in hex, its scheme, the key as a keyset holds it (`q` and hex for SLH-DSA; 64-hex Blake2b-256 digest for Ed448) and its principal account (`k:` or `q:`). */

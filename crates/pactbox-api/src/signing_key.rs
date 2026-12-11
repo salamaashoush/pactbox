@@ -6,7 +6,7 @@ use std::fmt;
 
 use pactbox_crypto::{
   Ed448Keypair, PactHash, SlhDsa, decode_base16, ed448_keyset_key_hex, ed448_public_key, ed448_sign,
-  ed25519_public_key, encode_base16, random_bytes,
+  ed25519_public_key, ed25519_seed_of_keypair, encode_base16, random_bytes,
 };
 use zeroize::Zeroizing;
 
@@ -79,19 +79,26 @@ impl SigningKey {
     }))
   }
 
-  /// A key of `scheme` from its secret in hex: an Ed25519 seed (32 bytes),
-  /// an Ed448 seed (57 bytes), or FIPS 205's secret key encoding (`4n` bytes)
-  /// for SLH-DSA, whose `PK.root` is checked against its seeds.
+  /// A key of `scheme` from its secret in hex: an Ed25519 seed (32 bytes,
+  /// or 64 followed by its public key), an Ed448 seed (57 bytes), or FIPS
+  /// 205's secret key encoding (`4n` bytes) for SLH-DSA, whose `PK.root`
+  /// is checked against its seeds.
   ///
   /// # Errors
   ///
-  /// Text that is not hex of the scheme's secret length, an SLH-DSA secret
-  /// whose `PK.root` is not its seeds', or WebAuthn, whose keys live in an
+  /// Text that is not hex of the scheme's secret length, an Ed25519 seed
+  /// followed by another key's public key, an SLH-DSA secret whose
+  /// `PK.root` is not its seeds', or WebAuthn, whose keys live in an
   /// authenticator.
   pub fn from_secret_hex(scheme: Scheme, hex: &str) -> Result<Self, String> {
     let bytes = Zeroizing::new(decode_base16(hex.trim().as_bytes()).map_err(|_| secret_length(scheme))?);
     match scheme {
       Scheme::Ed25519 => {
+        if let Ok(pair) = <&[u8; 64]>::try_from(bytes.as_slice()) {
+          return ed25519_seed_of_keypair(pair)
+            .map(Self::ed25519)
+            .ok_or_else(|| ED25519_PAIR_MISMATCH.to_owned());
+        }
         let secret: [u8; 32] = bytes.as_slice().try_into().map_err(|_| secret_length(scheme))?;
         Ok(Self::ed25519(secret))
       },
@@ -113,30 +120,40 @@ impl SigningKey {
 
   /// The key whose secret `hex` is, its scheme told by its length: an
   /// Ed25519 seed is 32 bytes, an Ed448 seed is 57 bytes, and an SLH-DSA
-  /// secret key 64, 96 or 128 (its parameter set's `4n`).
+  /// secret key 64, 96 or 128 (its parameter set's `4n`). 64 bytes are
+  /// also an Ed25519 seed followed by its public key, as wallets export
+  /// one; that form is recognised by its second half being the public key
+  /// of its first, and an SLH-DSA-SHA2-128s key by its `PK.root`.
   ///
   /// # Errors
   ///
-  /// Text that is not hex of one of those lengths.
+  /// Text that is not hex of one of those lengths, 64 bytes that are
+  /// neither form, or an SLH-DSA secret whose `PK.root` is not its seeds'.
   pub fn from_any_secret_hex(hex: &str) -> Result<Self, String> {
+    const LENGTHS: &str = "a secret key is hex: 32 bytes for ED25519 (or 64, the seed then its public key), 57 for ED448, \
+       or 64, 96 or 128 for SLH-DSA-SHA2-128s, -192s or -256s";
     let trimmed = hex.trim();
-    let len = if trimmed.len().is_multiple_of(2) {
-      trimmed.len() / 2
-    } else {
-      0
+    let bytes = Zeroizing::new(decode_base16(trimmed.as_bytes()).map_err(|_| LENGTHS.to_owned())?);
+    if let Ok(pair) = <&[u8; 64]>::try_from(bytes.as_slice()) {
+      if let Some(seed) = ed25519_seed_of_keypair(pair) {
+        return Ok(Self::ed25519(seed));
+      }
+      return Self::from_secret_hex(Scheme::SlhDsa(SlhDsa::Sha128s), trimmed).map_err(|slh| {
+        format!(
+          "a 64-byte secret key is an ED25519 seed then its public key, or an SLH-DSA-SHA2-128s secret key, \
+           and this is neither: {ED25519_PAIR_MISMATCH}, and {slh}"
+        )
+      });
+    }
+    let scheme = match bytes.len() {
+      32 => Scheme::Ed25519,
+      57 => Scheme::Ed448,
+      len => match SlhDsa::ALL.into_iter().find(|p| p.secret_key_len() == len) {
+        Some(params) => Scheme::SlhDsa(params),
+        None => return Err(LENGTHS.to_owned()),
+      },
     };
-    let scheme = if len == 57 {
-      Scheme::Ed448
-    } else {
-      SlhDsa::ALL
-        .into_iter()
-        .find(|p| p.secret_key_len() == len)
-        .map_or(Scheme::Ed25519, Scheme::SlhDsa)
-    };
-    Self::from_secret_hex(scheme, trimmed).map_err(|_| {
-      "a secret key is hex: 32 bytes for ED25519, 57 for ED448, or 64, 96 or 128 for SLH-DSA-SHA2-128s, -192s or -256s"
-        .to_owned()
-    })
+    Self::from_secret_hex(scheme, trimmed)
   }
 
   /// Reads a key file: `pact keygen`'s `public` and `secret` in hex, with
@@ -336,6 +353,8 @@ pub fn signing_scheme(name: &str) -> Result<Scheme, String> {
   }
 }
 
+const ED25519_PAIR_MISMATCH: &str = "its second half is not the ED25519 public key of its first";
+
 fn secret_length(scheme: Scheme) -> String {
   match scheme {
     Scheme::Ed448 => "an ED448 secret key is 57 bytes of hex".to_owned(),
@@ -344,7 +363,7 @@ fn secret_length(scheme: Scheme) -> String {
       params.name(),
       params.secret_key_len()
     ),
-    _ => "an ED25519 secret key is 32 bytes of hex".to_owned(),
+    _ => "an ED25519 secret key is 32 bytes of hex, or 64: the seed then its public key".to_owned(),
   }
 }
 
@@ -434,6 +453,63 @@ mod tests {
     }
   }
 
+  // RFC 8032 section 7.1, test 1.
+  const ED25519_SEED: &str = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+  const ED25519_PUBLIC: &str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+
+  #[test]
+  fn a_64_byte_ed25519_export_is_read_as_its_seed() {
+    let export = format!("{ED25519_SEED}{ED25519_PUBLIC}");
+    for key in [
+      SigningKey::from_any_secret_hex(&export).unwrap(),
+      SigningKey::from_any_secret_hex(&export.to_uppercase()).unwrap(),
+      SigningKey::from_secret_hex(Scheme::Ed25519, &export).unwrap(),
+    ] {
+      assert_eq!(key.scheme(), Scheme::Ed25519);
+      assert_eq!(key.public_hex(), ED25519_PUBLIC);
+      assert_eq!(*key.secret_hex(), ED25519_SEED);
+      assert_eq!(key.account(), format!("k:{ED25519_PUBLIC}"));
+    }
+    let other = format!("{ED25519_SEED}{}", "ab".repeat(32));
+    assert_eq!(
+      SigningKey::from_secret_hex(Scheme::Ed25519, &other).unwrap_err(),
+      "its second half is not the ED25519 public key of its first"
+    );
+  }
+
+  #[test]
+  fn a_64_byte_secret_of_neither_form_is_refused_naming_both() {
+    let err = SigningKey::from_any_secret_hex(&format!("{ED25519_SEED}{}", "ab".repeat(32))).unwrap_err();
+    assert!(
+      err.starts_with(
+        "a 64-byte secret key is an ED25519 seed then its public key, or an SLH-DSA-SHA2-128s secret key, \
+         and this is neither: its second half is not the ED25519 public key of its first, and "
+      ),
+      "{err}"
+    );
+    #[cfg(feature = "slh-dsa-signing")]
+    assert!(
+      err.contains("SLH-DSA-SHA2-128s secret key's PK.root is not the root"),
+      "{err}"
+    );
+  }
+
+  #[cfg(feature = "slh-dsa-signing")]
+  #[test]
+  fn secrets_told_by_length_keep_the_root_check() {
+    for key in slh_dsa_keys() {
+      let mut secret = decode_base16(key.secret_hex().as_bytes()).unwrap();
+      assert_eq!(SigningKey::from_any_secret_hex(&encode_base16(&secret)).unwrap(), key);
+      let last = secret.len() - 1;
+      secret[last] ^= 1;
+      let err = SigningKey::from_any_secret_hex(&encode_base16(&secret)).unwrap_err();
+      assert!(
+        err.contains("PK.root is not the root its SK.seed and PK.seed make"),
+        "{err}"
+      );
+    }
+  }
+
   #[test]
   fn secrets_of_the_wrong_length_are_refused_naming_the_scheme() {
     #[cfg(feature = "slh-dsa-signing")]
@@ -442,7 +518,10 @@ mod tests {
       assert_eq!(err, "an SLH-DSA-SHA2-128s secret key is 64 bytes of hex");
     }
     let err = SigningKey::from_secret_hex(Scheme::Ed25519, "zz").unwrap_err();
-    assert_eq!(err, "an ED25519 secret key is 32 bytes of hex");
+    assert_eq!(
+      err,
+      "an ED25519 secret key is 32 bytes of hex, or 64: the seed then its public key"
+    );
     assert!(signing_scheme("WebAuthn").is_err());
     assert_eq!(
       signing_scheme("SLH-DSA-SHA2-192s").unwrap(),

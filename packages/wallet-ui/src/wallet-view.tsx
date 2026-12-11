@@ -120,7 +120,7 @@ const SCHEMES: readonly { readonly value: SigningScheme; readonly label: string;
   { value: "SLH-DSA-SHA2-256s", label: "SLH-DSA-256s", hint: "post-quantum" },
 ];
 
-/** A secret key in hex: 32 bytes Ed25519, 57 bytes Ed448, or 64, 96 or 128 bytes SLH-DSA. */
+/** A secret key in hex: 32 bytes Ed25519 (64 with its public key), 57 bytes Ed448, or 64, 96 or 128 bytes SLH-DSA. */
 const SECRET_HEX = /^(?:[0-9a-fA-F]{64}){1,2}$|^[0-9a-fA-F]{114}$|^[0-9a-fA-F]{192}$|^[0-9a-fA-F]{256}$/;
 /** A public key as a keyset or signer holds it: 64 hex digits for Ed25519 / Ed448 digest, 114 for Ed448 pubkey, or `q` and 64, 96 or 128 for SLH-DSA. */
 const KEYSET_KEY = /^[0-9a-fA-F]{64}$|^[0-9a-f]{114}$|^q(?:[0-9a-f]{64}|[0-9a-f]{96}|[0-9a-f]{128})$/;
@@ -338,7 +338,7 @@ export function WalletView(props: WalletViewProps) {
       if (!SECRET_HEX.test(secret)) {
         setServerErrors(formApi, {
           fields: {
-            secret: "Enter a hex secret key: 64 characters for Ed25519, 128, 192 or 256 for SLH-DSA.",
+            secret: "Enter a hex secret key: 64 characters for Ed25519 (128 with its public key), 114 for Ed448, 128, 192 or 256 for SLH-DSA.",
           },
         });
         return;

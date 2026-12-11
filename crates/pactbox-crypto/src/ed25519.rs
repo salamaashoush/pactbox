@@ -110,6 +110,17 @@ pub fn ed25519_public_key(secret: &[u8; 32]) -> [u8; 32] {
   out
 }
 
+/// The seed of a 64-byte Ed25519 secret written as `seed || public key`
+/// (the secret key form of `NaCl` and libsodium, which wallets export), if its
+/// second half is the public key of its first.
+#[must_use]
+pub fn ed25519_seed_of_keypair(secret: &[u8; 64]) -> Option<[u8; 32]> {
+  let [seed, public] = secret.as_chunks::<32>().0 else {
+    return None;
+  };
+  (ed25519_public_key(seed) == *public).then_some(*seed)
+}
+
 /// RFC 8032 signing.
 #[must_use]
 pub fn ed25519_sign(secret: &[u8; 32], message: &[u8]) -> [u8; 64] {
@@ -183,6 +194,16 @@ mod tests {
       b"msg",
       &ed25519_sign(&pair.secret, b"msg")
     ));
+  }
+
+  #[test]
+  fn reads_the_seed_of_a_seed_and_public_key() {
+    let mut pair = [0u8; 64];
+    pair[..32].copy_from_slice(&hex::<32>(SECRET));
+    pair[32..].copy_from_slice(&hex::<32>(PUBLIC));
+    assert_eq!(ed25519_seed_of_keypair(&pair), Some(hex::<32>(SECRET)));
+    pair[63] ^= 1;
+    assert_eq!(ed25519_seed_of_keypair(&pair), None);
   }
 
   #[test]

@@ -132,10 +132,11 @@ pub enum KeyError {
     signer: String,
     var: String,
   },
-  /// It is set to something other than a hex secret key.
+  /// It is set to something other than a hex secret key, for `reason`.
   Malformed {
     signer: String,
     var: String,
+    reason: String,
   },
   /// The secret's public key is not the one the manifest gives.
   Mismatch {
@@ -158,10 +159,7 @@ impl fmt::Display for KeyError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
       Self::Unset { signer, var } => write!(f, "signer `{signer}`: set {var} to its secret key"),
-      Self::Malformed { signer, var } => write!(
-        f,
-        "signer `{signer}`: {var} is not a hex secret key: 32 bytes for Ed25519, 57 for Ed448, or 64, 96 or 128 for SLH-DSA"
-      ),
+      Self::Malformed { signer, var, reason } => write!(f, "signer `{signer}`: {var}: {reason}"),
       Self::Mismatch {
         signer,
         expected,
@@ -231,9 +229,10 @@ impl KeyRing {
           .key(),
         SignerSource::Env { var, public } => match env(var) {
           Some(value) => {
-            let secret = SigningKey::from_any_secret_hex(&value).map_err(|_| KeyError::Malformed {
+            let secret = SigningKey::from_any_secret_hex(&value).map_err(|reason| KeyError::Malformed {
               signer: signer(),
               var: var.clone(),
+              reason,
             })?;
             let found = secret.signer_key();
             if let Some(expected) = public

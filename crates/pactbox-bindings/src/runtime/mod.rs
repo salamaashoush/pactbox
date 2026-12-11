@@ -163,7 +163,7 @@ pub(crate) const SIGNATURE_SCHEME: Shape = Alias {
 
 pub(crate) const SECRET_KEY: Shape = Alias {
   name: "SecretKey",
-  doc: "A secret key: hex, whose length tells its scheme (32 bytes Ed25519; 57 bytes Ed448; 64, 96 or 128 SLH-DSA-SHA2-128s, -192s or -256s), or with its scheme named.",
+  doc: "A secret key: hex, whose length tells its scheme (32 bytes Ed25519, or 64 the seed then its public key; 57 bytes Ed448; 64, 96 or 128 SLH-DSA-SHA2-128s, -192s or -256s), or with its scheme named.",
   ty: "string | { readonly secretKey: string; readonly scheme?: SigningScheme }",
 };
 

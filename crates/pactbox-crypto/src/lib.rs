@@ -33,7 +33,9 @@ pub use ed448::{
   Ed448Keypair, ed448_keyset_key, ed448_keyset_key_hex, ed448_public_key, ed448_sign, generate_ed448_keypair,
   is_ed448_public_key_format, verify_ed448,
 };
-pub use ed25519::{Ed25519Keypair, ed25519_public_key, ed25519_sign, generate_ed25519_keypair, verify_ed25519};
+pub use ed25519::{
+  Ed25519Keypair, ed25519_public_key, ed25519_seed_of_keypair, ed25519_sign, generate_ed25519_keypair, verify_ed25519,
+};
 pub use hash::{PactHash, blake2b_256};
 pub use keccak::{hash_keccak256, keccak256, sha3_256};
 pub use poseidon::{POSEIDON_MAX_INPUTS, PoseidonArityError, PoseidonParameters, poseidon, poseidon_parameters};

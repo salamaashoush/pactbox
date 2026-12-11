@@ -12,7 +12,7 @@ import {
 import { makeWalletError, resolveRuntime } from "./verify.js";
 
 export interface KeypairEntry {
-  /** The secret key: hex (32 bytes Ed25519; 64, 96 or 128 SLH-DSA), or `{ secretKey, scheme }`. */
+  /** The secret key: hex (32 bytes Ed25519, or 64 the seed then its public key; 64, 96 or 128 SLH-DSA), or `{ secretKey, scheme }`. */
   readonly secret: SecretKey;
   /** Account name; defaults to the key's own, `k:<publicKey>` or `q:<publicKey>`. */
   readonly accountName?: string;
