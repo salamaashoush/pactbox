@@ -7,9 +7,9 @@
 //! everything that talks to peers, read from disk at start and written back
 //! as it changes.
 //!
-//! Beside the server run cut gossip ([`gossip`]) and one mempool sync thread
-//! per chain ([`mempool`]), each talking directly to its own chain's
-//! [`crate::worker::ChainWorker`] in parallel through `Arc<Node>`.
+//! Beside the server run cut gossip ([`gossip`]) and mempool sync
+//! ([`mempool`]), one scheduler for every Pact chain, reaching each chain's
+//! driver through `Arc<Node>`.
 
 mod gossip;
 mod mempool;
@@ -329,8 +329,7 @@ pub struct Network {
 }
 
 impl Network {
-  /// Starts cut gossip and mempool sync, each on a thread of its own,
-  /// connecting through `dial`.
+  /// Starts cut gossip and mempool sync, connecting through `dial`.
   ///
   /// # Errors
   ///
@@ -352,20 +351,15 @@ impl Network {
     std::thread::Builder::new()
       .name("cut-gossip".to_owned())
       .spawn(move || gossip.run(&published))?;
-    for chain in version.graph.chains() {
-      let schemes = pactbox_chainweb_pact::sig_schemes(&version, chain);
-      let sync = mempool::ChainSync::new(
-        &config,
-        chain,
-        schemes,
-        me.clone(),
-        peers.clone(),
-        slot.clone(),
-        dial.clone(),
-      );
+    if config.mempool_sessions > 0 {
+      let sync = mempool::MempoolSync::new(&config, version, me, peers, slot, dial.clone());
       std::thread::Builder::new()
-        .name(format!("mempool-sync-{chain}"))
-        .spawn(move || sync.run())?;
+        .name("mempool-sync".to_owned())
+        .spawn(move || {
+          if let Err(e) = sync.run() {
+            tracing::error!(target: "mempool", "mempool sync stopped: {e}");
+          }
+        })?;
     }
     Ok(())
   }

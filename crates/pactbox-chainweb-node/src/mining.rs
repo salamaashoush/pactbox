@@ -990,12 +990,11 @@ impl Coordinator {
     if todo.is_empty() {
       return false;
     }
-    let offered: Vec<_> = todo
+    let offered: Vec<_> = self
+      .node
+      .offer_provider_payloads(todo.into_iter().map(|(_, head)| head).collect())
       .into_iter()
-      .map(|(chain, head)| {
-        let res = self.node.offer_provider_payload(chain, &head);
-        (chain, head, res)
-      })
+      .map(|(head, res)| (head.chain(), head, res))
       .collect();
     let mut state = self.lock();
     let mut changed = false;
@@ -1051,12 +1050,13 @@ impl Coordinator {
     if todo.is_empty() {
       return;
     }
-    let offered: Vec<_> = todo
+    let prev: BTreeMap<ChainId, Option<PayloadHash>> = todo.iter().map(|(c, _, p)| (*c, *p)).collect();
+    let offered: Vec<_> = self
+      .node
+      .offer_provider_payloads(todo.into_iter().map(|(_, head, _)| head).collect())
       .into_iter()
-      .map(|(chain, head, prev)| {
-        let res = self.node.offer_provider_payload(chain, &head);
-        (chain, head, prev, res)
-      })
+      .map(|(head, res)| (head.chain(), prev.get(&head.chain()).copied().flatten(), head, res))
+      .map(|(chain, prev, head, res)| (chain, head, prev, res))
       .collect();
     let mut state = self.lock();
     let mut changed = false;

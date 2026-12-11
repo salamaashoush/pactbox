@@ -511,6 +511,16 @@ impl Node {
     self.providers.chains(ChainProvider::Evm).collect()
   }
 
+  /// The Pact chains the node runs whose mempools sync with peers.
+  #[must_use]
+  pub(crate) fn mempool_p2p_chains(&self) -> Vec<ChainId> {
+    self
+      .running()
+      .into_iter()
+      .filter(|&c| matches!(self.providers.get(c), Configured::Pact(p) if p.mempool_p2p))
+      .collect()
+  }
+
   /// The chains whose Pact state the node runs.
   #[must_use]
   pub fn running(&self) -> Vec<ChainId> {
@@ -693,24 +703,31 @@ impl Node {
     })
   }
 
-  /// Produces or refreshes the next block payload for a chain whose
-  /// provider makes its own (Minimal or EVM) on top of `parent`; `None`
-  /// for a chain with no provider, one with no miner configured, or an
-  /// engine that has not built a candidate yet.
-  ///
-  /// # Errors
-  ///
-  /// The provider failing.
-  pub(crate) fn offer_provider_payload(
+  /// Produces or refreshes the next block payload for the chain of each
+  /// of `parents` whose provider makes its own (Minimal or EVM), every
+  /// provider asked at once; `None` for a chain with no provider, one with
+  /// no miner configured, or an engine that has not built a candidate yet.
+  pub(crate) fn offer_provider_payloads(
     &self,
-    chain: ChainId,
-    parent: &BlockHeader,
-  ) -> Result<Option<ProviderPayload>, NodeError> {
-    let parent = parent.clone();
-    match self.drivers.call(chain, move |d| d.offer(&parent)) {
-      Err(NodeError::NotRunning(_)) => Ok(None),
-      other => other,
-    }
+    parents: Vec<BlockHeader>,
+  ) -> Vec<(BlockHeader, Result<Option<ProviderPayload>, NodeError>)> {
+    let pending: Vec<_> = parents
+      .into_iter()
+      .map(|parent| {
+        let p = parent.clone();
+        (parent, self.drivers.send(p.chain(), move |d| d.offer(&p)))
+      })
+      .collect();
+    pending
+      .into_iter()
+      .map(|(parent, rx)| {
+        let result = match rx.recv().unwrap_or(Err(NodeError::NotRunning(parent.chain()))) {
+          Err(NodeError::NotRunning(_)) => Ok(None),
+          other => other,
+        };
+        (parent, result)
+      })
+      .collect()
   }
 
   /// The node's cut: each chain's head as its provider last synced to it.
