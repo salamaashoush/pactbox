@@ -591,7 +591,9 @@ impl Node {
   /// Starts the chain of each of `blocks` the node does not run yet from
   /// the chainweb-node Pact database `pact-v1-chain-<id>.sqlite` in
   /// `databases`, at that block, with `history` headers below it from
-  /// `source`. A chain whose database is missing is left alone.
+  /// `source`. A chain whose database is missing is left alone. A chain
+  /// the node runs no provider for starts at that block, its headers
+  /// followed from there.
   ///
   /// # Errors
   ///
@@ -606,6 +608,10 @@ impl Node {
     let mut imported = Vec::new();
     for header in blocks {
       let chain = header.chain();
+      if self.provider(chain) == ChainProvider::Disabled && self.store.tip(chain)?.is_none() {
+        self.store.start_synced(header)?;
+        continue;
+      }
       let database = databases.join(format!("pact-v1-chain-{chain}.sqlite"));
       if self.drivers.runs(chain) || !database.exists() || self.provider(chain) != ChainProvider::Pact {
         continue;
