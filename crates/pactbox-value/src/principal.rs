@@ -349,6 +349,32 @@ mod tests {
     assert!(validate_principal(g, &format!("k:{K1}"), false));
   }
 
+  // pact-5's `post_quantum` branch: its principal parser takes any hex
+  // digit (`isHexDigit`), but a keyset's SLH-DSA key is lower-case only
+  // (`slhKeyFormat`), so a `q:` principal in upper case parses and no
+  // keyset makes it.
+  #[test]
+  fn q_principals_in_upper_case_parse_but_no_keyset_makes_them() {
+    let hex = "29bedaede830a80e5a600ce7e0293ac3f488f30310cdf59b8874c3abfcd6dd52";
+    let upper = hex.to_uppercase();
+    for text in [format!("q:{hex}"), format!("q:{upper}")] {
+      assert!(is_principal(&text, true), "{text}");
+      assert_eq!(typeof_principal(&text, true), "q:");
+      assert!(!is_principal(&text, false), "{text}");
+    }
+    let lower_ks = keyset(&[&format!("q{hex}")], KeySetPredicate::KeysAll);
+    let upper_ks = keyset(&[&format!("q{upper}")], KeySetPredicate::KeysAll);
+    let (PactValue::Guard(lower), PactValue::Guard(upper_g)) = (&lower_ks, &upper_ks) else {
+      panic!("not guards")
+    };
+    assert_eq!(Principal::for_guard(lower, true).to_string(), format!("q:{hex}"));
+    assert!(validate_principal(lower, &format!("q:{hex}"), true));
+    assert!(!validate_principal(lower, &format!("q:{upper}"), true));
+    let made = Principal::for_guard(upper_g, true);
+    assert_eq!(made.kind(), "w:");
+    assert!(!validate_principal(upper_g, &format!("q:{upper}"), true));
+  }
+
   // Checked against pact 5.4.1 (`is-principal`, `typeof-principal`).
   #[test]
   fn parse_principals() {

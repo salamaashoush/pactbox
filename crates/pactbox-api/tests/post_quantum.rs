@@ -51,6 +51,14 @@ fn signatures_read_by_their_form() {
     padded.push('=');
     assert_eq!(UserSig::parse_post_quantum(&padded), None);
     assert_eq!(UserSig::parse_post_quantum(&text[1..]), None);
+    // 7,856 and 29,792 bytes leave a last character with spare low bits,
+    // which must be zero; 16,224 bytes leave none.
+    let spare_bits = scheme.signature_len() % 3 != 0;
+    assert_eq!(spare_bits, scheme != SlhDsa::Sha192s);
+    if spare_bits {
+      let noncanonical = with_trailing_bit(&text);
+      assert_eq!(UserSig::parse_post_quantum(&noncanonical), None);
+    }
   }
   // Pact 5.4.1 reads anything that is not a WebAuthn assertion as ed25519.
   assert_eq!(
@@ -58,6 +66,18 @@ fn signatures_read_by_their_form() {
     UserSig::Ed25519("not a signature".to_owned())
   );
   assert_eq!(UserSig::parse_post_quantum("not a signature"), None);
+}
+
+/// `text` with the lowest bit of its last base64url character set: the
+/// same bytes when decoded leniently, a non-canonical encoding strictly.
+fn with_trailing_bit(text: &str) -> String {
+  const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  let last = text.as_bytes()[text.len() - 1];
+  let Some(at) = ALPHABET.iter().position(|&c| c == last) else {
+    panic!("{text:.20} is not base64url");
+  };
+  assert_eq!(at & 1, 0, "the spare bits of a canonical encoding are zero");
+  format!("{}{}", &text[..text.len() - 1], char::from(ALPHABET[at | 1]))
 }
 
 #[test]
@@ -87,6 +107,11 @@ fn slh_dsa_signatures_verify_with_upstreams_texts() {
   assert_eq!(
     verify_user_sig(&other, &UserSig::SlhDsa(text.clone()), &signer, pq),
     Err("Signature verification failed".to_owned())
+  );
+  // Upstream's strict base64 refuses it as it reads the command.
+  assert_eq!(
+    verify_user_sig(&hash, &UserSig::SlhDsa(with_trailing_bit(&text)), &signer, pq),
+    Err("Invalid Signature".to_owned())
   );
   let wrong_set = Signer {
     scheme: Some(Scheme::SlhDsa(SlhDsa::Sha256s)),
