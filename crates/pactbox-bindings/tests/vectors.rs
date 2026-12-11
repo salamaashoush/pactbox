@@ -82,7 +82,8 @@ mod vectors {
   /// A command signed by an SLH-DSA-SHA2-128s key, deterministically: the
   /// key's secret, its keyset key, the command's text and the signature.
   fn slh_dsa_vector(payload: &Payload) -> (String, String, String, String) {
-    let key = SigningKey::SlhDsa(SlhDsa::Sha128s.keypair_from_seeds(&[11; 48], 2));
+    let pair = SlhDsa::Sha128s.keypair_from_seeds(&[11; 48], 2);
+    let key = SigningKey::SlhDsa(pair.clone());
     let signed = Payload {
       signers: vec![key.signer(Vec::new())],
       meta: PublicMeta {
@@ -92,7 +93,9 @@ mod vectors {
       ..payload.clone()
     };
     let cmd = signed.to_client_json().unwrap();
-    let sig = key.sign(&PactHash::of(cmd.as_bytes()));
+    // Signed deterministically so the recorded vector stays the same from
+    // run to run; keys sign hedged.
+    let sig = pactbox_crypto::encode_base64url(&pair.sign_chainweb_deterministic(&PactHash::of(cmd.as_bytes())));
     (key.secret_hex().to_string(), key.keyset_key(), cmd, sig)
   }
 

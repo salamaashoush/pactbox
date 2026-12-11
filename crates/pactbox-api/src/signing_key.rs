@@ -318,7 +318,14 @@ impl SigningKey {
       Self::Ed25519(key) => key.sign(hash),
       Self::Ed448(key) => encode_base16(&ed448_sign(&key.secret, hash.as_bytes())),
       #[cfg(feature = "slh-dsa-signing")]
-      Self::SlhDsa(key) => pactbox_crypto::encode_base64url(&key.sign_chainweb_deterministic(hash)),
+      // FIPS 205's hedged variant is the default; its deterministic one,
+      // equally approved and never stronger, is the fallback only when the
+      // operating system's random source fails.
+      Self::SlhDsa(key) => pactbox_crypto::encode_base64url(
+        &key
+          .sign_chainweb(hash, pactbox_crypto::SlhDsaRandomness::Hedged)
+          .unwrap_or_else(|_| key.sign_chainweb_deterministic(hash)),
+      ),
     }
   }
 
@@ -426,7 +433,14 @@ mod tests {
       assert_eq!(again, key);
       assert_eq!(SigningKey::from_yaml(&key.to_yaml()).unwrap(), key);
       assert_eq!(SigningKey::from_any_secret_hex(&key.secret_hex()).unwrap(), key);
-      assert_eq!(key.sign(&hash), sig, "deterministic");
+      let again = key.sign(&hash);
+      if matches!(key.scheme(), Scheme::SlhDsa(_)) {
+        assert_ne!(again, sig, "SLH-DSA signs hedged");
+        let parsed = UserSig::parse_post_quantum(&again).unwrap();
+        verify_user_sig(&hash, &parsed, &signer, SigSchemes::PostQuantum).unwrap();
+      } else {
+        assert_eq!(again, sig, "RFC 8032 signatures are deterministic");
+      }
       match key.scheme() {
         Scheme::Ed25519 => assert_eq!(key.account(), format!("k:{}", key.public_hex())),
         _ => assert_eq!(key.account(), format!("q:{}", key.public_hex())),
