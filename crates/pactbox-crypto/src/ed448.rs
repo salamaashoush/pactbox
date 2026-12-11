@@ -803,7 +803,10 @@ impl Edwards448Point {
     out
   }
 
-  /// RFC 8032 Section 5.2.3 strict point decompression.
+  /// RFC 8032 Section 5.2.3 strict point decompression, except that a point with `x = 0` (the
+  /// identity and the order-2 point `(0, -1)`) is refused whatever its sign bit: libdecaf's decoder
+  /// takes the inverse square root of `(1 - y^2)(1 - d*y^2)`, which fails at zero, and Haskell nodes
+  /// verify with libdecaf.
   #[cfg_attr(not(feature = "precomputed-tables"), inline(never))]
   fn decompress(bytes: &[u8]) -> Option<Self> {
     if bytes[56] & 0x7f != 0 {
@@ -824,10 +827,9 @@ impl Edwards448Point {
       return None;
     }
     if x.is_zero() {
-      if sign == 1 {
-        return None;
-      }
-    } else if x.is_odd() != sign {
+      return None;
+    }
+    if x.is_odd() != sign {
       x = x.neg();
     }
     Some(Self { x, y, z: Fe448::ONE })
@@ -1109,8 +1111,9 @@ fn decompress_key_cofactored(public_key: &[u8; 57]) -> Option<Edwards448Point> {
 }
 
 /// Verifies an Ed448 signature according to RFC 8032 Section 5.2.7 and Haskell `crypton`'s
-/// `Crypto.PubKey.Ed448.verify` (`decaf_ed448_verify`): strict canonical point encodings,
-/// canonical scalar `S < L` with `S[56] == 0`, and cofactored verification `[4][S]B - [k]([4]A) == [4]R`.
+/// `Crypto.PubKey.Ed448.verify` (`decaf_ed448_verify`): strict canonical point encodings with
+/// `x != 0` for both `A` and `R`, canonical scalar `S < L` with `S[56] == 0`, and cofactored
+/// verification `[4][S]B - [k]([4]A) == [4]R`.
 ///
 /// Transactions sign their 32-byte [`crate::PactHash`].
 #[must_use]
@@ -1345,6 +1348,14 @@ mod tests {
     zero_x_neg[0] = 1;
     zero_x_neg[56] = 0x80;
     assert!(Edwards448Point::decompress(&zero_x_neg).is_none());
+
+    // x == 0 with sign bit 0 too, as libdecaf refuses it: the identity and `(0, -1)`.
+    let mut identity = [0u8; 57];
+    identity[0] = 1;
+    assert!(Edwards448Point::decompress(&identity).is_none());
+    let mut order_two = p_bytes;
+    order_two[0] = 0xfe;
+    assert!(Edwards448Point::decompress(&order_two).is_none());
   }
 
   #[test]

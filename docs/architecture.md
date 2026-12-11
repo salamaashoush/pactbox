@@ -335,6 +335,18 @@ made here:
   provisional `Post33` gas price of `145` per Ed448 signature (calibrated
   against `ED25519`'s `21` gas via benchmark ratio) until upstream
   settles the final gas constant.
+- Ed448 verification accepts exactly what libdecaf (`crypton`'s
+  `Crypto.PubKey.Ed448`, which Haskell nodes run) accepts, where that
+  differs from RFC 8032. Its point decoder takes the inverse square root
+  of `(1 - y^2)(1 - d*y^2)`, which fails at zero, so an encoding with
+  `x = 0` (the identity, and the order-2 point `(0, -1)`) is refused as
+  `A` or as `R` whatever its sign bit; RFC 8032 Section 5.2.3 accepts it
+  with sign 0. The check is cofactored (`[4]` on both sides, libdecaf's
+  equality up to the 4-torsion), so order-4 and mixed-order points
+  libdecaf accepts are accepted. `pactbox-crypto`'s
+  `tests/data/ed448-libdecaf.txt` pins those verdicts as libdecaf gives
+  them; Wycheproof's `ed448_test.json` agrees with libdecaf on every
+  case.
 
 Clients sign and read post-quantum and Ed448 commands on any network and
 leave refusing them to the node, whose own text a released network
