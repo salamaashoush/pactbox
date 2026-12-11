@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+use pactbox_chainweb_evm::EvmPayload;
 use pactbox_chainweb_header::{BlockHash, BlockHeader};
 use pactbox_chainweb_payload::{MinimalPayload, PayloadHash, PayloadWithOutputs};
 use pactbox_chainweb_sync::{CutHashes, Dial, HostAddress, NetworkId, Peer, PeerInfo, Requests, RestError};
@@ -16,6 +17,7 @@ pub(crate) struct Chainweb {
   pub(crate) headers: BTreeMap<BlockHash, BlockHeader>,
   pub(crate) payloads: BTreeMap<PayloadHash, PayloadWithOutputs>,
   pub(crate) minimal: BTreeMap<PayloadHash, MinimalPayload>,
+  pub(crate) evm: BTreeMap<PayloadHash, EvmPayload>,
   pub(crate) tip: BTreeMap<ChainId, BlockHash>,
 }
 
@@ -123,6 +125,18 @@ impl Peer for FakePeer {
       wanted
         .iter()
         .filter_map(|(h, p)| web.minimal.get(p).filter(|m| m.height == *h).map(|m| (*p, m.clone())))
+        .collect(),
+    )
+  }
+
+  fn evm_payloads(&mut self, _chain: ChainId, wanted: &[(u64, PayloadHash)]) -> Result<Vec<String>, RestError> {
+    self.requests.sent += 1;
+    self.counts.lock().expect("a lock").payloads += wanted.len() as u64;
+    let web = self.web.lock().expect("a lock");
+    Ok(
+      wanted
+        .iter()
+        .filter_map(|(_, p)| web.evm.get(p).map(EvmPayload::to_json))
         .collect(),
     )
   }

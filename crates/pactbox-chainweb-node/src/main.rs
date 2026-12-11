@@ -339,7 +339,9 @@ fn follow(config: &Config, from: Option<u64>, max_height: Option<u64>, http_peer
   let start_desc = format!("{} ({start:?})", describe(follower.cut()));
   present::print_follow_banner(&version, config, &data, &start_desc, max_height, peer_count, http_peers);
   tracing::info!(target: "cut", "starting at {start_desc}");
-  follow_cuts(config, &mut follower, max_height, None, None, |_| Ok(Vec::new()))
+  follow_cuts(config, &mut follower, max_height, None, None, |_| {
+    Ok(Setbacks::default())
+  })
 }
 
 /// How `run` starts beyond the configuration.
@@ -583,8 +585,9 @@ fn run(loaded: &Loaded, start: &Launch, shadow: Option<&ShadowArgs>) -> Outcome 
   let store = Store::open(&data, version.clone())?;
   let (from, resumed) = start_point(&store, &version, start)?;
   let evm_chains = config.payload_providers.evm.keys().copied().collect();
-  let mut follower =
-    Follower::start(&store, Dialler::new(&version, start.http_peers), p2p.peers(), from)?.with_evm_chains(evm_chains);
+  let mut follower = Follower::start(&store, Dialler::new(&version, start.http_peers), p2p.peers(), from)?
+    .with_evm_chains(evm_chains)
+    .with_evm_backfill(config.payload_providers.evm_backfill());
   tracing::info!(target: "cut", "following from {} ({from:?})", describe(follower.cut()));
   let source = match (&start.snapshot, resumed) {
     (Some(_), false) => Some(
@@ -644,11 +647,11 @@ fn run(loaded: &Loaded, start: &Launch, shadow: Option<&ShadowArgs>) -> Outcome 
         running.advance(cut.clone())?;
       }
       let progressed: Vec<Progress> = running.progressed().collect();
-      let refused = progressed.iter().flat_map(report).collect();
+      let setbacks = progressed.iter().map(report).fold(Setbacks::default(), Setbacks::and);
       if let Some(w) = &mut watch {
         w.round(&progressed)?;
       }
-      Ok(refused)
+      Ok(setbacks)
     },
   )?;
   if let (Some(w), Some(max)) = (&mut watch, start.max_height) {
@@ -880,8 +883,28 @@ fn compact(
   Ok(())
 }
 
-/// Logs what the node did with a cut; the blocks Pact refused.
-fn report(progress: &Progress) -> Vec<BlockHash> {
+/// What the node's chains failed on in a round, for the follower.
+#[derive(Default)]
+struct Setbacks {
+  /// Blocks a provider refused.
+  refused: Vec<BlockHash>,
+  /// Blocks whose payloads to fetch again.
+  unavailable: Vec<BlockHash>,
+  /// A chain failed for a reason that proves nothing about its blocks.
+  retry: bool,
+}
+
+impl Setbacks {
+  fn and(mut self, other: Self) -> Self {
+    self.refused.extend(other.refused);
+    self.unavailable.extend(other.unavailable);
+    self.retry |= other.retry;
+    self
+  }
+}
+
+/// Logs what the node did with a cut; what its chains failed on.
+fn report(progress: &Progress) -> Setbacks {
   let executed: u64 = progress
     .values()
     .filter_map(|r| r.as_ref().ok())
@@ -895,29 +918,39 @@ fn report(progress: &Progress) -> Vec<BlockHash> {
   if executed > 0 || rewound > 0 {
     tracing::info!(target: "pact", "executed {executed} blocks, every outputs hash the block's; rewound {rewound}");
   }
-  let mut refused = Vec::new();
+  let mut setbacks = Setbacks::default();
   for (chain, r) in progress {
     if let Err(e) = r {
       tracing::warn!(target: "pact", "chain {chain}: {e}");
-      refused.extend(e.refused);
+      setbacks.refused.extend(e.refused);
+      setbacks.unavailable.extend(e.unavailable);
+      setbacks.retry |= e.retry;
     }
   }
-  refused
+  setbacks
 }
 
-/// Takes the cut back for each block Pact refused; whether it moved.
-fn take_back<D: Dial>(follower: &mut Follower<'_, D>, refused: Vec<BlockHash>) -> Result<bool, FollowError> {
+/// Takes the cut back for each block refused and fetches again the
+/// payloads found unusable; whether the node should be brought to the
+/// cut again: it moved, or a chain fell short for a passing reason.
+fn take_back<D: Dial>(follower: &mut Follower<'_, D>, setbacks: Setbacks) -> Result<bool, FollowError> {
   let before = follower.cut().clone();
-  for hash in refused {
-    tracing::warn!(target: "cut", "block {hash} refused by Pact: taking the cut back and its branch out");
+  for hash in setbacks.refused {
+    tracing::warn!(target: "cut", "block {hash} refused: taking the cut back and its branch out");
     follower.refuse(hash)?;
   }
-  Ok(*follower.cut() != before)
+  if !setbacks.unavailable.is_empty() {
+    let fetched = follower.refetch(&setbacks.unavailable)?;
+    tracing::info!(target: "cut", "{fetched} payloads fetched again");
+  }
+  Ok(*follower.cut() != before || setbacks.retry)
 }
 
 /// Follows peers' cuts until every chain reaches `max_height`, handing
 /// `round` each cut joined, and `None` after a round that joined none;
-/// `round` answers the blocks Pact refused, which take the cut back.
+/// `round` answers what the node's chains failed on: blocks refused take
+/// the cut back, and the node is brought to the cut again after that or a
+/// passing failure.
 /// Cuts peers put (`offered`) are taken between rounds, and wake the
 /// follower while it waits for peers to move.
 fn follow_cuts<D: Dial + Sync>(
@@ -926,7 +959,7 @@ fn follow_cuts<D: Dial + Sync>(
   max_height: Option<u64>,
   offered: Option<&Receiver<CutHashes>>,
   metrics: Option<&Metrics>,
-  mut round: impl FnMut(Option<&Cut>) -> Result<Vec<BlockHash>, Box<dyn std::error::Error>>,
+  mut round: impl FnMut(Option<&Cut>) -> Result<Setbacks, Box<dyn std::error::Error>>,
 ) -> Outcome {
   let began = Instant::now();
   match follower.discover() {
@@ -974,8 +1007,8 @@ fn follow_cuts<D: Dial + Sync>(
           tracing::info!(target: "cut", "refused: {refused}");
         }
         let Some(peer) = joined.from else {
-          let refused = round(None)?;
-          if take_back(follower, refused)? {
+          let setbacks = round(None)?;
+          if take_back(follower, setbacks)? {
             round(Some(follower.cut()))?;
           }
           if pushed.is_empty() {
@@ -998,8 +1031,8 @@ fn follow_cuts<D: Dial + Sync>(
           per_second(headers, elapsed),
           per_second(requests.sent, elapsed),
         );
-        let refused = round(Some(follower.cut()))?;
-        if take_back(follower, refused)? {
+        let setbacks = round(Some(follower.cut()))?;
+        if take_back(follower, setbacks)? {
           round(Some(follower.cut()))?;
         }
       },

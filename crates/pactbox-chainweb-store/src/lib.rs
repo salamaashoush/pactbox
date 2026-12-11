@@ -193,6 +193,7 @@ pub enum BranchState {
 const MINIMAL: u8 = 1;
 const EVM: u8 = 2;
 const EVM_CANDIDATE: u8 = 3;
+const MINIMAL_CANDIDATE: u8 = 4;
 
 impl Store {
   /// Opens or creates the store in `dir`: `RocksDB` block store in `blocks/`
@@ -345,7 +346,8 @@ impl Store {
     self.db.put_cf(CF_PROVIDER_PAYLOADS, &payload.hash().0, &value)
   }
 
-  /// The Minimal payload kept under `hash`.
+  /// The validated Minimal payload kept under `hash`. Candidates are not
+  /// returned: Chainweb serves only payloads its provider validated.
   ///
   /// # Errors
   ///
@@ -359,7 +361,43 @@ impl Store {
       Some((&MINIMAL, bytes)) => MinimalPayload::decode(bytes)
         .map(Some)
         .map_err(|_| StoreError::Corrupt(format!("Minimal payload {hash}"))),
+      Some((&MINIMAL_CANDIDATE, _)) => Ok(None),
       _ => Err(StoreError::Corrupt(format!("payload {hash} is not a Minimal payload"))),
+    }
+  }
+
+  /// Keeps a Minimal payload fetched from a peer or mined, which its
+  /// provider has not validated yet, unless a validated one is kept.
+  ///
+  /// # Errors
+  ///
+  /// `RocksDB` failing.
+  pub fn insert_minimal_candidate(&self, payload: &MinimalPayload) -> Result<(), StoreError> {
+    let hash = payload.hash();
+    if let Some(existing) = self.db.get_cf(CF_PROVIDER_PAYLOADS, &hash.0)?
+      && existing.first() == Some(&MINIMAL)
+    {
+      return Ok(());
+    }
+    let mut value = vec![MINIMAL_CANDIDATE];
+    value.extend(payload.encode());
+    self.db.put_cf(CF_PROVIDER_PAYLOADS, &hash.0, &value)
+  }
+
+  /// The Minimal payload kept under `hash`, candidate or validated.
+  ///
+  /// # Errors
+  ///
+  /// `RocksDB` failing, or a payload under `hash` that no longer decodes.
+  pub fn minimal_candidate(&self, hash: &PayloadHash) -> Result<Option<MinimalPayload>, StoreError> {
+    let Some(value) = self.db.get_cf(CF_PROVIDER_PAYLOADS, &hash.0)? else {
+      return Ok(None);
+    };
+    match value.split_first() {
+      Some((&(MINIMAL | MINIMAL_CANDIDATE), bytes)) => MinimalPayload::decode(bytes)
+        .map(Some)
+        .map_err(|_| StoreError::Corrupt(format!("Minimal payload {hash}"))),
+      _ => Ok(None),
     }
   }
 

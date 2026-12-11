@@ -204,6 +204,9 @@ struct Net<'s, D: Dial> {
   open: BTreeMap<HostAddress, D::Peer>,
   /// EVM chains with an active provider whose payloads must be fetched.
   evm_chains: BTreeSet<ChainId>,
+  /// EVM chains whose engine fetches block bodies from its own peers, so
+  /// a header-only payload serves it.
+  evm_backfill: BTreeSet<ChainId>,
 }
 
 pub struct Follower<'s, D: Dial> {
@@ -243,6 +246,7 @@ impl<'s, D: Dial> Follower<'s, D> {
       dial,
       open: BTreeMap::new(),
       evm_chains: BTreeSet::new(),
+      evm_backfill: BTreeSet::new(),
     };
     let cut = match start {
       Start::Stored => net.stored_cut()?,
@@ -259,10 +263,12 @@ impl<'s, D: Dial> Follower<'s, D> {
     })
   }
 
-  /// Pact refused the block `hash`: the cut goes back to its parent on its
-  /// chain, and other chains back as far as braiding needs, and the block
-  /// and its descendants are refused from now on. The peer it came from
-  /// counts a failure. Nothing changes for a block the cut does not hold.
+  /// The node refused the block `hash`: the cut goes back to the chain's
+  /// branch in the store, where the node stayed, or without one to the
+  /// block's parent, and other chains back as far as braiding needs, and
+  /// the block and its descendants are refused from now on. The peer it
+  /// came from counts a failure. Nothing changes for a block the cut does
+  /// not hold.
   ///
   /// # Errors
   ///
@@ -301,8 +307,14 @@ impl<'s, D: Dial> Follower<'s, D> {
     if at.hash() != bad.hash() {
       return Ok(());
     }
-    let parent = self.parent(&bad)?;
-    self.cut = self.retreat(chain, parent)?;
+    // A refused block never joins the store's branch, so the branch is
+    // where the chain stood before the fork that failed; going back to the
+    // refused block's parent would keep the rest of that fork.
+    let back = match self.net.store.tip(chain)? {
+      Some(tip) if !self.refused.contains(&tip.hash()) => tip,
+      _ => self.parent(&bad)?,
+    };
+    self.cut = self.retreat(chain, back)?;
     self.net.store.set_cut(&self.cut)?;
     Ok(())
   }
@@ -312,36 +324,7 @@ impl<'s, D: Dial> Follower<'s, D> {
   fn retreat(&self, chain: ChainId, header: BlockHeader) -> Result<Cut, FollowError> {
     let mut headers = self.cut.headers().clone();
     headers.insert(chain, header);
-    loop {
-      let pair = match Cut::new(&self.net.versions, headers.clone()) {
-        Ok(cut) => return Ok(cut),
-        Err(CutError::InvalidPair { source, target }) => (source, target),
-        Err(e) => return Err(FollowError::Cut(e)),
-      };
-      let find = |hash: BlockHash| {
-        headers
-          .iter()
-          .find(|(_, h)| h.hash() == hash)
-          .map(|(c, h)| (*c, h.height()))
-      };
-      let (Some(a), Some(b)) = (find(pair.0), find(pair.1)) else {
-        return Err(FollowError::Cut(CutError::InvalidPair {
-          source: pair.0,
-          target: pair.1,
-        }));
-      };
-      let back: Vec<ChainId> = match a.1.cmp(&b.1) {
-        std::cmp::Ordering::Greater => vec![a.0],
-        std::cmp::Ordering::Less => vec![b.0],
-        std::cmp::Ordering::Equal => [a.0, b.0].into_iter().filter(|c| *c != chain).collect(),
-      };
-      for c in back {
-        if let Some(h) = headers.get(&c) {
-          let parent = self.parent(h)?;
-          headers.insert(c, parent);
-        }
-      }
-    }
+    Cut::braid(&self.net.versions, headers, Some(chain), |h| self.parent(h))
   }
 
   fn lookup(&self, hash: &BlockHash) -> Result<Option<BlockHeader>, FollowError> {
@@ -365,6 +348,55 @@ impl<'s, D: Dial> Follower<'s, D> {
   pub fn with_evm_chains(mut self, evm_chains: BTreeSet<ChainId>) -> Self {
     self.net.evm_chains = evm_chains;
     self
+  }
+
+  /// Configures the EVM chains whose engine fetches block bodies from its
+  /// own peers (devp2p), for which a payload without its body will do.
+  /// Every other EVM chain needs each block's body from a peer.
+  #[must_use]
+  pub fn with_evm_backfill(mut self, chains: BTreeSet<ChainId>) -> Self {
+    self.net.evm_backfill = chains;
+    self
+  }
+
+  /// Fetches again the payloads of `blocks`, which the node found missing
+  /// or unusable, from the peer each came from and others; the payloads
+  /// stored.
+  ///
+  /// # Errors
+  ///
+  /// Storage failing.
+  pub fn refetch(&mut self, blocks: &[BlockHash]) -> Result<u64, FollowError> {
+    let mut stored = 0;
+    for hash in blocks {
+      let Some(header) = self.lookup(hash)? else {
+        continue;
+      };
+      let source = self.net.index.sources.get(hash).cloned();
+      let picked = self.net.peers.lock().pick(NetworkId::Cut, POLLED);
+      let mut peers: Vec<PeerInfo> = source
+        .iter()
+        .map(|address| PeerInfo {
+          id: None,
+          address: address.clone(),
+        })
+        .collect();
+      peers.extend(picked.into_iter().filter(|p| Some(&p.address) != source.as_ref()));
+      for info in peers {
+        match self
+          .net
+          .fetch_provider_payloads(&info, std::slice::from_ref(&header), true)
+        {
+          Ok(n) if n > 0 => {
+            stored += n;
+            break;
+          },
+          Ok(_) | Err(FollowError::Peer { .. }) => {},
+          Err(e) => return Err(e),
+        }
+      }
+    }
+    Ok(stored)
   }
 
   /// Takes in, before every round, the cuts the node extends with blocks
@@ -695,12 +727,14 @@ impl<D: Dial> Net<'_, D> {
             if let Ok(payload) = MinimalPayload::decode(bytes)
               && payload.hash() == h.payload_hash()
             {
-              self.store.insert_minimal_payload(&payload)?;
+              self.store.insert_minimal_candidate(&payload)?;
             }
           },
           ChainProvider::Evm => {
             if let Ok(payload) = EvmPayload::decode_rlp(bytes)
               && payload.payload_hash() == h.payload_hash()
+              && payload.verify_body().is_ok()
+              && self.serves(&payload, h.chain())
             {
               self.store.insert_evm_candidate(&h.payload_hash(), bytes)?;
             }
@@ -712,21 +746,33 @@ impl<D: Dial> Net<'_, D> {
     Ok(())
   }
 
+  /// Whether a candidate EVM payload serves the chain's engine: one with
+  /// its body does, one without only an engine that fetches bodies itself.
+  fn serves(&self, payload: &EvmPayload, chain: ChainId) -> bool {
+    payload.data.is_some() || self.evm_backfill.contains(&chain)
+  }
+
   /// Whether the store has `header`'s payload, or needs none: Pact's
-  /// with outputs or without, a Minimal one, an EVM one (validated or
-  /// candidate), or nothing for a chain with no provider or a genesis block
-  /// of a provider other than Pact, whose payload the node makes itself.
+  /// with outputs or without, a Minimal one, an EVM one validated or a
+  /// candidate the engine can use, or nothing for a chain with no provider
+  /// or a genesis block of a provider other than Pact, whose payload the
+  /// node makes itself.
   fn has_payload(&self, header: &BlockHeader) -> Result<bool, FollowError> {
     let hash = header.payload_hash();
-    Ok(match self.chain_provider(header.chain()) {
+    let chain = header.chain();
+    Ok(match self.chain_provider(chain) {
       ChainProvider::Pact => self.store.payload(&hash)?.is_some() || self.store.payload_data(&hash)?.is_some(),
       ChainProvider::Minimal => {
-        self.version.genesis_height(header.chain()) == Some(header.height())
-          || self.store.minimal_payload(&hash)?.is_some()
+        self.version.genesis_height(chain) == Some(header.height()) || self.store.minimal_candidate(&hash)?.is_some()
       },
       ChainProvider::Evm => {
-        self.version.genesis_height(header.chain()) == Some(header.height())
-          || self.store.evm_candidate(&hash)?.is_some()
+        self.version.genesis_height(chain) == Some(header.height())
+          || self.store.evm_payload(&hash)?.is_some()
+          || self
+            .store
+            .evm_candidate(&hash)?
+            .and_then(|bytes| EvmPayload::decode_rlp(&bytes).ok())
+            .is_some_and(|p| self.serves(&p, chain))
       },
       ChainProvider::Disabled => true,
     })
@@ -737,33 +783,12 @@ impl<D: Dial> Net<'_, D> {
   /// height order.
   fn store_blocks(&mut self, info: &PeerInfo, headers: &[BlockHeader]) -> Result<u64, FollowError> {
     let mut wanted = Vec::new();
-    let mut minimal = Vec::new();
-    let mut evm = Vec::new();
     for h in headers {
-      if self.has_payload(h)? {
-        continue;
-      }
-      let at = (h.chain(), h.height(), h.payload_hash());
-      match self.chain_provider(h.chain()) {
-        ChainProvider::Minimal => minimal.push(at),
-        ChainProvider::Evm => evm.push(at),
-        ChainProvider::Pact => wanted.push(at),
-        ChainProvider::Disabled => {},
+      if self.chain_provider(h.chain()) == ChainProvider::Pact && !self.has_payload(h)? {
+        wanted.push((h.chain(), h.height(), h.payload_hash()));
       }
     }
-    let mut stored = 0;
-    if !minimal.is_empty() {
-      for p in self.with_peer(info, |p| fetch_minimal(p, &minimal))?.values() {
-        self.store.insert_minimal_payload(p)?;
-        stored += 1;
-      }
-    }
-    if !evm.is_empty() {
-      for (hash, p) in self.with_peer(info, |p| fetch_evm(p, &evm))? {
-        self.store.insert_evm_candidate(&hash, &p.encode_rlp())?;
-        stored += 1;
-      }
-    }
+    let mut stored = self.fetch_provider_payloads(info, headers, false)?;
     let mut payloads = self.fetch_payloads(info, &wanted);
     let rest: Vec<_> = wanted
       .into_iter()
@@ -782,6 +807,51 @@ impl<D: Dial> Net<'_, D> {
       }
       self.store.insert_header(h)?;
       self.index.headers.insert(h.hash(), h.clone());
+    }
+    Ok(stored)
+  }
+
+  /// Fetches from the peer the Minimal and EVM payloads of `headers` the
+  /// store has none of, or with `again`, no usable one of, and keeps them
+  /// as candidates for their providers; the payloads stored. An EVM payload
+  /// whose body is not the one its header commits to is the peer's fault,
+  /// never the block's.
+  fn fetch_provider_payloads(
+    &mut self,
+    info: &PeerInfo,
+    headers: &[BlockHeader],
+    again: bool,
+  ) -> Result<u64, FollowError> {
+    let mut minimal = Vec::new();
+    let mut evm = Vec::new();
+    for h in headers {
+      if !again && self.has_payload(h)? {
+        continue;
+      }
+      let at = (h.chain(), h.height(), h.payload_hash());
+      match self.chain_provider(h.chain()) {
+        ChainProvider::Minimal => minimal.push(at),
+        ChainProvider::Evm => evm.push(at),
+        ChainProvider::Pact | ChainProvider::Disabled => {},
+      }
+    }
+    let mut stored = 0;
+    if !minimal.is_empty() {
+      for p in self.with_peer(info, |p| fetch_minimal(p, &minimal))?.values() {
+        self.store.insert_minimal_candidate(p)?;
+        stored += 1;
+      }
+    }
+    if !evm.is_empty() {
+      let mut found = self.with_peer(info, |p| fetch_evm(p, &evm))?;
+      for (chain, _, hash) in &evm {
+        if let Some(p) = found.remove(hash)
+          && self.serves(&p, *chain)
+        {
+          self.store.insert_evm_candidate(hash, &p.encode_rlp())?;
+          stored += 1;
+        }
+      }
     }
     Ok(stored)
   }
@@ -978,7 +1048,9 @@ fn fetch_minimal(
 }
 
 /// The EVM payloads of `wanted` from one peer, keyed by their computed
-/// Chainweb payload hash so a mismatched peer response is ignored.
+/// Chainweb payload hash so a mismatched peer response is ignored. A
+/// payload whose body is not the one its header commits to fails the
+/// request: the peer sent it in place of the block's.
 fn fetch_evm(
   peer: &mut impl Peer,
   wanted: &[(ChainId, u64, PayloadHash)],
@@ -995,9 +1067,14 @@ fn fetch_evm(
         what: e.to_string(),
       })?;
       let hash = payload.payload_hash();
-      if reqs.iter().any(|(_, w)| *w == hash) {
-        found.insert(hash, payload);
+      if !reqs.iter().any(|(_, w)| *w == hash) {
+        continue;
       }
+      payload.verify_body().map_err(|e| RestError::Malformed {
+        url: format!("chain/{chain}/payload/{hash}"),
+        what: e.to_string(),
+      })?;
+      found.insert(hash, payload);
     }
   }
   Ok(found)

@@ -144,6 +144,52 @@ impl Cut {
     Ok(Self { headers })
   }
 
+  /// The highest cut at or below `headers`: while two of them do not
+  /// braid, the higher steps back to its parent, or at one height both
+  /// do, `keep`'s excepted.
+  ///
+  /// # Errors
+  ///
+  /// A parent `parent` does not find, or headers that are no cut whatever
+  /// their heights.
+  pub fn braid<E: From<CutError>>(
+    versions: &Versions,
+    mut headers: BTreeMap<ChainId, BlockHeader>,
+    keep: Option<ChainId>,
+    mut parent: impl FnMut(&BlockHeader) -> Result<BlockHeader, E>,
+  ) -> Result<Self, E> {
+    loop {
+      let (source, target) = match Self::new(versions, headers.clone()) {
+        Ok(cut) => return Ok(cut),
+        Err(CutError::InvalidPair { source, target }) => (source, target),
+        Err(e) => return Err(e.into()),
+      };
+      let find = |hash: BlockHash| {
+        headers
+          .iter()
+          .find(|(_, h)| h.hash() == hash)
+          .map(|(c, h)| (*c, h.height()))
+      };
+      let (Some(a), Some(b)) = (find(source), find(target)) else {
+        return Err(CutError::InvalidPair { source, target }.into());
+      };
+      let back: Vec<ChainId> = match a.1.cmp(&b.1) {
+        Ordering::Greater => vec![a.0],
+        Ordering::Less => vec![b.0],
+        Ordering::Equal => [a.0, b.0].into_iter().filter(|c| Some(*c) != keep).collect(),
+      };
+      if back.is_empty() {
+        return Err(CutError::InvalidPair { source, target }.into());
+      }
+      for c in back {
+        if let Some(h) = headers.get(&c) {
+          let p = parent(h)?;
+          headers.insert(c, p);
+        }
+      }
+    }
+  }
+
   /// The genesis cut: every chain of the first graph at its genesis.
   ///
   /// # Errors

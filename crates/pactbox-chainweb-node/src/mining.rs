@@ -1367,7 +1367,7 @@ impl Coordinator {
     let store = self.node.store();
     let stored = match payload {
       MinedPayload::Pact { payload, .. } => store.insert_payload(payload),
-      MinedPayload::Minimal { payload, .. } => store.insert_minimal_payload(payload),
+      MinedPayload::Minimal { payload, .. } => store.insert_minimal_candidate(payload),
       MinedPayload::Evm { hash, rlp, .. } => store.insert_evm_candidate(hash, rlp),
     }
     .and_then(|()| store.insert_header(header));

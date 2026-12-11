@@ -3,7 +3,7 @@
 //! entries (`type: evm`, `engineUri`, `engineJwtSecret`, `minerAddress`),
 //! matching `bad4d1ae`'s schema and masking rules.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::str::FromStr;
 
@@ -37,6 +37,19 @@ impl PayloadProvidersConfig {
       evm: self.evm.clone(),
       engines: BTreeMap::new(),
     }
+  }
+
+  /// The EVM chains whose engine fetches block bodies from its own peers:
+  /// an external engine, as upstream relies on, or embedded reth with
+  /// devp2p.
+  #[must_use]
+  pub fn evm_backfill(&self) -> BTreeSet<ChainId> {
+    self
+      .evm
+      .iter()
+      .filter(|(_, c)| c.engine_uri.is_some() || c.devp2p_port.is_some())
+      .map(|(c, _)| *c)
+      .collect()
   }
 
   /// Checks every configured provider against `version`'s chain provider map.

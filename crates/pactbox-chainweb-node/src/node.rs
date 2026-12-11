@@ -19,7 +19,7 @@ use std::time::Instant;
 use pactbox_api::{Command, CommandResult, LocalOptions};
 use pactbox_chainweb_evm::{EvmPayload, EvmProvider, EvmProviderConfig, XEventId};
 use pactbox_chainweb_genesis::{genesis_payload, genesis_payload_hash};
-use pactbox_chainweb_header::{BlockHash, BlockHeader, Cut, genesis_header};
+use pactbox_chainweb_header::{BlockHash, BlockHeader, Cut, CutError, Versions, genesis_header};
 use pactbox_chainweb_mempool::{
   HighwaterMark, Limits, LookupResult, PendingTransactions, Rejected, Transaction, Unreadable, badlisted_result,
 };
@@ -28,7 +28,9 @@ use pactbox_chainweb_pact::{
   executes, set_legacy_natives, with_block_metadata, within,
 };
 use pactbox_chainweb_payload::{BlockOutputs, BlockPayload, MinimalPayload, PayloadHash};
-use pactbox_chainweb_provider::{ForkInfo, MinimalProvider, NewBlockCtx, PayloadProvider, SyncState};
+use pactbox_chainweb_provider::{
+  ConsensusState, Fault, ForkInfo, MinimalProvider, NewBlockCtx, PayloadProvider, SyncState,
+};
 use pactbox_chainweb_rest::{EventProofError, Internal};
 use pactbox_chainweb_spv::{OutputProof, ProofError, ProofSource, output_proof};
 use pactbox_chainweb_store::{Compacted, ImportError, Imported, Retention, Snapshot, Store, StoreError};
@@ -36,9 +38,9 @@ use pactbox_chainweb_sync::BlockSource;
 use pactbox_chainweb_version::{ChainId, ChainwebVersion, Fork, ProviderKind};
 use pactbox_crypto::PactHash;
 
-use crate::fork::fork_info;
+use crate::fork::{fork_from, fork_info};
 use crate::metrics::{Metrics, Scrape};
-use crate::provider::{ChainProvider, EvmPayloads, MinimalPayloads, Other, PayloadProviders};
+use crate::provider::{ChainProvider, EvmChain, EvmPayloads, MinimalPayloads, Other, PayloadProviders};
 use crate::worker::{ChainWorker, WorkerConfig};
 
 /// The node's clock, in microseconds since the POSIX epoch.
@@ -85,6 +87,18 @@ pub enum NodeError {
     header: Box<BlockHeader>,
     error: String,
   },
+  /// A block whose payload is missing, or not the one its header commits
+  /// to. Nothing is refused: another copy of the payload may be valid.
+  Unavailable {
+    header: Box<BlockHeader>,
+    error: String,
+  },
+  /// A chain's provider, its engine or its store failed, which proves
+  /// nothing about the blocks; the sync can be tried again.
+  Provider {
+    chain: ChainId,
+    error: String,
+  },
 }
 
 impl fmt::Display for NodeError {
@@ -118,6 +132,14 @@ impl fmt::Display for NodeError {
         header.height(),
         header.hash()
       ),
+      Self::Unavailable { header, error } => write!(
+        f,
+        "chain {} block {} ({}): no valid copy of its payload yet: {error}",
+        header.chain(),
+        header.height(),
+        header.hash()
+      ),
+      Self::Provider { chain, error } => write!(f, "chain {chain}'s provider: {error}"),
     }
   }
 }
@@ -194,6 +216,7 @@ impl Default for NodeConfig {
 pub struct Node {
   store: Store,
   version: ChainwebVersion,
+  versions: Versions,
   chains: RwLock<BTreeMap<ChainId, ChainWorker>>,
   worker_config: WorkerConfig,
   payload_providers: PayloadProviders,
@@ -239,6 +262,7 @@ impl Node {
     let current = RwLock::new(store.cut()?);
     let node = Self {
       store,
+      versions: Versions::new(vec![version.clone()]),
       version,
       chains: RwLock::new(BTreeMap::new()),
       worker_config,
@@ -642,6 +666,11 @@ impl Node {
   /// payload checked by the chain's provider, Chainweb validating a
   /// header's payload on its own before the cut moves, and the branch
   /// moved over the blocks accepted; with no provider, the branch alone.
+  ///
+  /// Only a block the provider proves invalid is refused, and only that
+  /// block. A fork that leaves the branch replaces it whole or not at all,
+  /// so a failed one leaves the chain, and its provider, on the branch it
+  /// held; one that extends the branch keeps the blocks before a failure.
   fn sync_other(&self, other: &Other, fork: &ForkInfo, refused: &BTreeSet<BlockHash>) -> Result<Advanced, NodeError> {
     let hashes = fork.block_hashes();
     if let Some(bad) = hashes.iter().find(|h| refused.contains(*h)) {
@@ -665,47 +694,18 @@ impl Node {
           .ok_or_else(|| NodeError::Missing(format!("header {hash}")))
       })
       .collect::<Result<Vec<_>, _>>()?;
-    let mut failed = None;
-    let mut accepted = headers.len();
-    match other {
-      Other::Minimal(provider) => {
-        let mut provider = provider.lock().unwrap_or_else(PoisonError::into_inner);
-        for (i, (ctx, header)) in fork.trace.iter().zip(&headers).enumerate() {
-          if let Err(e) = provider.accept(ctx) {
-            failed = Some(NodeError::Invalid {
-              header: Box::new(header.clone()),
-              error: e.to_string(),
-            });
-            accepted = i;
-            break;
-          }
-        }
-        if let (None, Some(next)) = (&failed, fork.new_block) {
-          provider.offer(&fork.target.latest, next);
-        }
-      },
-      Other::Evm(provider) => {
-        let mut evm_fork = fork.clone();
-        for ctx in &mut evm_fork.trace {
-          if ctx.payload.data.is_none()
-            && let Some(bytes) = self.store.evm_candidate(&ctx.payload.hash)?
-          {
-            ctx.payload.data = Some(bytes);
-          }
-        }
-        let mut provider = provider.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Err(e) = provider.sync_to(&evm_fork) {
-          let bad = headers.last().unwrap_or(&base).clone();
-          failed = Some(NodeError::Invalid {
-            header: Box::new(bad),
-            error: e.to_string(),
-          });
-          accepted = 0;
-        }
-      },
-      Other::Disabled => {},
-    }
-    let left = self.store.replace_synced(chain, base.height(), &headers[..accepted])?;
+    let extends = base.hash() == tip.hash();
+    let (accepted, failed) = match other {
+      Other::Minimal(provider) => self.sync_minimal(provider, fork, &headers),
+      Other::Evm(provider) => self.sync_evm(provider, fork, &headers, &tip, extends),
+      Other::Disabled => (headers.len(), None),
+    };
+    let accepted = if failed.is_some() && !extends { 0 } else { accepted };
+    let left = if failed.is_none() || accepted > 0 {
+      self.store.replace_synced(chain, base.height(), &headers[..accepted])?
+    } else {
+      Vec::new()
+    };
     match failed {
       None => Ok(Advanced {
         executed: headers.len() as u64,
@@ -718,6 +718,155 @@ impl Node {
         }
         Err(e)
       },
+    }
+  }
+
+  /// Runs `fork` through a Minimal provider, a block at a time; how many
+  /// blocks it accepted, and why it stopped short.
+  fn sync_minimal(
+    &self,
+    provider: &Mutex<MinimalProvider<MinimalPayloads>>,
+    fork: &ForkInfo,
+    headers: &[BlockHeader],
+  ) -> (usize, Option<NodeError>) {
+    let mut provider = provider.lock().unwrap_or_else(PoisonError::into_inner);
+    for (i, (ctx, header)) in fork.trace.iter().zip(headers).enumerate() {
+      let mut ctx = ctx.clone();
+      if ctx.payload.data.is_none() {
+        match self.store.minimal_candidate(&ctx.payload.hash) {
+          Ok(candidate) => ctx.payload.data = candidate.map(|p| p.encode()),
+          Err(e) => {
+            return (
+              i,
+              Some(NodeError::Provider {
+                chain: header.chain(),
+                error: e.to_string(),
+              }),
+            );
+          },
+        }
+      }
+      if let Err(e) = provider.accept(&ctx) {
+        return (
+          i,
+          Some(failure(
+            e.fault_at(ctx.height()),
+            header.chain(),
+            headers,
+            e.to_string(),
+          )),
+        );
+      }
+    }
+    if let Some(next) = fork.new_block {
+      provider.offer(&fork.target.latest, next);
+    }
+    (headers.len(), None)
+  }
+
+  /// Runs `fork` through an EVM provider, which takes a fork whole; how
+  /// many blocks of it the provider then stands on, and why it stopped
+  /// short. On failure an extension keeps the blocks before the failing
+  /// one, and otherwise the provider goes back to `tip`.
+  fn sync_evm(
+    &self,
+    provider: &Mutex<EvmChain>,
+    fork: &ForkInfo,
+    headers: &[BlockHeader],
+    tip: &BlockHeader,
+    extends: bool,
+  ) -> (usize, Option<NodeError>) {
+    let chain = tip.chain();
+    let mut provider = provider.lock().unwrap_or_else(PoisonError::into_inner);
+    let synced = self.evm_sync(&mut provider, fork).and_then(|reached| {
+      if reached == fork.target {
+        Ok(())
+      } else {
+        self.evm_resolve(&mut provider, fork, reached)
+      }
+    });
+    let Err((fault, error)) = synced else {
+      return (headers.len(), None);
+    };
+    let failed = failure(fault, chain, headers, error);
+    let before = match fault {
+      Fault::Invalid { height } | Fault::Unavailable { height } => {
+        headers.iter().position(|h| h.height() == height).unwrap_or(0)
+      },
+      Fault::Provider => 0,
+    };
+    if extends && before > 0 {
+      let prefix = fork_info(&self.store, &self.version, &headers[before - 1], false)
+        .map_err(|e| (Fault::Provider, e.to_string()))
+        .and_then(|prefix| self.evm_sync(&mut provider, &prefix).map(|r| r == prefix.target));
+      match prefix {
+        Ok(true) => return (before, Some(failed)),
+        Ok(false) => {},
+        Err((_, e)) => tracing::warn!(target: "evm", "chain {chain}: syncing the blocks before a failed one: {e}"),
+      }
+    }
+    if provider.state().latest.hash != tip.hash() {
+      let back = fork_info(&self.store, &self.version, tip, false)
+        .map_err(|e| (Fault::Provider, e.to_string()))
+        .and_then(|back| self.evm_sync(&mut provider, &back));
+      if let Err((_, e)) = back {
+        tracing::warn!(target: "evm", "chain {chain}: taking the provider back to the branch: {e}");
+      }
+    }
+    (0, Some(failed))
+  }
+
+  /// [`PayloadProvider::sync_to`] with each block's payload candidate
+  /// handed along with it.
+  fn evm_sync(&self, provider: &mut EvmChain, fork: &ForkInfo) -> Result<ConsensusState, (Fault, String)> {
+    let mut fork = fork.clone();
+    for ctx in &mut fork.trace {
+      if ctx.payload.data.is_none() {
+        ctx.payload.data = self
+          .store
+          .evm_candidate(&ctx.payload.hash)
+          .map_err(|e| (Fault::Provider, e.to_string()))?;
+      }
+    }
+    provider.sync_to(&fork).map_err(|e| (e.fault, e.error.to_string()))
+  }
+
+  /// The provider stopped at `reached` rather than `fork`'s target, as one
+  /// whose state is not the branch's does: the fork again from where it
+  /// stands, as Chainweb resolves a fork against a provider's state.
+  fn evm_resolve(
+    &self,
+    provider: &mut EvmChain,
+    fork: &ForkInfo,
+    reached: ConsensusState,
+  ) -> Result<(), (Fault, String)> {
+    let header = |hash: &BlockHash| -> Result<BlockHeader, (Fault, String)> {
+      self
+        .store
+        .header(hash)
+        .map_err(|e| (Fault::Provider, e.to_string()))?
+        .ok_or_else(|| {
+          (
+            Fault::Provider,
+            format!("the provider stands at {hash}, a block the store does not have"),
+          )
+        })
+    };
+    let at = header(&reached.latest.hash)?;
+    let target = header(&fork.target.latest.hash)?;
+    let again = fork_from(&self.store, &self.version, &at, &target, fork.new_block.is_some())
+      .map_err(|e| (Fault::Provider, e.to_string()))?;
+    let reached = self.evm_sync(provider, &again)?;
+    if reached == fork.target {
+      Ok(())
+    } else {
+      Err((
+        Fault::Provider,
+        format!(
+          "the provider stays at block {} ({}) short of {} ({})",
+          reached.latest.height, reached.latest.hash, fork.target.latest.height, fork.target.latest.hash
+        ),
+      ))
     }
   }
 
@@ -766,10 +915,9 @@ impl Node {
           false
         } else {
           let fork = fork_info(&self.store, &self.version, parent, true)?;
-          provider.sync_to(&fork).map_err(|e| NodeError::Invalid {
-            header: Box::new(parent.clone()),
-            error: e.to_string(),
-          })?;
+          self
+            .evm_sync(&mut provider, &fork)
+            .map_err(|(_, error)| NodeError::Provider { chain, error })?;
           true
         };
         let already_built = started
@@ -779,8 +927,8 @@ impl Node {
         let np = if already_built {
           provider.latest_payload()
         } else {
-          provider.refresh_payload().map_err(|e| NodeError::Invalid {
-            header: Box::new(parent.clone()),
+          provider.refresh_payload().map_err(|e| NodeError::Provider {
+            chain,
             error: e.to_string(),
           })?
         };
@@ -810,12 +958,34 @@ impl Node {
     self.current.read().unwrap_or_else(PoisonError::into_inner).clone()
   }
 
-  /// Makes the branches' heads the node's cut.
+  /// Makes the branches' heads the node's cut. Where a chain stopped short
+  /// of the cut the others reached, the heads need not braid, and the cut
+  /// is the highest one below them that does: a cut the node serves and
+  /// mines on must be one.
   fn make_current(&self) {
-    match self.store.cut() {
-      Ok(heads) => *self.current.write().unwrap_or_else(PoisonError::into_inner) = heads,
-      Err(e) => tracing::warn!(target: "cut", "the branches' heads: {e}"),
-    }
+    let heads = match self.store.cut() {
+      Ok(heads) => heads,
+      Err(e) => {
+        tracing::warn!(target: "cut", "the branches' heads: {e}");
+        return;
+      },
+    };
+    let braided = Cut::braid(&self.versions, heads.clone(), None, |h| {
+      self
+        .store
+        .header(&h.parent())
+        .ok()
+        .flatten()
+        .ok_or(CutError::MissingAncestor {
+          chain: h.chain(),
+          hash: h.parent(),
+        })
+    });
+    let current = match braided {
+      Ok(cut) => cut.headers().clone(),
+      Err(_) => heads,
+    };
+    *self.current.write().unwrap_or_else(PoisonError::into_inner) = current;
   }
 
   /// The chain's head, whose state its Pact service reads.
@@ -1285,3 +1455,19 @@ impl From<StoreError> for Submission {
 
 /// Headers per page when importing a chain's history for SPV.
 const PAGE: usize = 500;
+
+/// The error a provider's `fault` makes of a sync over `headers`.
+fn failure(fault: Fault, chain: ChainId, headers: &[BlockHeader], error: String) -> NodeError {
+  let at = |height: u64| headers.iter().find(|h| h.height() == height).cloned().map(Box::new);
+  match fault {
+    Fault::Invalid { height } => match at(height) {
+      Some(header) => NodeError::Invalid { header, error },
+      None => NodeError::Provider { chain, error },
+    },
+    Fault::Unavailable { height } => match at(height) {
+      Some(header) => NodeError::Unavailable { header, error },
+      None => NodeError::Provider { chain, error },
+    },
+    Fault::Provider => NodeError::Provider { chain, error },
+  }
+}

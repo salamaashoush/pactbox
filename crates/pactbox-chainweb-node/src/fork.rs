@@ -41,24 +41,11 @@ pub(crate) fn fork_info(
     if store.on_branch(chain, at.height())?.map(|h| h.hash()) == Some(at.hash()) {
       break at;
     }
-    let parent = store
-      .header(&at.parent())?
-      .ok_or_else(|| NodeError::Missing(format!("header {}", at.parent())))?;
+    let parent = parent_of(store, &at)?;
     new.push(at);
     at = parent;
   };
   new.reverse();
-  let mut trace = Vec::with_capacity(new.len());
-  let mut parent = &fork;
-  for header in &new {
-    trace.push(EvaluationCtx::of(
-      parent,
-      header,
-      reward(version, header.height()),
-      None,
-    ));
-    parent = header;
-  }
   let first = store.branch_start(chain)?.unwrap_or(0);
   let ancestor = |height: u64| -> Result<SyncState, NodeError> {
     if let Some(h) = new.iter().find(|h| h.height() == height) {
@@ -70,10 +57,86 @@ pub(crate) fn fork_info(
       .map(|h| SyncState::of(&h))
       .ok_or_else(|| NodeError::Missing(format!("chain {chain}'s block at {height}")))
   };
+  fork_over(version, &fork, &new, target, new_block, ancestor)
+}
+
+/// The fork bringing a chain from `from`, wherever it stands, to `target`:
+/// the blocks above the last block the two share. For a provider whose
+/// state is not the store's branch.
+///
+/// # Errors
+///
+/// A header between `from` or `target` and the block they share that the
+/// store does not have, or storage failing.
+pub(crate) fn fork_from(
+  store: &Store,
+  version: &ChainwebVersion,
+  from: &BlockHeader,
+  target: &BlockHeader,
+  new_block: bool,
+) -> Result<ForkInfo, NodeError> {
+  let (mut a, mut b) = (from.clone(), target.clone());
+  let mut new = Vec::new();
+  while a.hash() != b.hash() {
+    match a.height().cmp(&b.height()) {
+      std::cmp::Ordering::Greater => a = parent_of(store, &a)?,
+      std::cmp::Ordering::Less => {
+        let parent = parent_of(store, &b)?;
+        new.push(b);
+        b = parent;
+      },
+      std::cmp::Ordering::Equal => {
+        let parent = parent_of(store, &b)?;
+        new.push(b);
+        b = parent;
+        a = parent_of(store, &a)?;
+      },
+    }
+  }
+  new.reverse();
+  let first = store.branch_start(target.chain())?.unwrap_or(0);
+  let ancestor = |height: u64| -> Result<SyncState, NodeError> {
+    let mut h = target.clone();
+    while h.height() > height.max(first) {
+      h = parent_of(store, &h)?;
+    }
+    Ok(SyncState::of(&h))
+  };
+  fork_over(version, &a, &new, target, new_block, ancestor)
+}
+
+fn parent_of(store: &Store, header: &BlockHeader) -> Result<BlockHeader, NodeError> {
+  store
+    .header(&header.parent())?
+    .ok_or_else(|| NodeError::Missing(format!("header {}", header.parent())))
+}
+
+/// The fork over `new`, ascending from the block after `base` to `target`,
+/// with the target's safe and final blocks found by `ancestor`.
+fn fork_over(
+  version: &ChainwebVersion,
+  base: &BlockHeader,
+  new: &[BlockHeader],
+  target: &BlockHeader,
+  new_block: bool,
+  ancestor: impl Fn(u64) -> Result<SyncState, NodeError>,
+) -> Result<ForkInfo, NodeError> {
+  let chain = target.chain();
+  let mut trace = Vec::with_capacity(new.len());
+  let mut parent = base;
+  for header in new {
+    trace.push(EvaluationCtx::of(
+      parent,
+      header,
+      reward(version, header.height()),
+      None,
+    ));
+    parent = header;
+  }
   let latest = target.height();
   Ok(ForkInfo {
     trace,
-    base_payload: fork.payload_hash(),
+    base_payload: base.payload_hash(),
     target: ConsensusState {
       latest: SyncState::of(target),
       safe: ancestor(safe_height(version, chain, latest))?,

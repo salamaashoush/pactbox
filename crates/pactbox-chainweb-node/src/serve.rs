@@ -33,6 +33,12 @@ pub struct Failure {
   pub refused: Option<BlockHash>,
   /// Where the refused block's outputs first differ from its payload's.
   pub difference: Option<Difference>,
+  /// The block whose payload the chain lacks a valid copy of, to fetch
+  /// again.
+  pub unavailable: Option<BlockHash>,
+  /// Whether the chain failed for a reason that proves nothing about its
+  /// blocks, so the same cut is worth bringing it to again.
+  pub retry: bool,
   pub message: String,
 }
 
@@ -51,6 +57,14 @@ impl Failure {
         } => *first,
         _ => None,
       },
+      unavailable: match e {
+        NodeError::Unavailable { header, .. } => Some(header.hash()),
+        _ => None,
+      },
+      retry: matches!(
+        e,
+        NodeError::Unavailable { .. } | NodeError::Provider { .. } | NodeError::Store(_)
+      ),
       message: e.to_string(),
     }
   }

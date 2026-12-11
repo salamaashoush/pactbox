@@ -245,9 +245,12 @@ impl EvmStore for EvmPayloads {
   }
 }
 
+/// An EVM chain's provider on this node.
+pub(crate) type EvmChain = EvmProvider<Arc<dyn ExecutionEngine>, EvmPayloads>;
+
 /// A chain Pact does not run.
 pub(crate) enum Other {
   Minimal(Box<Mutex<MinimalProvider<MinimalPayloads>>>),
-  Evm(Box<Mutex<EvmProvider<Arc<dyn ExecutionEngine>, EvmPayloads>>>),
+  Evm(Box<Mutex<EvmChain>>),
   Disabled,
 }
