@@ -4,13 +4,17 @@ use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use alloy_primitives::{B256, Bytes};
 use alloy_rpc_types_engine::{
   ExecutionPayloadEnvelopeV4, ExecutionPayloadV3, ForkchoiceState, ForkchoiceUpdated, PayloadAttributes, PayloadId,
   PayloadStatus,
 };
-use pactbox_chainweb_evm::{BlockNumberOrTag, EngineError, EvmHeader, ExecutionEngine, RpcLog, chain_spec};
+use pactbox_chainweb_evm::{
+  BlockNumberOrTag, ETH_TIMEOUT, EngineError, EvmHeader, ExecutionEngine, FCU_TIMEOUT, GET_PAYLOAD_TIMEOUT,
+  NEW_PAYLOAD_TIMEOUT, RpcLog, chain_spec,
+};
 use pactbox_chainweb_version::{ChainId, ChainwebVersion};
 use reth_db::{ClientVersion, init_db, mdbx::DatabaseArguments};
 use reth_ethereum::{
@@ -302,14 +306,22 @@ impl EmbeddedReth {
     })
   }
 
-  fn block_on<F, T>(&self, fut: F) -> T
+  /// Runs `fut` on the shared runtime for at most `limit`, the budget the
+  /// HTTP client gives the same call, so a stalled engine cannot hold the
+  /// provider's lock.
+  fn block_on<F, T>(&self, limit: Duration, method: &str, fut: F) -> Result<T, EngineError>
   where
-    F: std::future::Future<Output = T>,
+    F: std::future::Future<Output = Result<T, EngineError>>,
   {
+    let bounded = async {
+      tokio::time::timeout(limit, fut)
+        .await
+        .map_err(|_| EngineError::Transport(format!("{method} timed out after {limit:?}")))?
+    };
     if tokio::runtime::Handle::try_current().is_ok() {
-      tokio::task::block_in_place(|| self.runtime.tokio_handle.block_on(fut))
+      tokio::task::block_in_place(|| self.runtime.tokio_handle.block_on(bounded))
     } else {
-      self.runtime.tokio_handle.block_on(fut)
+      self.runtime.tokio_handle.block_on(bounded)
     }
   }
 }
@@ -320,7 +332,7 @@ impl ExecutionEngine for EmbeddedReth {
   }
 
   fn block_by_number(&self, block: BlockNumberOrTag) -> Result<Option<EvmHeader>, EngineError> {
-    self.block_on(self.eth.block_by_number(block))
+    self.block_on(ETH_TIMEOUT, "eth_getBlockByNumber", self.eth.block_by_number(block))
   }
 
   fn syncing(&self) -> Result<bool, EngineError> {
@@ -328,7 +340,7 @@ impl ExecutionEngine for EmbeddedReth {
   }
 
   fn logs(&self, block_number: u64) -> Result<Vec<RpcLog>, EngineError> {
-    self.block_on(self.eth.logs(block_number))
+    self.block_on(ETH_TIMEOUT, "eth_getLogs", self.eth.logs(block_number))
   }
 
   fn forkchoice_updated_v3(
@@ -336,7 +348,11 @@ impl ExecutionEngine for EmbeddedReth {
     state: ForkchoiceState,
     attributes: Option<PayloadAttributes>,
   ) -> Result<ForkchoiceUpdated, EngineError> {
-    self.block_on(self.engine.forkchoice_updated_v3(state, attributes))
+    self.block_on(
+      FCU_TIMEOUT,
+      "engine_forkchoiceUpdatedV3",
+      self.engine.forkchoice_updated_v3(state, attributes),
+    )
   }
 
   fn new_payload_v4(
@@ -347,6 +363,8 @@ impl ExecutionEngine for EmbeddedReth {
     execution_requests: Vec<Bytes>,
   ) -> Result<PayloadStatus, EngineError> {
     self.block_on(
+      NEW_PAYLOAD_TIMEOUT,
+      "engine_newPayloadV4",
       self
         .engine
         .new_payload_v4(payload, versioned_hashes, parent_beacon_block_root, execution_requests),
@@ -354,7 +372,11 @@ impl ExecutionEngine for EmbeddedReth {
   }
 
   fn get_payload_v4(&self, id: PayloadId) -> Result<ExecutionPayloadEnvelopeV4, EngineError> {
-    self.block_on(self.engine.get_payload_v4(id))
+    self.block_on(
+      GET_PAYLOAD_TIMEOUT,
+      "engine_getPayloadV4",
+      self.engine.get_payload_v4(id),
+    )
   }
 }
 

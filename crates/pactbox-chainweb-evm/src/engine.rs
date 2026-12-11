@@ -3,6 +3,7 @@
 //! (`engine-client` feature).
 
 use std::fmt;
+use std::time::Duration;
 
 use alloy_primitives::{Address, B256, Bytes};
 use alloy_rpc_types_engine::{
@@ -12,6 +13,13 @@ use alloy_rpc_types_engine::{
 use pactbox_crypto::{decode_base16, encode_base16, encode_base64url, hmac_sha256};
 
 use crate::header::EvmHeader;
+
+/// How long one Engine API call may take, as upstream bounds each
+/// (`EngineAPI.hs`), whichever engine answers it.
+pub const FCU_TIMEOUT: Duration = Duration::from_secs(8);
+pub const NEW_PAYLOAD_TIMEOUT: Duration = Duration::from_secs(8);
+pub const GET_PAYLOAD_TIMEOUT: Duration = Duration::from_secs(1);
+pub const ETH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Block tag or number for `eth_getBlockByNumber`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,14 +314,11 @@ mod http {
   use serde::de::DeserializeOwned;
   use serde_json::{Value, json};
 
-  use super::{BlockNumberOrTag, EngineError, ExecutionEngine, JwtSecret, RpcLog};
+  use super::{
+    BlockNumberOrTag, ETH_TIMEOUT, EngineError, ExecutionEngine, FCU_TIMEOUT, GET_PAYLOAD_TIMEOUT, JwtSecret,
+    NEW_PAYLOAD_TIMEOUT, RpcLog,
+  };
   use crate::header::EvmHeader;
-
-  /// Upstream per-method HTTP timeouts (`EngineAPI.hs`).
-  const FCU_TIMEOUT: Duration = Duration::from_secs(8);
-  const NEW_PAYLOAD_TIMEOUT: Duration = Duration::from_secs(8);
-  const GET_PAYLOAD_TIMEOUT: Duration = Duration::from_secs(1);
-  const ETH_TIMEOUT: Duration = Duration::from_secs(30);
 
   #[derive(Deserialize)]
   struct RpcEnvelope {

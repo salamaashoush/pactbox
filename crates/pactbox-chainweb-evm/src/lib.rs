@@ -31,7 +31,10 @@ pub use alloy_rpc_types_engine::{
 pub use attributes::{beacon_block_root, evm_timestamp, payload_attributes, reward_withdrawal};
 #[cfg(feature = "engine-client")]
 pub use engine::HttpEngineClient;
-pub use engine::{BlockNumberOrTag, EngineError, ExecutionEngine, JwtSecret, RpcLog};
+pub use engine::{
+  BlockNumberOrTag, ETH_TIMEOUT, EngineError, ExecutionEngine, FCU_TIMEOUT, GET_PAYLOAD_TIMEOUT, JwtSecret,
+  NEW_PAYLOAD_TIMEOUT, RpcLog,
+};
 pub use genesis::{
   CHAIN_ID_CONTRACT, CREATE2_FACTORY_CONTRACT, EIP2935_CONTRACT, EIP4788_CONTRACT, EVM_GAS_LIMIT,
   EVM_GENESIS_TIMESTAMP, SHA512_256_PRECOMPILE_ADDRESS, XCHAN_REDEEM_CONTRACT, chain_spec, sha512_256_precompile_gas,
