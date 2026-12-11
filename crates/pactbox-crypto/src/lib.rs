@@ -42,7 +42,7 @@ pub use secp256k1::{Secp256k1Error, secp256k1_decompress, secp256k1_recover, sec
 pub use sha512t::{hmac_sha256, sha256, sha512_256};
 pub use slh_dsa::{
   BLAKE2B_256_OID, BLAKE2B_512_OID, CHAINWEB_CONTEXT, SlhDsa, SlhDsaError, SlhDsaKeypair, SlhDsaRandomness,
-  is_slh_dsa_key_format, verify_chainweb_slh_dsa,
+  SlhDsaSecretKeyError, is_slh_dsa_key_format, verify_chainweb_slh_dsa,
 };
 #[cfg(feature = "webauthn-p384-p521")]
 pub use webauthn::sign_webauthn_ecdsa;

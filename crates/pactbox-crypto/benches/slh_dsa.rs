@@ -1,8 +1,9 @@
-//! SLH-DSA key generation, signing and verification per parameter set,
-//! signing on one thread and on every core.
+//! SLH-DSA key generation, reading a secret key (its root checked),
+//! signing and verification per parameter set, signing on one thread and
+//! on every core.
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use pactbox_crypto::{PactHash, SlhDsa, SlhDsaRandomness, verify_chainweb_slh_dsa};
+use pactbox_crypto::{PactHash, SlhDsa, SlhDsaKeypair, SlhDsaRandomness, verify_chainweb_slh_dsa};
 
 fn slh_dsa(c: &mut Criterion) {
   let hash = PactHash::of(b"a command");
@@ -17,6 +18,9 @@ fn slh_dsa(c: &mut Criterion) {
       b.iter(|| scheme.keypair_from_seeds(&seeds, all));
     });
     let key = scheme.keypair_from_seeds(&seeds, all);
+    group.bench_function("from_secret_key", |b| {
+      b.iter(|| SlhDsaKeypair::from_secret_key(scheme, key.secret_key()));
+    });
     let msg: [&[u8]; 1] = [hash.as_bytes()];
     for (label, threads) in [("sign 1 thread", 1), ("sign all threads", all)] {
       group.bench_function(label, |b| {

@@ -81,12 +81,13 @@ impl SigningKey {
 
   /// A key of `scheme` from its secret in hex: an Ed25519 seed (32 bytes),
   /// an Ed448 seed (57 bytes), or FIPS 205's secret key encoding (`4n` bytes)
-  /// for SLH-DSA.
+  /// for SLH-DSA, whose `PK.root` is checked against its seeds.
   ///
   /// # Errors
   ///
-  /// Text that is not hex of the scheme's secret length, or WebAuthn, whose
-  /// keys live in an authenticator.
+  /// Text that is not hex of the scheme's secret length, an SLH-DSA secret
+  /// whose `PK.root` is not its seeds', or WebAuthn, whose keys live in an
+  /// authenticator.
   pub fn from_secret_hex(scheme: Scheme, hex: &str) -> Result<Self, String> {
     let bytes = Zeroizing::new(decode_base16(hex.trim().as_bytes()).map_err(|_| secret_length(scheme))?);
     match scheme {
@@ -99,9 +100,11 @@ impl SigningKey {
         Ok(Self::ed448(secret))
       },
       #[cfg(feature = "slh-dsa-signing")]
-      Scheme::SlhDsa(params) => pactbox_crypto::SlhDsaKeypair::from_secret_key(params, &bytes)
-        .map(Self::SlhDsa)
-        .ok_or_else(|| secret_length(scheme)),
+      Scheme::SlhDsa(params) => match pactbox_crypto::SlhDsaKeypair::from_secret_key(params, &bytes) {
+        Ok(key) => Ok(Self::SlhDsa(key)),
+        Err(pactbox_crypto::SlhDsaSecretKeyError::Length) => Err(secret_length(scheme)),
+        Err(pactbox_crypto::SlhDsaSecretKeyError::Root) => Err(wrong_root(params)),
+      },
       #[cfg(not(feature = "slh-dsa-signing"))]
       Scheme::SlhDsa(params) => Err(no_slh_dsa_signing(params)),
       Scheme::WebAuthn => Err(webauthn_refused()),
@@ -345,6 +348,16 @@ fn secret_length(scheme: Scheme) -> String {
   }
 }
 
+#[cfg(feature = "slh-dsa-signing")]
+fn wrong_root(params: SlhDsa) -> String {
+  format!(
+    "this {} secret key's PK.root is not the root its SK.seed and PK.seed make: \
+     it would sign nothing that verifies, so the key is corrupt or not an {} key",
+    params.name(),
+    params.name()
+  )
+}
+
 /// Why a build without SLH-DSA signing has no key of `params`.
 #[cfg(not(feature = "slh-dsa-signing"))]
 fn no_slh_dsa_signing(params: SlhDsa) -> String {
@@ -399,6 +412,25 @@ mod tests {
         Scheme::Ed25519 => assert_eq!(key.account(), format!("k:{}", key.public_hex())),
         _ => assert_eq!(key.account(), format!("q:{}", key.public_hex())),
       }
+    }
+  }
+
+  #[cfg(feature = "slh-dsa-signing")]
+  #[test]
+  fn slh_dsa_secrets_whose_root_is_not_their_seeds_are_refused() {
+    for key in slh_dsa_keys() {
+      let mut hex = key.secret_hex().to_string();
+      let last = if hex.ends_with('0') { "1" } else { "0" };
+      hex.replace_range(hex.len() - 1.., last);
+      let err = SigningKey::from_secret_hex(key.scheme(), &hex).unwrap_err();
+      let name = key.scheme().name();
+      assert_eq!(
+        err,
+        format!(
+          "this {name} secret key's PK.root is not the root its SK.seed and PK.seed make: \
+           it would sign nothing that verifies, so the key is corrupt or not an {name} key"
+        )
+      );
     }
   }
 

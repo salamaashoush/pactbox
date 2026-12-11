@@ -362,6 +362,12 @@ answers with (`Invalid keyset format`,
   SLH-DSA; its signer, keyset key, `k:` or `q:` account and signature
   follow from it. Ed448 (RFC 8032) and SLH-DSA (FIPS 205) signatures are
   deterministic, needing no randomness. A key record seals every scheme.
+  An SLH-DSA secret read from text or a file has its `PK.root`
+  recomputed from `SK.seed` and `PK.seed` and is refused if it differs,
+  since such a key signs nothing that verifies (`from_secret_key`, a key
+  generation's work: about 1 ms on every core); a key record's is taken
+  as sealed (`from_authenticated_secret_key`), the seal authenticating it
+  with the record's public key.
 - A key that stands alone, without a scheme beside it, is written as a
   self-describing signer key (`Signer::for_keyset_key`): 64 hex digits
   for Ed25519, 114 hex digits for Ed448 (whose Pact keyset key is the

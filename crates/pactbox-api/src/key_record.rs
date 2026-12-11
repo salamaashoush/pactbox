@@ -253,7 +253,7 @@ impl KeyRecord {
     }
     #[cfg(feature = "slh-dsa-signing")]
     if let Scheme::SlhDsa(params) = self.scheme {
-      let key = pactbox_crypto::SlhDsaKeypair::from_secret_key(params, &secret)
+      let key = pactbox_crypto::SlhDsaKeypair::from_authenticated_secret_key(params, &secret)
         .ok_or_else(|| KeyRecordError::Format(format!("the sealed secret is not an {} secret key", params.name())))?;
       if key.public_key_hex() != self.public {
         return Err(KeyRecordError::Format(

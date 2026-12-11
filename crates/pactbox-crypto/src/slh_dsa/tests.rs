@@ -289,6 +289,41 @@ fn agrees_with_rustcrypto() {
 }
 
 #[test]
+fn secret_keys_from_outside_must_carry_their_seeds_root() {
+  for scheme in SlhDsa::ALL {
+    let n = scheme.n();
+    let key = scheme.keypair_from_seeds(&bytes(n as u64 + 9, 3 * n), 2);
+    let read = SlhDsaKeypair::from_secret_key(scheme, key.secret_key()).expect("its own root");
+    assert_eq!(read.secret_key(), key.secret_key());
+    let mut wrong = key.secret_key().to_vec();
+    wrong[4 * n - 1] ^= 1;
+    assert_eq!(
+      SlhDsaKeypair::from_secret_key(scheme, &wrong).err(),
+      Some(SlhDsaSecretKeyError::Root)
+    );
+    let mut other_seed = key.secret_key().to_vec();
+    other_seed[0] ^= 1;
+    assert_eq!(
+      SlhDsaKeypair::from_secret_key(scheme, &other_seed).err(),
+      Some(SlhDsaSecretKeyError::Root)
+    );
+    assert_eq!(
+      SlhDsaKeypair::from_secret_key(scheme, &wrong[1..]).err(),
+      Some(SlhDsaSecretKeyError::Length)
+    );
+    // Taken as written, a wrong root signs what no verifier accepts.
+    let trusted = SlhDsaKeypair::from_authenticated_secret_key(scheme, &wrong).expect("length");
+    let hash = PactHash::of(b"a command");
+    let sig = trusted.sign_chainweb_deterministic(&hash);
+    assert_eq!(
+      verify_chainweb_slh_dsa(scheme, trusted.public_key(), hash.as_bytes(), &sig),
+      Err(SlhDsaError::VerificationFailed)
+    );
+    assert!(SlhDsaKeypair::from_authenticated_secret_key(scheme, &wrong[1..]).is_none());
+  }
+}
+
+#[test]
 fn keys_have_fips_205_encodings_and_pact_texts() {
   for scheme in SlhDsa::ALL {
     let key = scheme.generate().expect("key");

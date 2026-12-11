@@ -167,17 +167,23 @@ impl SlhDsa {
       self.name(),
       3 * n
     );
-    let sha = Sha2::detect();
     let mut secret = Zeroizing::new([0u8; 128]);
     secret[..3 * n].copy_from_slice(seeds);
-    let (sk_seed, pk_seed) = (&seeds[..n], &seeds[2 * n..3 * n]);
-    let root: Vec<u8> = match self {
-      Self::Sha128s => fips205::pk_root::<16>(sha, &array(sk_seed), &array(pk_seed), threads).to_vec(),
-      Self::Sha192s => fips205::pk_root::<24>(sha, &array(sk_seed), &array(pk_seed), threads).to_vec(),
-      Self::Sha256s => fips205::pk_root::<32>(sha, &array(sk_seed), &array(pk_seed), threads).to_vec(),
-    };
-    secret[3 * n..4 * n].copy_from_slice(&root);
+    let mut root = [0u8; 32];
+    self.pk_root(&secret, threads, &mut root[..n]);
+    secret[3 * n..4 * n].copy_from_slice(&root[..n]);
     SlhDsaKeypair { scheme: self, secret }
+  }
+
+  /// The `PK.root` that `SK.seed` and `PK.seed`, read from a secret key
+  /// encoding, make, written to `out` (`n` bytes).
+  fn pk_root(self, secret: &[u8; 128], threads: usize, out: &mut [u8]) {
+    let sha = Sha2::detect();
+    match self {
+      Self::Sha128s => out.copy_from_slice(&fips205::pk_root::<16>(sha, part(secret, 0), part(secret, 2), threads)),
+      Self::Sha192s => out.copy_from_slice(&fips205::pk_root::<24>(sha, part(secret, 0), part(secret, 2), threads)),
+      Self::Sha256s => out.copy_from_slice(&fips205::pk_root::<32>(sha, part(secret, 0), part(secret, 2), threads)),
+    }
   }
 
   /// `slh_verify_internal(M, SIG, PK)` with `M` given in parts.
@@ -220,12 +226,39 @@ fn array<const N: usize>(bytes: &[u8]) -> [u8; N] {
   ::core::array::from_fn(|i| bytes[i])
 }
 
+/// The `i`th `N`-byte field of a secret key encoding (`SK.seed`, `SK.prf`,
+/// `PK.seed`, `PK.root`), borrowed rather than copied out.
+fn part<const N: usize>(secret: &[u8; 128], i: usize) -> &[u8; N] {
+  &secret.as_chunks::<N>().0[i]
+}
+
 /// The threads signing and key generation spread over: every core the
 /// operating system reports.
 fn available_threads() -> usize {
   static THREADS: OnceLock<usize> = OnceLock::new();
   *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, NonZeroUsize::get))
 }
+
+/// Why a secret key encoding was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlhDsaSecretKeyError {
+  /// Not `4n` bytes for the parameter set.
+  Length,
+  /// `PK.root` is not the root `SK.seed` and `PK.seed` make, so every
+  /// signature the key made would fail to verify.
+  Root,
+}
+
+impl fmt::Display for SlhDsaSecretKeyError {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(match self {
+      Self::Length => "the secret key is not 4n bytes for its parameter set",
+      Self::Root => "the secret key's PK.root is not the root its SK.seed and PK.seed make",
+    })
+  }
+}
+
+impl std::error::Error for SlhDsaSecretKeyError {}
 
 /// An SLH-DSA key pair, held as FIPS 205's secret key encoding.
 #[derive(Clone, PartialEq, Eq)]
@@ -245,10 +278,32 @@ impl fmt::Debug for SlhDsaKeypair {
 
 impl SlhDsaKeypair {
   /// A key pair from its secret key encoding, `SK.seed || SK.prf ||
-  /// PK.seed || PK.root`. The public half is taken as written: a key read
-  /// back from sealed storage is authenticated by the seal.
+  /// PK.seed || PK.root`, with `PK.root` recomputed from the seeds (a key
+  /// generation's work) and compared: a key whose root is wrong signs
+  /// nothing that verifies.
+  ///
+  /// # Errors
+  ///
+  /// A secret of the wrong length, or one whose `PK.root` is not its
+  /// seeds' root.
+  pub fn from_secret_key(scheme: SlhDsa, secret: &[u8]) -> Result<Self, SlhDsaSecretKeyError> {
+    let key = Self::from_authenticated_secret_key(scheme, secret).ok_or(SlhDsaSecretKeyError::Length)?;
+    let n = scheme.n();
+    let mut root = Zeroizing::new([0u8; 32]);
+    scheme.pk_root(&key.secret, available_threads(), &mut root[..n]);
+    if root[..n] == key.secret[3 * n..4 * n] {
+      Ok(key)
+    } else {
+      Err(SlhDsaSecretKeyError::Root)
+    }
+  }
+
+  /// A key pair from a secret key encoding whose `PK.root` the caller
+  /// vouches for, such as one a seal authenticated together with its
+  /// public key; `None` for the wrong length. Skips the key generation's
+  /// work [`Self::from_secret_key`] does.
   #[must_use]
-  pub fn from_secret_key(scheme: SlhDsa, secret: &[u8]) -> Option<Self> {
+  pub fn from_authenticated_secret_key(scheme: SlhDsa, secret: &[u8]) -> Option<Self> {
     if secret.len() != scheme.secret_key_len() {
       return None;
     }
