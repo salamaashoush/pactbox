@@ -169,6 +169,27 @@ fn acvp_signature_generation() {
   assert_eq!(cases, 18);
 }
 
+#[test]
+fn acvp_key_generation() {
+  let text = include_str!("../../tests/data/slh-dsa-acvp-keygen.txt");
+  let mut cases = 0;
+  for line in text.lines().filter(|l| l.starts_with("key ")) {
+    let f: Vec<&str> = line.split(' ').collect();
+    let scheme = SlhDsa::from_name(f[2]).expect("parameter set");
+    let seeds = [hex(f[3]), hex(f[4]), hex(f[5])].concat();
+    let (sk, pk) = (hex(f[6]), hex(f[7]));
+    for threads in [1, 4] {
+      let key = scheme.keypair_from_seeds(&seeds, threads);
+      assert_eq!(key.secret_key(), sk.as_slice(), "tcId {}", f[1]);
+      assert_eq!(key.public_key(), pk.as_slice(), "tcId {}", f[1]);
+    }
+    let read = SlhDsaKeypair::from_secret_key(scheme, &sk).expect("secret key");
+    assert_eq!(read.public_key(), pk.as_slice(), "tcId {}", f[1]);
+    cases += 1;
+  }
+  assert_eq!(cases, 30);
+}
+
 fn sign_with_rand(key: &SlhDsaKeypair, msg: &[&[u8]], rand: &[u8], threads: usize) -> Vec<u8> {
   let mut opt_rand = [0u8; 32];
   opt_rand[..rand.len()].copy_from_slice(rand);
@@ -286,6 +307,51 @@ fn agrees_with_rustcrypto() {
     case::<slh_dsa::Sha2_192s>(SlhDsa::Sha192s, seed);
     case::<slh_dsa::Sha2_256s>(SlhDsa::Sha256s, seed);
   }
+}
+
+/// KIP-0041's signatures against `RustCrypto`'s `slh-dsa`, which has no
+/// HashSLH-DSA of its own: the message FIPS 205's `hash_slh_sign` signs,
+/// `1 || 8 || CHAINWEB || OID || hash`, is built here from the OID's
+/// digits, ours must verify under theirs, and a deterministic signature
+/// must be theirs byte for byte.
+#[test]
+fn chainweb_signatures_agree_with_rustcrypto() {
+  fn case<P: slh_dsa::ParameterSet>(scheme: SlhDsa) {
+    // 1.3.6.1.4.1.1722.12.2.1.8, Blake2b-256.
+    let oid = [
+      0x06, 0x0b, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x8d, 0x3a, 0x0c, 0x02, 0x01, 0x08,
+    ];
+    let n = scheme.n();
+    let seeds = bytes(n as u64 * 7, 3 * n);
+    let ours = scheme.keypair_from_seeds(&seeds, 2);
+    let theirs = slh_dsa::SigningKey::<P>::slh_keygen_internal(&seeds[..n], &seeds[n..2 * n], &seeds[2 * n..]);
+    let vk = slh_dsa::VerifyingKey::<P>::try_from(ours.public_key()).expect("public key");
+    let hash = PactHash::of(b"a command");
+    let signed: [&[u8]; 4] = [&[1, 8], b"CHAINWEB", &oid, hash.as_bytes()];
+    let deterministic = ours.sign_chainweb_deterministic(&hash);
+    assert_eq!(
+      deterministic,
+      theirs.slh_sign_internal(&signed, None).to_bytes().as_slice(),
+      "{}",
+      scheme.name()
+    );
+    assert_eq!(
+      ours
+        .sign_chainweb(&hash, SlhDsaRandomness::Deterministic)
+        .expect("signature"),
+      deterministic
+    );
+    let hedged = ours.sign_chainweb(&hash, SlhDsaRandomness::Hedged).expect("signature");
+    assert_ne!(hedged, deterministic);
+    for sig in [deterministic, hedged] {
+      let sig = slh_dsa::Signature::<P>::try_from(sig.as_slice()).expect("length");
+      assert!(vk.slh_verify_internal(&signed, &sig).is_ok(), "{}", scheme.name());
+      assert!(vk.try_verify_with_context(hash.as_bytes(), b"CHAINWEB", &sig).is_err());
+    }
+  }
+  case::<slh_dsa::Sha2_128s>(SlhDsa::Sha128s);
+  case::<slh_dsa::Sha2_192s>(SlhDsa::Sha192s);
+  case::<slh_dsa::Sha2_256s>(SlhDsa::Sha256s);
 }
 
 #[test]
