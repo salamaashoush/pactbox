@@ -41,6 +41,14 @@ generated modules unchanged:
   The binary embeds the same payload hashes as this revision's
   `Testnet060Payload` and `Testnet061to19Payload`.
 
+`genesis/EvmDevelopment0Payload.json` and
+`genesis/EvmDevelopment1to19Payload.json` are that revision's own
+`Development0Payload` and `Development1to19Payload`, which its Pact
+provider runs at genesis on evm-development's chains 0 to 19
+(`src/Chainweb/PayloadProvider/Pact/Genesis.hs`); they were regenerated
+on the branch and differ from 3.2.1's development payloads. The branch
+has no Pact genesis payload for evm-testnet.
+
 `genesis/EvmDevelopmentPins.txt` and `genesis/EvmTestnetPins.txt` are
 the genesis payload hashes the Chainweb Revolution branch's
 `evm-development` and `evm-testnet` pin in their version definitions

@@ -36,16 +36,6 @@ UPGRADES = [
 source = pathlib.Path(sys.argv[1])
 here = pathlib.Path(__file__).parent
 
-for name in GENESIS:
-    text = (source / "src/Chainweb/BlockHeader/Genesis" / f"{name}.hs").read_text()
-    expected, miner, coinbase, *pairs = re.findall(r'unsafeFromText "([^"]*)"', text)
-    payload = {
-        "payloadHash": expected,
-        "minerData": miner,
-        "coinbase": coinbase,
-        "transactions": [list(p) for p in zip(pairs[0::2], pairs[1::2])],
-    }
-    (here / "genesis" / f"{name}.json").write_text(json.dumps(payload, indent=0) + "\n")
 
 for name in UPGRADES:
     text = (source / "src/Chainweb/Pact/Transactions" / f"{name}.hs").read_text()
@@ -57,8 +47,34 @@ for name in UPGRADES:
 # hash in the version itself; one line per chain, in chain order.
 PINNED = ["EvmDevelopment", "EvmTestnet"]
 
+# The payloads the Revolution branch's Pact provider runs at genesis on
+# evm-development: its own regenerated development modules, under the
+# version's name.
+REVOLUTION_GENESIS = {
+    "Development0Payload": "EvmDevelopment0Payload",
+    "Development1to19Payload": "EvmDevelopment1to19Payload",
+}
+
+
+def copy_genesis(source, name, target):
+    text = (source / "src/Chainweb/BlockHeader/Genesis" / f"{name}.hs").read_text()
+    expected, miner, coinbase, *pairs = re.findall(r'unsafeFromText "([^"]*)"', text)
+    payload = {
+        "payloadHash": expected,
+        "minerData": miner,
+        "coinbase": coinbase,
+        "transactions": [list(p) for p in zip(pairs[0::2], pairs[1::2])],
+    }
+    (here / "genesis" / f"{target}.json").write_text(json.dumps(payload, indent=0) + "\n")
+
+
+for name in GENESIS:
+    copy_genesis(source, name, name)
+
 if len(sys.argv) > 2:
     revolution = pathlib.Path(sys.argv[2])
+    for name, target in REVOLUTION_GENESIS.items():
+        copy_genesis(revolution, name, target)
     for name in PINNED:
         text = (revolution / "src/Chainweb/Version" / f"{name}.hs").read_text()
         table = text[text.index("_genesisBlockPayload") :]

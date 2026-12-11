@@ -984,11 +984,29 @@ impl Store {
     executor: &mut Executor,
     payload: &PayloadWithOutputs,
   ) -> Result<BlockHeader, ReplayError<std::convert::Infallible>> {
+    self.init_genesis_under(chain, executor, payload, payload.payload.hash)
+  }
+
+  /// [`Store::init_genesis`] under a genesis header that commits to
+  /// `committed`. The Chainweb Revolution branch's evm-development pins
+  /// genesis payload hashes in its headers that are not the hashes of the
+  /// payloads its Pact chains run, and peers' headers commit to the pins.
+  ///
+  /// # Errors
+  ///
+  /// As [`Store::init_genesis`].
+  pub fn init_genesis_under(
+    &self,
+    chain: &mut ChainState,
+    executor: &mut Executor,
+    payload: &PayloadWithOutputs,
+    committed: PayloadHash,
+  ) -> Result<BlockHeader, ReplayError<std::convert::Infallible>> {
     let id = chain.chain;
     if self.head(id)?.is_some() {
       return Err(StoreError::Initialised(id).into());
     }
-    let header = genesis_header(&self.version, id, payload.payload.hash).ok_or(StoreError::UnknownChain(id))?;
+    let header = genesis_header(&self.version, id, committed).ok_or(StoreError::UnknownChain(id))?;
     executor
       .genesis(&mut chain.state, &self.version, id, payload)
       .map_err(|error| ReplayError::Block {

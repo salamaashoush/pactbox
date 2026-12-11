@@ -79,6 +79,8 @@ pub fn genesis_payload_json(version: &ChainwebVersion, chain: ChainId) -> Option
     0x0000_0001 => genesis!("RecapDevelopment10to19Payload"),
     0x0000_0002 if c == 0 => genesis!("Development0Payload"),
     0x0000_0002 => genesis!("Development1to19Payload"),
+    0x0000_000b if c == 0 => genesis!("EvmDevelopment0Payload"),
+    0x0000_000b if c < 20 => genesis!("EvmDevelopment1to19Payload"),
     _ => return None,
   })
 }

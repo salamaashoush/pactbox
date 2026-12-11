@@ -80,6 +80,30 @@ mod tests {
     }
   }
 
+  /// evm-development's Pact chains run the Revolution branch's own
+  /// development payloads, which hash to themselves, while the version
+  /// pins the hashes of older ones that its genesis headers commit to.
+  #[test]
+  fn evm_development_pact_payloads_are_not_the_ones_pinned() {
+    use pactbox_chainweb_genesis::genesis_payload_hash;
+    use pactbox_chainweb_version::ChainId;
+
+    let v = ChainwebVersion::evm_development();
+    for chain in (0..20).map(ChainId) {
+      let payload = genesis_payload(&v, chain).expect("a recorded payload").expect("valid");
+      let ran = if chain == ChainId(0) {
+        "1I4CRQ2BGFZEFr7_X_U1hMPPZI4YMbfxEr6cyrRYlsA"
+      } else {
+        "jrfVQ_AVbtnWRVXeUhyNurrz1XXl37sofUfEBh7EBG0"
+      };
+      assert_eq!(payload.payload.hash.to_string(), ran, "chain {chain}");
+      let pinned = genesis_payload_hash(&v, chain).expect("pinned");
+      assert_ne!(pinned, payload.payload.hash, "chain {chain}");
+    }
+    assert!(genesis_payload(&v, ChainId(20)).is_none());
+    assert!(genesis_payload(&ChainwebVersion::evm_testnet(), ChainId(0)).is_none());
+  }
+
   /// Upgrade commands decode, and their payloads parse. As with genesis
   /// commands, `ea` restamped each payload after signing, so a command's
   /// hash is not the hash of its payload text.
