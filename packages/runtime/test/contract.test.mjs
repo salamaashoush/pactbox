@@ -158,8 +158,11 @@ describe("SLH-DSA keys", () => {
       assert.throws(() => rt.keyPair({ secretKey: pq.secret, scheme: "SLH-DSA-SHA2-192s" }), rt.ValueError);
     });
 
-    test("signs with SLH-DSA as pactbox-api does, and refuses a key of the wrong scheme for its signer", () => {
-      assert.deepEqual(rt.signWithKey(command, pq.secret).sigs, [{ pubKey: publicKey, sig: pq.sig }]);
+    test("signs hedged SLH-DSA signatures that verify, and refuses a key of the wrong scheme for its signer", () => {
+      const [signed] = rt.signWithKey(command, pq.secret).sigs;
+      assert.equal(signed.pubKey, publicKey);
+      assert.notEqual(signed.sig, pq.sig, "SLH-DSA signs hedged; the vector is the deterministic signature");
+      rt.addSignatures(command, [signed]);
       const fresh = rt.keygen("SLH-DSA-SHA2-128s");
       assert.equal(fresh.account, `q:${fresh.publicKey}`);
       const asEd25519 = rt.exec("(+ 1 2)").signer({ publicKey: fresh.publicKey, scheme: "ED25519" }).meta({ chainId: "0" }).build(local);
