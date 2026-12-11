@@ -13,7 +13,8 @@
 use std::sync::Mutex;
 
 use super::hash::{
-  Adrs, FORS_PRF, FORS_ROOTS, FORS_TREE, Hashes, TREE, WOTS_HASH, WOTS_PK, WOTS_PRF, Words, from_words, to_words,
+  Adrs, FORS_PRF, FORS_ROOTS, FORS_TREE, Hashes, SecretScratch, TREE, WOTS_HASH, WOTS_PK, WOTS_PRF, Words, from_words,
+  to_words,
 };
 use super::sha2::{LANES, Sha2};
 
@@ -100,7 +101,7 @@ struct Chain {
 /// Advances every chain, four at a time; a lane whose chain ends takes the
 /// next one, so chains of different lengths share the lanes. Once no chain
 /// is left to take, the last ones finish one at a time.
-fn run_chains<const N: usize>(hs: &Hashes<N>, jobs: &mut [Chain]) {
+fn run_chains<const N: usize>(hs: &Hashes<N>, scratch: &mut SecretScratch, jobs: &mut [Chain]) {
   const IDLE: usize = usize::MAX;
   let mut lanes = [IDLE; LANES];
   let mut next = 0;
@@ -121,7 +122,8 @@ fn run_chains<const N: usize>(hs: &Hashes<N>, jobs: &mut [Chain]) {
         let job = &mut jobs[j];
         while job.from < job.to {
           job.adrs.set_word3(u32::from(job.from));
-          job.value = hs.f_words(&job.adrs, &job.value);
+          hs.f1_words(scratch, &job.adrs, &job.value);
+          job.value = scratch.states[0];
           job.from += 1;
         }
       }
@@ -132,11 +134,10 @@ fn run_chains<const N: usize>(hs: &Hashes<N>, jobs: &mut [Chain]) {
       a.set_word3(u32::from(jobs[j].from));
       a
     });
-    let values = lanes.map(|j| jobs[j].value);
-    let out = hs.f4_words(&adrs, &values);
-    for (lane, v) in lanes.iter_mut().zip(out) {
+    hs.f4_words(scratch, &adrs, |l| jobs[lanes[l]].value);
+    for (lane, v) in lanes.iter_mut().zip(&scratch.states) {
       let job = &mut jobs[*lane];
-      job.value = v;
+      job.value = *v;
       job.from += 1;
       if job.from >= job.to {
         *lane = IDLE;
@@ -147,30 +148,18 @@ fn run_chains<const N: usize>(hs: &Hashes<N>, jobs: &mut [Chain]) {
 
 /// `PRF(PK.seed, SK.seed, adrs)` for each chain's address, four at a
 /// time, as the chain's starting value.
-fn prf_chains<const N: usize>(hs: &Hashes<N>, sk_seed: &[u8; N], adrs: &[Adrs], jobs: &mut [Chain]) {
-  let seed = to_words(sk_seed);
+fn prf_chains<const N: usize>(hs: &Hashes<N>, scratch: &mut SecretScratch, adrs: &[Adrs], jobs: &mut [Chain]) {
   let (groups, rest) = adrs.as_chunks::<LANES>();
   let (outs, out_rest) = jobs.as_chunks_mut::<LANES>();
   for (a, o) in groups.iter().zip(outs) {
-    let v = hs.f4_words(a, &[seed; LANES]);
-    for (job, v) in o.iter_mut().zip(v) {
-      job.value = v;
+    hs.prf4(scratch, a);
+    for (job, v) in o.iter_mut().zip(&scratch.states) {
+      job.value = *v;
     }
   }
   for (a, o) in rest.iter().zip(out_rest) {
-    o.value = hs.f_words(a, &seed);
-  }
-}
-
-/// `PRF(PK.seed, SK.seed, adrs)` for each address, four at a time.
-fn prf_many<const N: usize>(hs: &Hashes<N>, sk_seed: &[u8; N], adrs: &[Adrs], out: &mut [[u8; N]]) {
-  let (groups, rest) = adrs.as_chunks::<LANES>();
-  let (outs, out_rest) = out.as_chunks_mut::<LANES>();
-  for (a, o) in groups.iter().zip(outs) {
-    *o = hs.f4(a, &[*sk_seed; LANES]);
-  }
-  for (a, o) in rest.iter().zip(out_rest) {
-    *o = hs.f(a, sk_seed);
+    hs.prf1(scratch, a);
+    o.value = scratch.states[0];
   }
 }
 
@@ -178,6 +167,7 @@ fn prf_many<const N: usize>(hs: &Hashes<N>, sk_seed: &[u8; N], adrs: &[Adrs], ou
 /// of the XMSS tree at `base`, one per slot of `out`.
 fn wots_leaves<const N: usize>(hs: &Hashes<N>, sk_seed: &[u8; N], base: Adrs, first: u32, out: &mut [[u8; N]]) {
   let len = wots_len(N);
+  let mut scratch = SecretScratch::with_seed(sk_seed);
   let mut jobs = [Chain::default(); LANES * LEN_MAX];
   let mut sk_adrs = [Adrs::default(); LANES * LEN_MAX];
   for (group, outs) in out.chunks_mut(LANES).enumerate() {
@@ -201,8 +191,8 @@ fn wots_leaves<const N: usize>(hs: &Hashes<N>, sk_seed: &[u8; N], base: Adrs, fi
         };
       }
     }
-    prf_chains(hs, sk_seed, &sk_adrs[..count], &mut jobs[..count]);
-    run_chains(hs, &mut jobs[..count]);
+    prf_chains(hs, &mut scratch, &sk_adrs[..count], &mut jobs[..count]);
+    run_chains(hs, &mut scratch, &mut jobs[..count]);
     let tips: [[u8; N]; LANES * LEN_MAX] = core::array::from_fn(|i| from_words(&jobs[i].value));
     let pk_adrs = |q: usize| {
       let mut a = base.typed(WOTS_PK);
@@ -374,33 +364,36 @@ struct ForsTree<const N: usize> {
   root: [u8; N],
 }
 
+/// One FORS tree, its secret leaves hashed four at a time straight into
+/// their public leaves; only the revealed one is kept.
 fn fors_tree<const N: usize>(hs: &Hashes<N>, sk_seed: &[u8; N], adrs: Adrs, tree: u32, index: u32) -> ForsTree<N> {
   let a = shape(N).a;
   let width = 1u32 << a;
   let first = tree * width;
-  let sk_adrs: Vec<Adrs> = (first..first + width)
-    .map(|i| {
-      let mut s = adrs.typed(FORS_PRF);
-      s.set_key_pair(adrs.key_pair());
-      s.set_word3(i);
-      s
-    })
-    .collect();
-  let mut sks = vec![[0u8; N]; width as usize];
-  prf_many(hs, sk_seed, &sk_adrs, &mut sks);
-  let leaf_adrs = |i: u32| {
-    let mut l = adrs;
-    l.set_word2(0);
-    l.set_word3(i);
-    l
-  };
+  let mut scratch = SecretScratch::with_seed(sk_seed);
+  let mut sk = [0u8; N];
   let mut leaves = vec![[0u8; N]; width as usize];
   let (groups, _) = leaves.as_chunks_mut::<LANES>();
   for (g, out) in groups.iter_mut().enumerate() {
-    let at = |l: usize| g * LANES + l;
-    let la = core::array::from_fn(|l| leaf_adrs(first + u32::try_from(at(l)).unwrap_or(u32::MAX)));
-    let values = core::array::from_fn(|l| sks[at(l)]);
-    *out = hs.f4(&la, &values);
+    let at = |l: usize| first + u32::try_from(g * LANES + l).unwrap_or(u32::MAX);
+    let sk_adrs = core::array::from_fn(|l| {
+      let mut s = adrs.typed(FORS_PRF);
+      s.set_key_pair(adrs.key_pair());
+      s.set_word3(at(l));
+      s
+    });
+    hs.prf4(&mut scratch, &sk_adrs);
+    if index as usize / LANES == g {
+      sk = from_words(&scratch.states[index as usize % LANES]);
+    }
+    let leaf_adrs = core::array::from_fn(|l| {
+      let mut x = adrs;
+      x.set_word2(0);
+      x.set_word3(at(l));
+      x
+    });
+    hs.f4_states(&mut scratch, &leaf_adrs);
+    *out = core::array::from_fn(|l| from_words(&scratch.states[l]));
   }
   let levels = merkle(hs, leaves, |z, j| {
     let mut n = adrs;
@@ -409,7 +402,7 @@ fn fors_tree<const N: usize>(hs: &Hashes<N>, sk_seed: &[u8; N], adrs: Adrs, tree
     n
   });
   ForsTree {
-    sk: sks[index as usize],
+    sk,
     auth: auth_path(&levels, index),
     root: levels[levels.len() - 1][0],
   }
@@ -519,6 +512,7 @@ fn wots_sign<const N: usize>(
 ) {
   let len = wots_len(N);
   let digits = wots_digits(msg);
+  let mut scratch = SecretScratch::with_seed(sk_seed);
   let mut sk_adrs = [Adrs::default(); LEN_MAX];
   let mut jobs = [Chain::default(); LEN_MAX];
   for i in 0..len {
@@ -537,8 +531,8 @@ fn wots_sign<const N: usize>(
       to: digits[i],
     };
   }
-  prf_chains(hs, sk_seed, &sk_adrs[..len], &mut jobs[..len]);
-  run_chains(hs, &mut jobs[..len]);
+  prf_chains(hs, &mut scratch, &sk_adrs[..len], &mut jobs[..len]);
+  run_chains(hs, &mut scratch, &mut jobs[..len]);
   for job in &jobs[..len] {
     out.extend_from_slice(&from_words::<N>(&job.value));
   }
@@ -646,6 +640,7 @@ fn ht_root_from_sig<const N: usize>(hs: &Hashes<N>, msg: [u8; N], idx_tree: u64,
   let hp = s.hp as usize;
   let layer_len = (len + hp) * N;
   let (mut tree, mut leaf, mut node) = (idx_tree, idx_leaf, msg);
+  let mut scratch = SecretScratch::new();
   for j in 0..s.d {
     let base = Adrs::new(j, tree);
     let layer = &ht[j as usize * layer_len..(j as usize + 1) * layer_len];
@@ -662,7 +657,7 @@ fn ht_root_from_sig<const N: usize>(hs: &Hashes<N>, msg: [u8; N], idx_tree: u64,
         to: W - 1,
       };
     }
-    run_chains(hs, &mut jobs[..len]);
+    run_chains(hs, &mut scratch, &mut jobs[..len]);
     let tips: [[u8; N]; LEN_MAX] = core::array::from_fn(|i| from_words(&jobs[i].value));
     let mut pk_adrs = base.typed(WOTS_PK);
     pk_adrs.set_key_pair(leaf);

@@ -321,7 +321,7 @@ mod tests {
       assert_eq!(parsed.scheme, Scheme::SlhDsa(params));
       assert_eq!(parsed.public, key.public_key_hex());
       match parsed.open_key("pass").unwrap() {
-        SigningKey::SlhDsa(opened) => assert_eq!(opened, key),
+        SigningKey::SlhDsa(opened) => assert_eq!(opened.secret_key(), key.secret_key()),
         SigningKey::Ed25519(_) | SigningKey::Ed448(_) => panic!("an SLH-DSA key"),
       }
       assert!(matches!(parsed.open("pass"), Err(KeyRecordError::Format(_))));

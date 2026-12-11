@@ -24,7 +24,7 @@ pub enum SigningKey {
 
 impl PartialEq for SigningKey {
   fn eq(&self, other: &Self) -> bool {
-    self.scheme() == other.scheme() && self.secret_bytes() == other.secret_bytes()
+    self.scheme() == other.scheme() && pactbox_crypto::secrets_equal(self.secret_bytes(), other.secret_bytes())
   }
 }
 

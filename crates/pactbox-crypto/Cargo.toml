@@ -47,6 +47,7 @@ pulp = { version = "0.22", default-features = false, features = ["std", "x86-v3"
 sha2 = "0.11"
 sha3 = "0.12"
 shake = { version = "0.1", optional = true }
+subtle = { version = "2.6", default-features = false }
 zeroize = "1"
 
 # Randomness is for keys, salts and nonces only, never on a consensus

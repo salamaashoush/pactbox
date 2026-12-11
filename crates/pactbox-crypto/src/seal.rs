@@ -146,6 +146,14 @@ pub fn open(key: &[u8; 32], nonce: &[u8; 24], aad: &[u8], ciphertext: &[u8]) -> 
     .map_err(|_| SealError::Open)
 }
 
+/// Whether two secrets are equal, in time that depends on their lengths
+/// alone.
+#[must_use]
+pub fn secrets_equal(a: &[u8], b: &[u8]) -> bool {
+  use subtle::ConstantTimeEq;
+  bool::from(a.ct_eq(b))
+}
+
 /// `N` bytes from the operating system's (or the browser's) randomness.
 ///
 /// # Errors

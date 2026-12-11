@@ -260,8 +260,10 @@ impl fmt::Display for SlhDsaSecretKeyError {
 
 impl std::error::Error for SlhDsaSecretKeyError {}
 
-/// An SLH-DSA key pair, held as FIPS 205's secret key encoding.
-#[derive(Clone, PartialEq, Eq)]
+/// An SLH-DSA key pair, held as FIPS 205's secret key encoding. It has no
+/// `PartialEq`: comparing secrets is [`crate::secrets_equal`]'s, in
+/// constant time.
+#[derive(Clone)]
 pub struct SlhDsaKeypair {
   scheme: SlhDsa,
   secret: Zeroizing<[u8; 128]>,
@@ -460,15 +462,13 @@ impl SlhDsaKeypair {
 }
 
 fn sign<const N: usize>(sha: Sha2, secret: &[u8; 128], msg: &[&[u8]], opt_rand: &[u8; 32], threads: usize) -> Vec<u8> {
-  let part = |i: usize| -> [u8; N] { array(&secret[i * N..(i + 1) * N]) };
-  let (sk_seed, sk_prf, pk_seed, pk_root) = (Zeroizing::new(part(0)), Zeroizing::new(part(1)), part(2), part(3));
   let key = fips205::SecretKey {
-    sk_seed: &sk_seed,
-    sk_prf: &sk_prf,
-    pk_seed: &pk_seed,
-    pk_root: &pk_root,
+    sk_seed: part(secret, 0),
+    sk_prf: part(secret, 1),
+    pk_seed: part(secret, 2),
+    pk_root: part(secret, 3),
   };
-  fips205::sign::<N>(sha, &key, msg, &array(&opt_rand[..N]), threads)
+  fips205::sign::<N>(sha, &key, msg, &opt_rand.as_chunks::<N>().0[0], threads)
 }
 
 /// The context KIP-0041 signs commands under.

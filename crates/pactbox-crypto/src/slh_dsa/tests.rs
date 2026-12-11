@@ -397,7 +397,7 @@ fn keys_have_fips_205_encodings_and_pact_texts() {
     assert_eq!(key.public_key().len(), scheme.public_key_len());
     assert_eq!(SlhDsa::for_public_key_len(key.public_key().len()), Some(scheme));
     let again = SlhDsaKeypair::from_secret_key(scheme, key.secret_key()).expect("secret");
-    assert_eq!(again, key);
+    assert_eq!((again.scheme(), again.secret_key()), (key.scheme(), key.secret_key()));
     assert_eq!(key.public_key_hex(), encode_base16(key.public_key()));
     assert!(is_slh_dsa_key_format(&key.keyset_key()));
     assert_eq!(SlhDsa::from_name(scheme.name()), Some(scheme));

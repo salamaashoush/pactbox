@@ -6,6 +6,8 @@
 //! every call starts from the saved state. What follows fits one block for
 //! `F`, `PRF` and `H`, so each is one compression.
 
+use zeroize::Zeroize;
+
 use super::sha2::{IV256, IV512, LANES, Sha2, Sha256, Sha512};
 
 /// An address in its 22-byte compressed form (`ADRSc`): the layer, the low
@@ -75,6 +77,55 @@ pub(super) fn from_words<const N: usize>(w: &Words) -> [u8; N] {
     *bytes = word.to_be_bytes();
   }
   out
+}
+
+/// Where `PRF` and `F` over secret values do their hashing: `PRF`'s
+/// blocks, which hold `SK.seed` and are written once (each call writes
+/// only the address), and `F`'s blocks and states, which hold WOTS+ chain
+/// values and FORS secrets. A unit of work keeps one across its hashes and
+/// it is wiped once, on drop, rather than a temporary at every hash.
+pub(super) struct SecretScratch {
+  prf: [[u32; 16]; LANES],
+  blocks: [[u32; 16]; LANES],
+  pub(super) states: [Words; LANES],
+}
+
+impl SecretScratch {
+  /// Scratch for `F` alone, as verification hashes public values.
+  pub(super) fn new() -> Self {
+    Self {
+      prf: [[0; 16]; LANES],
+      blocks: [[0; 16]; LANES],
+      states: [[0; 8]; LANES],
+    }
+  }
+
+  pub(super) fn with_seed<const N: usize>(sk_seed: &[u8; N]) -> Self {
+    let mut seed = to_words(sk_seed);
+    let mut scratch = Self::new();
+    scratch.prf = [Hashes::<N>::f_words_block(&Adrs::default(), &seed); LANES];
+    seed.zeroize();
+    scratch
+  }
+}
+
+impl Drop for SecretScratch {
+  fn drop(&mut self) {
+    self.prf.zeroize();
+    self.blocks.zeroize();
+    self.states.zeroize();
+  }
+}
+
+/// Writes `adrs` over the first 22 bytes of an `F` or `PRF` block in
+/// words, keeping the value that follows it.
+#[inline]
+fn set_block_adrs(block: &mut [u32; 16], adrs: &Adrs) {
+  let a = &adrs.0;
+  for (i, word) in block.iter_mut().take(5).enumerate() {
+    *word = u32::from_be_bytes([a[4 * i], a[4 * i + 1], a[4 * i + 2], a[4 * i + 3]]);
+  }
+  block[5] = (u32::from(a[20]) << 24) | (u32::from(a[21]) << 16) | (block[5] & 0xffff);
 }
 
 /// The hash functions of one key, with `PK.seed`'s block absorbed.
@@ -182,21 +233,52 @@ impl<const N: usize> Hashes<N> {
     w
   }
 
-  /// [`Self::f`] on and to [`Words`].
+  /// `PRF(PK.seed, SK.seed, ADRS)` for four addresses, into
+  /// `scratch.states`.
   #[inline]
-  pub(super) fn f_words(&self, adrs: &Adrs, m: &Words) -> Words {
-    let mut state = self.seeded256;
-    self.sha.compress256_words(&mut state, &Self::f_words_block(adrs, m));
-    state
+  pub(super) fn prf4(&self, scratch: &mut SecretScratch, adrs: &[Adrs; LANES]) {
+    for (block, a) in scratch.prf.iter_mut().zip(adrs) {
+      set_block_adrs(block, a);
+    }
+    scratch.states = [self.seeded256; LANES];
+    self.sha.compress256x4_words(&mut scratch.states, &scratch.prf);
   }
 
-  /// [`Self::f_words`] four times.
+  /// `PRF(PK.seed, SK.seed, ADRS)` into `scratch.states[0]`.
   #[inline]
-  pub(super) fn f4_words(&self, adrs: &[Adrs; LANES], m: &[Words; LANES]) -> [Words; LANES] {
-    let mut states = [self.seeded256; LANES];
-    let blocks = core::array::from_fn(|l| Self::f_words_block(&adrs[l], &m[l]));
-    self.sha.compress256x4_words(&mut states, &blocks);
-    states
+  pub(super) fn prf1(&self, scratch: &mut SecretScratch, adrs: &Adrs) {
+    set_block_adrs(&mut scratch.prf[0], adrs);
+    scratch.states[0] = self.seeded256;
+    self.sha.compress256_words(&mut scratch.states[0], &scratch.prf[0]);
+  }
+
+  /// `F` of four values in [`Words`], each lane's value from `m(lane)`,
+  /// into `scratch.states`.
+  #[inline]
+  pub(super) fn f4_words(&self, scratch: &mut SecretScratch, adrs: &[Adrs; LANES], m: impl Fn(usize) -> Words) {
+    for (l, block) in scratch.blocks.iter_mut().enumerate() {
+      *block = Self::f_words_block(&adrs[l], &m(l));
+    }
+    scratch.states = [self.seeded256; LANES];
+    self.sha.compress256x4_words(&mut scratch.states, &scratch.blocks);
+  }
+
+  /// `F` of each lane's `scratch.states`, in place.
+  #[inline]
+  pub(super) fn f4_states(&self, scratch: &mut SecretScratch, adrs: &[Adrs; LANES]) {
+    for ((block, a), m) in scratch.blocks.iter_mut().zip(adrs).zip(&scratch.states) {
+      *block = Self::f_words_block(a, m);
+    }
+    scratch.states = [self.seeded256; LANES];
+    self.sha.compress256x4_words(&mut scratch.states, &scratch.blocks);
+  }
+
+  /// `F` of one value in [`Words`], into `scratch.states[0]`.
+  #[inline]
+  pub(super) fn f1_words(&self, scratch: &mut SecretScratch, adrs: &Adrs, m: &Words) {
+    scratch.blocks[0] = Self::f_words_block(adrs, m);
+    scratch.states[0] = self.seeded256;
+    self.sha.compress256_words(&mut scratch.states[0], &scratch.blocks[0]);
   }
 
   /// [`Self::f`] four times.
@@ -310,25 +392,33 @@ impl<const N: usize> Hashes<N> {
   }
 
   /// `PRF_msg(SK.prf, opt_rand, M)`: HMAC over `opt_rand || M`, truncated.
+  /// Each pad, which holds `SK.prf`, is compressed directly rather than
+  /// through a hasher's buffer, so the pad and the keyed states are the
+  /// only copies to wipe.
   pub(super) fn prf_msg(&self, sk_prf: &[u8; N], opt_rand: &[u8; N], msg: &[&[u8]]) -> [u8; N] {
     if wide(N) {
       let mut pad = [0x36u8; 128];
       for (p, k) in pad.iter_mut().zip(sk_prf) {
         *p ^= k;
       }
-      let mut inner = Sha512::new(self.sha);
-      inner.update(&pad);
+      let mut keyed = IV512;
+      self.sha.compress512(&mut keyed, &pad);
+      let mut inner = Sha512::resume(self.sha, keyed, 128);
       inner.update(opt_rand);
       for p in msg {
         inner.update(p);
       }
-      let inner = inner.finalize();
+      let mut inner = inner.finalize();
       for p in &mut pad {
         *p ^= 0x36 ^ 0x5c;
       }
-      let mut outer = Sha512::new(self.sha);
-      outer.update(&pad);
+      keyed = IV512;
+      self.sha.compress512(&mut keyed, &pad);
+      let mut outer = Sha512::resume(self.sha, keyed, 128);
       outer.update(&inner);
+      pad.zeroize();
+      keyed.zeroize();
+      inner.zeroize();
       let d = outer.finalize();
       core::array::from_fn(|i| d[i])
     } else {
@@ -336,19 +426,24 @@ impl<const N: usize> Hashes<N> {
       for (p, k) in pad.iter_mut().zip(sk_prf) {
         *p ^= k;
       }
-      let mut inner = Sha256::new(self.sha);
-      inner.update(&pad);
+      let mut keyed = IV256;
+      self.sha.compress256(&mut keyed, &pad);
+      let mut inner = Sha256::resume(self.sha, keyed, 64);
       inner.update(opt_rand);
       for p in msg {
         inner.update(p);
       }
-      let inner = inner.finalize();
+      let mut inner = inner.finalize();
       for p in &mut pad {
         *p ^= 0x36 ^ 0x5c;
       }
-      let mut outer = Sha256::new(self.sha);
-      outer.update(&pad);
+      keyed = IV256;
+      self.sha.compress256(&mut keyed, &pad);
+      let mut outer = Sha256::resume(self.sha, keyed, 64);
       outer.update(&inner);
+      pad.zeroize();
+      keyed.zeroize();
+      inner.zeroize();
       let d = outer.finalize();
       core::array::from_fn(|i| d[i])
     }
