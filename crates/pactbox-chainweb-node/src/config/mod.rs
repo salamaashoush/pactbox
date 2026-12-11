@@ -21,6 +21,7 @@
 mod cli;
 mod log;
 mod providers;
+mod ranges;
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -28,15 +29,20 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use pactbox_api::{emit_yaml, parse_yaml};
+use pactbox_chainweb_mempool::Limits;
 use pactbox_chainweb_pact::{Miner, MiningPolicy};
 use pactbox_chainweb_store::ForkPruning;
 use pactbox_chainweb_sync::PeerInfo;
+use pactbox_chainweb_version::ChainwebVersion;
 use pactbox_num::Decimal;
 use pactbox_value::json::Json;
 
+use crate::provider::{PactChainConfig, PayloadProviders};
+
 pub use cli::Overrides;
 pub use log::{Color, Format, Handle, Level, Logging, Rule};
-pub use providers::PayloadProvidersConfig;
+pub use providers::{PactEntry, PayloadProvidersConfig, ProviderEntry, known_chains};
+pub use ranges::Ranges;
 
 const DEFAULTS: &str = include_str!("defaults.yaml");
 
@@ -202,8 +208,13 @@ impl LocalTimeout {
   /// The limit the node applies, if any.
   #[must_use]
   pub fn limit(&self) -> Option<Duration> {
-    let micros = u64::try_from(self.micros).ok()?;
-    self.enabled.then(|| Duration::from_micros(micros))
+    self.enabled.then(|| self.duration()).flatten()
+  }
+
+  /// The limit a chain enabling the timeout applies.
+  #[must_use]
+  pub fn duration(&self) -> Option<Duration> {
+    u64::try_from(self.micros).ok().map(Duration::from_micros)
   }
 }
 
@@ -665,6 +676,31 @@ fn number(n: &dyn std::fmt::Display) -> Json {
 
 fn seconds(d: Duration) -> Json {
   number(&d.as_secs())
+}
+
+impl Config {
+  /// What a Pact chain runs with where its `payloadProviders` entry is
+  /// silent: the top-level keys of the same names.
+  #[must_use]
+  pub fn pact_defaults(&self) -> PactChainConfig {
+    PactChainConfig {
+      limits: Limits {
+        block_gas_limit: self.block_gas_limit,
+        min_gas_price: self.min_gas_price.clone(),
+      },
+      reintroduce: self.reintroduce,
+      mempool_p2p: self.mempool_p2p.enabled,
+      local_timeout: self.local_timeout.limit(),
+    }
+  }
+
+  /// Every chain's provider on `version` as this configuration says.
+  #[must_use]
+  pub fn providers(&self, version: &ChainwebVersion) -> PayloadProviders {
+    self
+      .payload_providers
+      .to_runtime(version, &self.pact_defaults(), self.local_timeout.duration())
+  }
 }
 
 impl Config {

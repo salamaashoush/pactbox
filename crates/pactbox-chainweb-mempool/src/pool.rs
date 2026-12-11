@@ -28,7 +28,7 @@ const MAX_CURRENT: usize = 1024 * 1024;
 const MAX_IN_A_ROW: usize = 200;
 
 /// The limits a network's mempool and blocks impose.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limits {
   pub block_gas_limit: u64,
   pub min_gas_price: Decimal,

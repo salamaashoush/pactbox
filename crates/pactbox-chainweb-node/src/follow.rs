@@ -49,7 +49,7 @@ use pactbox_chainweb_sync::{
 };
 use pactbox_chainweb_version::{ChainId, ChainwebVersion};
 
-use crate::provider::ChainProvider;
+use crate::provider::{ChainProvider, PactChainConfig, PayloadProviders};
 
 /// Chainweb's `farAheadThreshold`: a cut whose highest block is this far
 /// above the node's highest is not taken.
@@ -202,8 +202,9 @@ struct Net<'s, D: Dial> {
   peers: Peers,
   dial: D,
   open: BTreeMap<HostAddress, D::Peer>,
-  /// EVM chains with an active provider whose payloads must be fetched.
-  evm_chains: BTreeSet<ChainId>,
+  /// What runs each chain on this node, which says which payloads to
+  /// fetch and keep.
+  providers: BTreeMap<ChainId, ChainProvider>,
   /// EVM chains whose engine fetches block bodies from its own peers, so
   /// a header-only payload serves it.
   evm_backfill: BTreeSet<ChainId>,
@@ -232,6 +233,9 @@ impl<'s, D: Dial> Follower<'s, D> {
       .chains()
       .filter_map(|c| Some((c, genesis_header(&version, c, genesis_payload_hash(&version, c)?)?)))
       .collect();
+    let providers = PayloadProviders::default()
+      .resolve(&version, &PactChainConfig::default())
+      .kinds();
     let mut net = Net {
       store,
       versions: Versions::new(vec![version.clone()]),
@@ -245,7 +249,7 @@ impl<'s, D: Dial> Follower<'s, D> {
       peers: peers.into(),
       dial,
       open: BTreeMap::new(),
-      evm_chains: BTreeSet::new(),
+      providers,
       evm_backfill: BTreeSet::new(),
     };
     let cut = match start {
@@ -343,10 +347,20 @@ impl<'s, D: Dial> Follower<'s, D> {
     })
   }
 
-  /// Configures the set of EVM chains whose payloads this follower fetches.
+  /// What runs each chain on the node this follower feeds, which says
+  /// which payloads it fetches and keeps.
+  #[must_use]
+  pub fn with_providers(mut self, providers: BTreeMap<ChainId, ChainProvider>) -> Self {
+    self.net.providers = providers;
+    self
+  }
+
+  /// Marks `evm_chains` as running an EVM provider.
   #[must_use]
   pub fn with_evm_chains(mut self, evm_chains: BTreeSet<ChainId>) -> Self {
-    self.net.evm_chains = evm_chains;
+    for chain in evm_chains {
+      self.net.providers.insert(chain, ChainProvider::Evm);
+    }
     self
   }
 
@@ -706,11 +720,7 @@ impl<D: Dial> Net<'_, D> {
 
   /// Provider kind of `chain` for payload fetching.
   fn chain_provider(&self, chain: ChainId) -> ChainProvider {
-    if self.evm_chains.contains(&chain) {
-      ChainProvider::Evm
-    } else {
-      ChainProvider::of(&self.version, chain)
-    }
+    self.providers.get(&chain).copied().unwrap_or(ChainProvider::Disabled)
   }
 
   /// Stores the payloads a pushed cut attached for `headers`: Pact's

@@ -1,6 +1,7 @@
 //! chainweb-node's command line flags over the configuration, under its
 //! names.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
@@ -342,6 +343,8 @@ pub struct Overrides {
   /// devp2p bootnode enode for an embedded reth chain: `<chain>=<enode>` (repeatable).
   #[arg(long = "evm-bootnode", help_heading = "Payload Providers")]
   pub evm_bootnodes: Vec<String>,
+  #[command(flatten)]
+  pub disabled_chains: DisabledChains,
 
   /// quiet, error, warn, info or debug.
   #[arg(long, help_heading = "Logging")]
@@ -541,6 +544,7 @@ impl Overrides {
   fn apply_providers(&self, config: &mut Config) -> Result<(), String> {
     let version = pactbox_chainweb_version::ChainwebVersion::by_name(&config.version);
     let pp = &mut config.payload_providers;
+    pp.disabled.extend(self.disabled_chains.0.iter().copied());
     if let Some(c) = self.default_redeem_chain {
       pp.minimal.redeem_chain = ChainId(c);
     }
@@ -640,6 +644,49 @@ impl Overrides {
       pp.evm.entry(chain).or_default().bootnodes.push(enode.to_owned());
     }
     Ok(())
+  }
+}
+
+/// chainweb-node's `--disable-chain-<c>`, one flag for each chain of every
+/// known network, shown in help for chain 0 only.
+#[derive(Clone, Debug, Default)]
+pub struct DisabledChains(pub BTreeSet<ChainId>);
+
+fn disable_flag(chain: u32) -> String {
+  format!("disable-chain-{chain}")
+}
+
+impl clap::FromArgMatches for DisabledChains {
+  fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+    let mut out = Self::default();
+    out.update_from_arg_matches(matches)?;
+    Ok(out)
+  }
+
+  fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+    for chain in super::known_chains() {
+      if matches.try_get_one::<bool>(&disable_flag(chain)).ok().flatten() == Some(&true) {
+        self.0.insert(ChainId(chain));
+      }
+    }
+    Ok(())
+  }
+}
+
+impl clap::Args for DisabledChains {
+  fn augment_args(cmd: clap::Command) -> clap::Command {
+    cmd.args(super::known_chains().map(|chain| {
+      clap::Arg::new(disable_flag(chain))
+        .long(disable_flag(chain))
+        .action(clap::ArgAction::SetTrue)
+        .help("disabled the payload provider for this chain")
+        .help_heading("Payload Providers")
+        .hide(chain != 0)
+    }))
+  }
+
+  fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+    Self::augment_args(cmd)
   }
 }
 

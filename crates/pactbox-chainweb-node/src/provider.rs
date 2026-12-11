@@ -1,18 +1,19 @@
-//! What runs each chain's blocks on this node. On a 3.2.1 network every
-//! chain is Pact's. On a network only the Chainweb Revolution branch
-//! defines, a node runs the Minimal provider on Minimal chains, an EVM
-//! provider on each EVM chain configured in `payloadProviders` (external
-//! Engine API or embedded reth), and no provider elsewhere, whose headers
-//! are followed without payloads.
+//! What runs each chain's blocks on this node: the version's provider
+//! kind for the chain (every chain of a 3.2.1 version is Pact's)
+//! intersected with the node's `payloadProviders`, resolved once at start
+//! into a [`Resolved`] map every part of the node reads. A chain with no
+//! provider is followed header-only.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use pactbox_chainweb_evm::{
   Address, EvmPayload, EvmProvider, EvmStore, ExecutionEngine, HttpEngineClient, JwtSecret, ValidationPolicy,
 };
+use pactbox_chainweb_mempool::Limits;
 use pactbox_chainweb_payload::{MinimalPayload, PayloadHash};
 use pactbox_chainweb_provider::{MinimalConfig, MinimalProvider, MinimalStore};
 use pactbox_chainweb_store::{Store, StoreError};
@@ -30,8 +31,7 @@ pub enum ChainProvider {
 
 impl ChainProvider {
   /// The provider `chain` runs on `version` with no explicit
-  /// `payloadProviders` configuration (Pact on 3.2.1 networks; Minimal on
-  /// Revolution Minimal chains; Disabled elsewhere).
+  /// configuration ([`PayloadProviders::default`]).
   #[must_use]
   pub fn of(version: &ChainwebVersion, chain: ChainId) -> Self {
     Self::of_with(version, chain, &PayloadProviders::default())
@@ -40,14 +40,9 @@ impl ChainProvider {
   /// The provider `chain` runs on `version` given `providers`.
   #[must_use]
   pub fn of_with(version: &ChainwebVersion, chain: ChainId, providers: &PayloadProviders) -> Self {
-    if !version.is_revolution() {
-      return Self::Pact;
-    }
-    match version.provider(chain) {
-      Some(ProviderKind::Minimal) => Self::Minimal,
-      Some(ProviderKind::Evm { .. }) if providers.has_evm(chain) => Self::Evm,
-      _ => Self::Disabled,
-    }
+    providers
+      .resolve_chain(version, chain, &PactChainConfig::default())
+      .kind()
   }
 
   /// What the chain's provider is, as the service and P2P APIs see it;
@@ -59,6 +54,96 @@ impl ChainProvider {
       Self::Minimal | Self::Evm => version.provider(chain),
       Self::Disabled => None,
     }
+  }
+}
+
+/// A Pact chain's configuration: upstream's Pact provider keys the node
+/// acts on, which on a 3.2.1 configuration are the top-level `chainweb`
+/// keys of the same names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PactChainConfig {
+  /// `gasLimitOfBlock` and `minGasPrice`.
+  pub limits: Limits,
+  /// `reintroTxs`.
+  pub reintroduce: bool,
+  /// `mempoolP2p.enabled`.
+  pub mempool_p2p: bool,
+  /// `enableLocalTimeout`, with the node's `localTimeout`.
+  pub local_timeout: Option<Duration>,
+}
+
+impl Default for PactChainConfig {
+  fn default() -> Self {
+    Self {
+      limits: Limits::default(),
+      reintroduce: true,
+      mempool_p2p: true,
+      local_timeout: None,
+    }
+  }
+}
+
+/// A chain's provider on this node, with its configuration.
+#[derive(Clone)]
+pub enum Configured {
+  Pact(PactChainConfig),
+  Minimal(MinimalConfig),
+  Evm(EvmChainConfig),
+  Disabled,
+}
+
+impl Configured {
+  #[must_use]
+  pub fn kind(&self) -> ChainProvider {
+    match self {
+      Self::Pact(_) => ChainProvider::Pact,
+      Self::Minimal(_) => ChainProvider::Minimal,
+      Self::Evm(_) => ChainProvider::Evm,
+      Self::Disabled => ChainProvider::Disabled,
+    }
+  }
+}
+
+impl std::fmt::Debug for Configured {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "{:?}", self.kind())
+  }
+}
+
+/// Every chain of the version and what runs it on this node.
+#[derive(Clone, Debug, Default)]
+pub struct Resolved(BTreeMap<ChainId, Configured>);
+
+impl Resolved {
+  /// What runs `chain`; a chain the version does not define has no
+  /// provider.
+  #[must_use]
+  pub fn get(&self, chain: ChainId) -> &Configured {
+    self.0.get(&chain).unwrap_or(&Configured::Disabled)
+  }
+
+  #[must_use]
+  pub fn kind(&self, chain: ChainId) -> ChainProvider {
+    self.get(chain).kind()
+  }
+
+  /// The chains whose provider is `kind`.
+  pub fn chains(&self, kind: ChainProvider) -> impl Iterator<Item = ChainId> + '_ {
+    self
+      .0
+      .iter()
+      .filter(move |(_, c)| c.kind() == kind)
+      .map(|(&chain, _)| chain)
+  }
+
+  /// Each chain's provider kind.
+  #[must_use]
+  pub fn kinds(&self) -> BTreeMap<ChainId, ChainProvider> {
+    self.0.iter().map(|(&c, p)| (c, p.kind())).collect()
+  }
+
+  pub fn iter(&self) -> impl Iterator<Item = (ChainId, &Configured)> + '_ {
+    self.0.iter().map(|(&c, p)| (c, p))
   }
 }
 
@@ -103,21 +188,33 @@ impl Default for EvmChainConfig {
   }
 }
 
-/// Per-chain payload provider configuration for Revolution networks.
+/// The node's provider configuration, chain by chain.
 #[derive(Clone, Default)]
 pub struct PayloadProviders {
+  /// The Minimal provider of every Minimal chain without one in
+  /// `minimal_chains`.
   pub minimal: MinimalConfig,
+  pub minimal_chains: BTreeMap<ChainId, MinimalConfig>,
   pub evm: BTreeMap<ChainId, EvmChainConfig>,
   /// Pre-constructed engines (for embedded reth or in-process tests), taking
   /// precedence over [`EvmChainConfig::engine_uri`].
   pub engines: BTreeMap<ChainId, Arc<dyn ExecutionEngine>>,
+  /// The Pact chains the node runs; `None` runs what the network's
+  /// reference node runs without a `payloadProviders` configuration:
+  /// chainweb-node 3.2.1 every chain, the Revolution branch none.
+  pub pact: Option<BTreeMap<ChainId, PactChainConfig>>,
+  /// Chains the node runs no provider for, whatever their kind.
+  pub disabled: BTreeSet<ChainId>,
 }
 
 impl std::fmt::Debug for PayloadProviders {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("PayloadProviders")
       .field("minimal", &self.minimal)
+      .field("minimal_chains", &self.minimal_chains)
       .field("evm", &self.evm)
+      .field("pact", &self.pact)
+      .field("disabled", &self.disabled)
       .field("engines", &self.engines.keys().collect::<Vec<_>>())
       .finish()
   }
@@ -127,6 +224,42 @@ impl PayloadProviders {
   #[must_use]
   pub fn has_evm(&self, chain: ChainId) -> bool {
     self.evm.contains_key(&chain) || self.engines.contains_key(&chain)
+  }
+
+  /// Every chain of `version` and its provider, a Pact chain without its
+  /// own configuration taking `pact`.
+  #[must_use]
+  pub fn resolve(&self, version: &ChainwebVersion, pact: &PactChainConfig) -> Resolved {
+    Resolved(
+      version
+        .graph
+        .chains()
+        .map(|c| (c, self.resolve_chain(version, c, pact)))
+        .collect(),
+    )
+  }
+
+  fn resolve_chain(&self, version: &ChainwebVersion, chain: ChainId, pact: &PactChainConfig) -> Configured {
+    if self.disabled.contains(&chain) || !version.graph.contains(chain) {
+      return Configured::Disabled;
+    }
+    match version.provider(chain) {
+      Some(ProviderKind::Pact) => match &self.pact {
+        Some(chains) => chains
+          .get(&chain)
+          .cloned()
+          .map_or(Configured::Disabled, Configured::Pact),
+        None if version.is_revolution() => Configured::Disabled,
+        None => Configured::Pact(pact.clone()),
+      },
+      Some(ProviderKind::Minimal) => {
+        Configured::Minimal(self.minimal_chains.get(&chain).unwrap_or(&self.minimal).clone())
+      },
+      Some(ProviderKind::Evm { .. }) if self.has_evm(chain) => {
+        Configured::Evm(self.evm.get(&chain).cloned().unwrap_or_default())
+      },
+      Some(ProviderKind::Evm { .. }) | None => Configured::Disabled,
+    }
   }
 
   /// Resolves the [`ExecutionEngine`] for `chain`.

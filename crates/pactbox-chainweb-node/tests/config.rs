@@ -474,4 +474,173 @@ logging:
     disable.overrides.apply(&mut cfg).expect("disable-evm applies");
     assert!(cfg.payload_providers.evm.is_empty());
   }
+
+  /// Every chain's provider kind on `version` as `loaded` resolves it.
+  fn kinds(
+    loaded: &Loaded,
+    version: &pactbox_chainweb_version::ChainwebVersion,
+  ) -> std::collections::BTreeMap<u32, pactbox_chainweb_node::ChainProvider> {
+    let c = &loaded.config;
+    c.providers(version)
+      .resolve(version, &c.pact_defaults())
+      .kinds()
+      .into_iter()
+      .map(|(chain, kind)| (chain.0, kind))
+      .collect()
+  }
+
+  /// With no `payloadProviders` every chain the version defines runs,
+  /// except an EVM chain, which needs an engine: a 3.2.1 network runs
+  /// Pact everywhere, evm-development Pact on 0 to 19 as well as Minimal.
+  #[test]
+  fn by_default_every_chain_runs_but_evm_chains_without_an_engine() {
+    use pactbox_chainweb_node::ChainProvider::{Disabled, Minimal, Pact};
+    use pactbox_chainweb_version::ChainwebVersion;
+
+    let loaded = read(&[]).expect("the defaults");
+    let mainnet = kinds(&loaded, &ChainwebVersion::mainnet01());
+    assert!(mainnet.values().all(|k| *k == Pact), "{mainnet:?}");
+    let dev = kinds(&loaded, &ChainwebVersion::evm_development());
+    for (chain, kind) in &dev {
+      let expected = match chain {
+        0..=19 => Pact,
+        20..=24 => Disabled,
+        _ => Minimal,
+      };
+      assert_eq!(*kind, expected, "chain {chain}");
+    }
+    // evm-testnet has no Pact genesis payload to start from.
+    let testnet = kinds(&loaded, &ChainwebVersion::evm_testnet());
+    assert_eq!(testnet[&0], Disabled);
+    assert_eq!(testnet[&25], Minimal);
+  }
+
+  /// PR #52's range keys, in a file and laid over in a later one: within
+  /// one object the first key in key order names a chain, a later file
+  /// replaces an earlier one's entry on the chains it names, `null`
+  /// disables any kind, and `--disable-chain-<c>` wins over every file.
+  #[test]
+  fn range_keyed_providers_layer_as_upstream_lays_them() {
+    use pactbox_chainweb_node::ChainProvider::{Disabled, Evm, Minimal, Pact};
+    use pactbox_chainweb_node::config::ProviderEntry;
+    use pactbox_chainweb_version::{ChainId, ChainwebVersion};
+
+    let dev = ChainwebVersion::evm_development();
+    let first = "chainweb:\n  payloadProviders:\n    '0-19':\n      type: pact\n      gasLimitOfBlock: 300000\n    20-24:\n      type: evm\n      engineUri: http://127.0.0.1:8551\n    25-:\n      type: minimal\n      redeemChain: 3\n";
+    let loaded = read(&[first]).expect("ranges parse");
+    let k = kinds(&loaded, &dev);
+    assert_eq!(
+      (k[&0], k[&19], k[&20], k[&24], k[&25], k[&97]),
+      (Pact, Pact, Evm, Evm, Minimal, Minimal)
+    );
+    let runtime = loaded.config.providers(&dev);
+    let pact = runtime.pact.as_ref().expect("Pact chains");
+    assert_eq!(pact[&ChainId(7)].limits.block_gas_limit, 300_000);
+    assert_eq!(runtime.minimal_chains[&ChainId(30)].redeem_chain, ChainId(3));
+
+    // A later file: chain 5 and every EVM chain disabled, 20 given back
+    // an engine, chain 7's gas limit from the top-level key.
+    let second = "chainweb:\n  gasLimitOfBlock: 180000\n  payloadProviders:\n    '5': null\n    20-24: null\n    '7':\n      type: pact\n    chain-20:\n      type: evm\n      engineUri: http://127.0.0.1:9551\n";
+    let layered = read(&[first, second]).expect("layered");
+    let k = kinds(&layered, &dev);
+    assert_eq!((k[&4], k[&5], k[&6]), (Pact, Disabled, Pact));
+    assert_eq!((k[&20], k[&21], k[&24]), (Evm, Disabled, Disabled));
+    let runtime = layered.config.providers(&dev);
+    let pact = runtime.pact.as_ref().expect("Pact chains");
+    assert_eq!(pact[&ChainId(7)].limits.block_gas_limit, 180_000);
+    assert_eq!(pact[&ChainId(6)].limits.block_gas_limit, 300_000);
+    assert_eq!(
+      runtime.evm[&ChainId(20)].engine_uri.as_deref(),
+      Some("http://127.0.0.1:9551")
+    );
+    // The earlier `0-19` lost 5 and 7 to the later file.
+    let ranges: Vec<String> = layered
+      .config
+      .payload_providers
+      .ranges
+      .iter()
+      .map(|(r, _)| r.to_string())
+      .collect();
+    assert!(ranges.contains(&"-4,6,8-19".to_owned()), "{ranges:?}");
+
+    // `--disable-chain-<c>` wins over the files, whatever the kind.
+    let mut cfg = layered.config.clone();
+    let cli = Cli::parse_from(["node", "--disable-chain-6", "--disable-chain-20", "--disable-chain-30"]);
+    cli.overrides.apply(&mut cfg).expect("flags apply");
+    let disabled = cfg.providers(&dev).resolve(&dev, &cfg.pact_defaults());
+    for chain in [6, 20, 30] {
+      assert_eq!(disabled.kind(ChainId(chain)), Disabled, "chain {chain}");
+    }
+    assert_eq!(disabled.kind(ChainId(8)), Pact);
+
+    // Within one object the first matching key in key order wins: `*`
+    // sorts before `0-19`.
+    let overlap = read(&["chainweb:\n  payloadProviders:\n    '*':\n      type: minimal\n    '25-':\n      type: minimal\n      redeemChain: 9\n"])
+      .expect("overlapping ranges parse");
+    assert!(matches!(
+      overlap.config.payload_providers.entry(ChainId(30)),
+      Some(ProviderEntry::Minimal(m)) if m.redeem_chain == ChainId(0)
+    ));
+
+    // The printed configuration reads back to the same providers.
+    let again = read(&[&layered.print()]).expect("printed config reads back");
+    assert_eq!(kinds(&again, &dev), kinds(&layered, &dev));
+  }
+
+  /// A provider of another kind than the version's for a chain is
+  /// refused with chainweb-node's message, as are an unknown type and a
+  /// key that is no chain range.
+  #[test]
+  fn a_provider_of_the_wrong_kind_is_refused_as_upstream_refuses_it() {
+    use pactbox_chainweb_version::ChainwebVersion;
+
+    let dev = ChainwebVersion::evm_development();
+    let star = read(&["chainweb:\n  payloadProviders:\n    '*':\n      type: pact\n"]).expect("parses");
+    let wrong = star.config.payload_providers.validate(&dev).expect_err("refused");
+    assert_eq!(
+      wrong,
+      "Wrong payload provider type configuration for chain 20. Expected EvmProvider 1789 but found Pact"
+    );
+    let minimal = read(&["chainweb:\n  payloadProviders:\n    '0':\n      type: minimal\n"]).expect("parses");
+    assert_eq!(
+      minimal.config.payload_providers.validate(&dev).expect_err("refused"),
+      "Wrong payload provider type configuration for chain 0. Expected PactProvider but found Minimal"
+    );
+    let unknown = read(&["chainweb:\n  payloadProviders:\n    '*':\n      type: cosmos\n"]).expect_err("refused");
+    assert!(unknown.contains("Unknown provider type"), "{unknown}");
+    let key = read(&["chainweb:\n  payloadProviders:\n    'some-chains':\n      type: pact\n"]).expect_err("refused");
+    assert!(key.contains("failed to parse chain key"), "{key}");
+    let unsupported =
+      read(&["chainweb:\n  payloadProviders:\n    '0':\n      type: pact\n      allowReadsInLocal: true\n"])
+        .expect_err("refused");
+    assert!(
+      unsupported.contains("allowReadsInLocal: not supported"),
+      "{unsupported}"
+    );
+    // Pact everywhere is fine on a 3.2.1 network.
+    star
+      .config
+      .payload_providers
+      .validate(&ChainwebVersion::mainnet01())
+      .expect("valid on mainnet");
+  }
+
+  /// On a 3.2.1 configuration the top-level Pact keys are every Pact
+  /// chain's, and an entry overrides them for its chains alone.
+  #[test]
+  fn top_level_pact_keys_are_every_pact_chains_defaults() {
+    use pactbox_chainweb_version::{ChainId, ChainwebVersion};
+
+    let mainnet = ChainwebVersion::mainnet01();
+    let loaded = read(&["chainweb:\n  gasLimitOfBlock: 200000\n  reintroTxs: false\n  payloadProviders:\n    chain-3:\n      type: pact\n      gasLimitOfBlock: 120000\n      reintroTxs: true\n"])
+      .expect("parses");
+    loaded.config.payload_providers.validate(&mainnet).expect("valid");
+    let runtime = loaded.config.providers(&mainnet);
+    let pact = runtime.pact.as_ref().expect("Pact chains");
+    assert_eq!(pact.len(), 20);
+    assert_eq!(pact[&ChainId(0)].limits.block_gas_limit, 200_000);
+    assert!(!pact[&ChainId(0)].reintroduce);
+    assert_eq!(pact[&ChainId(3)].limits.block_gas_limit, 120_000);
+    assert!(pact[&ChainId(3)].reintroduce);
+  }
 }

@@ -42,7 +42,9 @@ use pactbox_crypto::PactHash;
 
 use crate::fork::{fork_from, fork_info};
 use crate::metrics::{Metrics, Scrape};
-use crate::provider::{ChainProvider, EvmChain, EvmPayloads, MinimalPayloads, Other, PayloadProviders};
+use crate::provider::{
+  ChainProvider, Configured, EvmChain, EvmPayloads, MinimalPayloads, Other, PactChainConfig, PayloadProviders, Resolved,
+};
 use crate::worker::{ChainWorker, WorkerConfig};
 
 /// The node's clock, in microseconds since the POSIX epoch.
@@ -222,6 +224,9 @@ pub struct Node {
   chains: RwLock<BTreeMap<ChainId, ChainWorker>>,
   worker_config: WorkerConfig,
   payload_providers: PayloadProviders,
+  /// What runs each chain, resolved once from the version and the
+  /// configuration.
+  providers: Resolved,
   /// Blocks the Pact service refused, persisted in the store.
   refused: Mutex<BTreeSet<BlockHash>>,
   /// The cut the node serves and mines on ([`Node::cut`]).
@@ -253,7 +258,7 @@ impl Node {
       version: version.clone(),
       settings: ExecSettings::chainweb(),
       miner: Miner::none(),
-      limits: config.limits,
+      limits: config.limits.clone(),
       reintroduce: config.reintroduce,
       reorg_limit: config.reorg_limit,
       tx_time_limit: config.tx_time_limit,
@@ -262,6 +267,13 @@ impl Node {
       clock: Arc::from(clock),
     };
     let current = RwLock::new(store.cut()?);
+    let pact = PactChainConfig {
+      limits: config.limits,
+      reintroduce: config.reintroduce,
+      mempool_p2p: true,
+      local_timeout: config.local_timeout,
+    };
+    let providers = config.payload_providers.resolve(&version, &pact);
     let node = Self {
       store,
       versions: Versions::new(vec![version.clone()]),
@@ -269,12 +281,13 @@ impl Node {
       chains: RwLock::new(BTreeMap::new()),
       worker_config,
       payload_providers: config.payload_providers,
+      providers,
       refused: Mutex::new(refused),
       current,
       others: RwLock::new(BTreeMap::new()),
     };
     for chain in node.version.graph.chains() {
-      match ChainProvider::of_with(&node.version, chain, &node.payload_providers) {
+      match node.provider(chain) {
         ChainProvider::Pact if node.store.head(chain)?.is_some() => node.run(chain)?,
         ChainProvider::Pact => {},
         other => {
@@ -287,15 +300,33 @@ impl Node {
     Ok(node)
   }
 
+  /// The worker configuration of a Pact chain: the node's, with the
+  /// chain's own limits, reintroduction and local timeout.
+  fn worker_config(&self, chain: ChainId) -> WorkerConfig {
+    let mut config = self.worker_config.clone();
+    if let Configured::Pact(pact) = self.providers.get(chain) {
+      config.limits = pact.limits.clone();
+      config.reintroduce = pact.reintroduce;
+      config.local_timeout = pact.local_timeout;
+    }
+    config
+  }
+
   /// Starts `chain`, which Pact does not run, on its branch.
   fn run_other(&self, chain: ChainId, provider: ChainProvider) -> Result<(), NodeError> {
     let other = match provider {
-      ChainProvider::Minimal => Other::Minimal(Box::new(Mutex::new(MinimalProvider::new(
-        self.version.code,
-        chain,
-        self.payload_providers.minimal.clone(),
-        MinimalPayloads(self.store.clone()),
-      )))),
+      ChainProvider::Minimal => {
+        let config = match self.providers.get(chain) {
+          Configured::Minimal(m) => m.clone(),
+          _ => self.payload_providers.minimal.clone(),
+        };
+        Other::Minimal(Box::new(Mutex::new(MinimalProvider::new(
+          self.version.code,
+          chain,
+          config,
+          MinimalPayloads(self.store.clone()),
+        ))))
+      },
       ChainProvider::Evm => {
         let Some(ProviderKind::Evm { chain_id: eth_chain_id }) = self.version.provider(chain) else {
           return Err(NodeError::Genesis(chain, "not an EVM chain".to_owned()));
@@ -307,7 +338,10 @@ impl Node {
           .payload_providers
           .engine_for(chain)
           .map_err(|e| NodeError::Genesis(chain, e))?;
-        let evm_cfg = self.payload_providers.evm.get(&chain);
+        let evm_cfg = match self.providers.get(chain) {
+          Configured::Evm(c) => Some(c),
+          _ => None,
+        };
         let provider_cfg = EvmProviderConfig {
           miner_address: evm_cfg.and_then(|c| c.miner_address),
           validation: evm_cfg.map_or(pactbox_chainweb_evm::ValidationPolicy::Strict, |c| c.validation),
@@ -413,7 +447,7 @@ impl Node {
   }
 
   fn run(&self, chain: ChainId) -> Result<(), NodeError> {
-    let worker = ChainWorker::spawn(chain, self.worker_config.clone(), None)?;
+    let worker = ChainWorker::spawn(chain, self.worker_config(chain), None)?;
     self
       .chains
       .write()
@@ -514,18 +548,19 @@ impl Node {
   /// What runs `chain`'s blocks on this node.
   #[must_use]
   pub fn provider(&self, chain: ChainId) -> ChainProvider {
-    ChainProvider::of_with(&self.version, chain, &self.payload_providers)
+    self.providers.kind(chain)
+  }
+
+  /// What runs every chain on this node.
+  #[must_use]
+  pub fn providers(&self) -> &Resolved {
+    &self.providers
   }
 
   /// Chains with an active EVM provider configured on this node.
   #[must_use]
   pub fn evm_chains(&self) -> BTreeSet<ChainId> {
-    self
-      .version
-      .graph
-      .chains()
-      .filter(|&c| self.provider(c) == ChainProvider::Evm)
-      .collect()
+    self.providers.chains(ChainProvider::Evm).collect()
   }
 
   /// The chains whose Pact state the node runs.
@@ -573,12 +608,11 @@ impl Node {
       self.make_current();
       return Ok(started);
     }
-    let config = &self.worker_config;
     let spawned: Vec<(ChainId, Result<ChainWorker, NodeError>)> = std::thread::scope(|s| {
       let handles: Vec<_> = todo
         .into_iter()
         .map(|(chain, payload)| {
-          let cfg = config.clone();
+          let cfg = self.worker_config(chain);
           s.spawn(move || (chain, ChainWorker::spawn(chain, cfg, Some(payload))))
         })
         .collect();
@@ -659,7 +693,7 @@ impl Node {
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .contains_key(&chain);
-      if already || !database.exists() {
+      if already || !database.exists() || self.provider(chain) != ChainProvider::Pact {
         continue;
       }
       let snapshot = Snapshot {
@@ -1235,16 +1269,19 @@ impl Node {
     state.set_spv(oracle);
     state.begin_block(!block.active(Fork::Chainweb230Pact));
     let config = &self.worker_config;
+    let Configured::Pact(pact) = self.providers.get(chain) else {
+      return Err(NodeError::NotRunning(chain).into());
+    };
     let run = |state: &mut PactState| {
       local.run(
         state,
         &block,
         &config.settings,
         &config.miner,
-        config.limits.block_gas_limit,
+        pact.limits.block_gas_limit,
       )
     };
-    let result = match config.local_timeout {
+    let result = match pact.local_timeout {
       None => run(&mut state),
       Some(limit) => within(&mut state, started, limit, run).unwrap_or_else(|| {
         tracing::error!(target: "pact", "Local action timed out for cwtx: {}", command.hash);

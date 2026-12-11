@@ -11,6 +11,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use pactbox_api::Command;
+use pactbox_chainweb_genesis::genesis_payload_hash;
 use pactbox_chainweb_header::{BlockHash, BlockHeader};
 use pactbox_chainweb_mempool::sync::{self, Pool};
 use pactbox_chainweb_mempool::{
@@ -129,8 +130,14 @@ impl ChainWorker {
             return;
           },
         };
+        let committed = genesis_payload_hash(&config.version, chain);
         if let Some(payload) = genesis
-          && let Err(e) = config.store.init_genesis(&mut state, &mut executor, &payload)
+          && let Err(e) = config.store.init_genesis_under(
+            &mut state,
+            &mut executor,
+            &payload,
+            committed.unwrap_or(payload.payload.hash),
+          )
         {
           let err = match e {
             ReplayError::Store(e) => NodeError::Store(e),

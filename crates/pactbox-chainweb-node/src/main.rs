@@ -17,6 +17,7 @@
 
 mod present;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -37,7 +38,7 @@ use pactbox_chainweb_pact::executes;
 use pactbox_chainweb_rest::AccessLog;
 use pactbox_chainweb_store::{ForkPruning, Retention, Store, consensus_final};
 use pactbox_chainweb_sync::{CutHashes, Dial, Http, Https, NetworkId, NodeApi, PeerDb, PeerInfo, RestSource};
-use pactbox_chainweb_version::ChainwebVersion;
+use pactbox_chainweb_version::{ChainId, ChainwebVersion};
 
 /// True once structured JSON logging has been installed on stderr, so human
 /// plain-text errors are not mixed into a JSON stderr stream.
@@ -335,7 +336,13 @@ fn follow(config: &Config, from: Option<u64>, max_height: Option<u64>, http_peer
   } else {
     Start::Tip
   };
-  let mut follower = Follower::start(&store, Dialler::new(&version, http_peers), peers, start)?;
+  let kinds = config
+    .providers(&version)
+    .resolve(&version, &config.pact_defaults())
+    .kinds();
+  let mut follower = Follower::start(&store, Dialler::new(&version, http_peers), peers, start)?
+    .with_providers(kinds)
+    .with_evm_backfill(config.payload_providers.evm_backfill(&version));
   let start_desc = format!("{} ({start:?})", describe(follower.cut()));
   present::print_follow_banner(&version, config, &data, &start_desc, max_height, peer_count, http_peers);
   tracing::info!(target: "cut", "starting at {start_desc}");
@@ -458,7 +465,7 @@ fn node_config(
   data: &Path,
   metrics: &Arc<Metrics>,
 ) -> Result<NodeConfig, String> {
-  let mut payload_providers = config.payload_providers.to_runtime();
+  let mut payload_providers = config.providers(version);
   payload_providers.start_embedded(version, data)?;
   Ok(NodeConfig {
     limits: Limits {
@@ -534,6 +541,7 @@ fn start_point(
   store: &Store,
   version: &ChainwebVersion,
   start: &Launch,
+  kinds: &BTreeMap<ChainId, ChainProvider>,
 ) -> Result<(Start, bool), Box<dyn std::error::Error>> {
   let resumed = store.stored_cut()?.is_some() || !store.cut()?.is_empty();
   let at = match (start.at, &start.snapshot) {
@@ -547,7 +555,7 @@ fn start_point(
       if version
         .graph
         .chains()
-        .all(|c| ChainProvider::of(version, c) != ChainProvider::Pact || executes(version, c, 0)) =>
+        .all(|c| kinds.get(&c) != Some(&ChainProvider::Pact) || executes(version, c, 0)) =>
     {
       Start::At(0)
     },
@@ -583,11 +591,14 @@ fn run(loaded: &Loaded, start: &Launch, shadow: Option<&ShadowArgs>) -> Outcome 
   let offered = p2p.offered();
   let version_name = version.name.clone();
   let store = Store::open(&data, version.clone())?;
-  let (from, resumed) = start_point(&store, &version, start)?;
-  let evm_chains = config.payload_providers.evm.keys().copied().collect();
+  let kinds = config
+    .providers(&version)
+    .resolve(&version, &config.pact_defaults())
+    .kinds();
+  let (from, resumed) = start_point(&store, &version, start, &kinds)?;
   let mut follower = Follower::start(&store, Dialler::new(&version, start.http_peers), p2p.peers(), from)?
-    .with_evm_chains(evm_chains)
-    .with_evm_backfill(config.payload_providers.evm_backfill());
+    .with_providers(kinds)
+    .with_evm_backfill(config.payload_providers.evm_backfill(&version));
   tracing::info!(target: "cut", "following from {} ({from:?})", describe(follower.cut()));
   let source = match (&start.snapshot, resumed) {
     (Some(_), false) => Some(

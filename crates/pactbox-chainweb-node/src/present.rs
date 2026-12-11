@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use pactbox_chainweb_node::config::{Config, Format, Level};
-use pactbox_chainweb_node::{ChainProvider, outln, ui};
+use pactbox_chainweb_node::{Configured, outln, ui};
 use pactbox_chainweb_store::{Compacted, ForkPruning, Retention};
 use pactbox_chainweb_version::ChainwebVersion;
 
@@ -343,30 +343,25 @@ fn format_mining(config: &Config, version: &ChainwebVersion, standalone: bool) -
 }
 
 fn format_providers(version: &ChainwebVersion, config: &Config) -> String {
-  let runtime = config.payload_providers.to_runtime();
+  let resolved = config.providers(version).resolve(version, &config.pact_defaults());
   let mut pact = Vec::new();
   let mut minimal = Vec::new();
   let mut evm_embedded = Vec::new();
   let mut evm_external = Vec::new();
   let mut disabled = Vec::new();
 
-  for chain in version.graph.chains() {
-    match ChainProvider::of_with(version, chain, &runtime) {
-      ChainProvider::Pact => pact.push(chain.0),
-      ChainProvider::Minimal => minimal.push(chain.0),
-      ChainProvider::Evm => {
-        let external = config
-          .payload_providers
-          .evm
-          .get(&chain)
-          .is_some_and(|c| c.engine_uri.is_some());
-        if external {
+  for (chain, configured) in resolved.iter() {
+    match configured {
+      Configured::Pact(_) => pact.push(chain.0),
+      Configured::Minimal(_) => minimal.push(chain.0),
+      Configured::Evm(c) => {
+        if c.engine_uri.is_some() {
           evm_external.push(chain.0);
         } else {
           evm_embedded.push(chain.0);
         }
       },
-      ChainProvider::Disabled => disabled.push(chain.0),
+      Configured::Disabled => disabled.push(chain.0),
     }
   }
 
@@ -423,7 +418,7 @@ mod tests {
     let evm_dev = ChainwebVersion::evm_development();
     assert_eq!(
       format_providers(&evm_dev, &evm_cfg),
-      "Minimal (25–97) · headers-only (0–24)"
+      "Pact (0–19) · Minimal (25–97) · headers-only (20–24)"
     );
 
     evm_cfg.payload_providers.evm.insert(
@@ -442,7 +437,7 @@ mod tests {
     );
     assert_eq!(
       format_providers(&evm_dev, &evm_cfg),
-      "Minimal (25–97) · EVM (21 · embedded reth) · EVM (20 · external) · headers-only (0–19, 22–24)"
+      "Pact (0–19) · Minimal (25–97) · EVM (21 · embedded reth) · EVM (20 · external) · headers-only (22–24)"
     );
   }
 
