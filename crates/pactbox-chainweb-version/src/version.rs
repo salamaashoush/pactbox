@@ -482,6 +482,17 @@ mod tests {
   }
 
   #[test]
+  fn signature_prices() {
+    use InitialGasModel::{Post31, Post32, Post33, Pre31};
+    let post33: Vec<u64> = POST_QUANTUM_SCHEMES.iter().map(|s| Post33.signature_cost(s)).collect();
+    assert_eq!(post33, [21, 145, 526, 816, 1_584, 3_992]);
+    assert_eq!(
+      [Pre31, Post31, Post32, Post33].map(|m| m.signature_cost("ED448")),
+      [0, 0, u64::MAX, 145]
+    );
+  }
+
+  #[test]
   fn rules_take_the_newest_point_reached() {
     let rule = Rule {
       above: vec![(ForkHeight::Number(1), "post32"), (ForkHeight::Height(10), "post31")],
