@@ -1,13 +1,12 @@
-//! One dedicated worker thread per running chain, owning that chain's
-//! `!Send` Pact state (`RocksPactDb` over `RocksDB`), `Executor`, and
-//! `Mempool` thread-locally with zero locks. Every chain executes blocks,
-//! builds primed mining payloads, validates mempool submissions, and
-//! compacts online in parallel across CPU cores.
+//! The Pact provider: a chain's `!Send` Pact state (`RocksPactDb` over
+//! `RocksDB`), its `Executor` and its `Mempool`, owned by the chain's
+//! driver on the driver's shard ([`crate::driver`]). It runs the blocks of
+//! a fork, builds blocks to mine, checks mempool submissions, and compacts
+//! its state.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
-use std::sync::{Arc, mpsc};
-use std::thread::JoinHandle;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pactbox_api::Command;
@@ -26,11 +25,9 @@ use pactbox_chainweb_store::{ChainState, ReplayError, Store, StoreError, StoreOr
 use pactbox_chainweb_version::{ChainId, ChainwebVersion};
 use pactbox_crypto::PactHash;
 
+use crate::driver::{Context, Failure, Provider};
 use crate::metrics::Metrics;
-use crate::node::{Advanced, NodeError, Submission};
-
-/// Asynchronous reply handle returned by [`ChainWorker`] operations.
-pub(crate) type Reply<T> = mpsc::Receiver<Result<T, NodeError>>;
+use crate::node::{NodeError, Submission};
 
 /// A parent header paired with a newly built candidate block.
 pub(crate) type BuiltBlock = (BlockHeader, NewBlock);
@@ -44,241 +41,13 @@ pub(crate) struct WorkerConfig {
   pub miner: Miner,
   pub limits: Limits,
   pub reintroduce: bool,
-  pub reorg_limit: u64,
   pub tx_time_limit: Option<Duration>,
   pub local_timeout: Option<Duration>,
   pub metrics: Arc<Metrics>,
   pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
-enum ChainJob {
-  Sync {
-    fork: Box<ForkInfo>,
-    refused: BTreeSet<BlockHash>,
-    reply: mpsc::SyncSender<Result<Advanced, NodeError>>,
-  },
-  Submit {
-    commands: Vec<Command>,
-    reply: mpsc::SyncSender<Result<Vec<PactHash>, Submission>>,
-  },
-  NewBlock {
-    miner: Miner,
-    start: Vec<Command>,
-    reply: mpsc::SyncSender<Result<(BlockHeader, NewBlock), NodeError>>,
-  },
-  Compact {
-    target: u64,
-    reply: mpsc::SyncSender<Result<u64, NodeError>>,
-  },
-  PendingHashes {
-    reply: mpsc::SyncSender<Vec<PactHash>>,
-  },
-  MempoolLen {
-    reply: mpsc::SyncSender<usize>,
-  },
-  IsBadlisted {
-    key: PactHash,
-    reply: mpsc::SyncSender<bool>,
-  },
-  MempoolPending {
-    since: Option<HighwaterMark>,
-    reply: mpsc::SyncSender<PendingTransactions>,
-  },
-  MempoolMember {
-    hashes: Vec<PactHash>,
-    reply: mpsc::SyncSender<Vec<bool>>,
-  },
-  MempoolLookup {
-    hashes: Vec<PactHash>,
-    reply: mpsc::SyncSender<Vec<LookupResult<String>>>,
-  },
-  MempoolInsert {
-    txs: Vec<Transaction>,
-    reply: mpsc::SyncSender<Result<(), NodeError>>,
-  },
-  MempoolBatchesFor {
-    remote: BTreeSet<PactHash>,
-    reply: mpsc::SyncSender<Result<Vec<Vec<Transaction>>, NodeError>>,
-  },
-}
-
-/// Handle to one chain's dedicated execution thread.
-pub(crate) struct ChainWorker {
-  chain: ChainId,
-  tx: Option<mpsc::Sender<ChainJob>>,
-  handle: Option<JoinHandle<()>>,
-}
-
-impl ChainWorker {
-  /// Spawns a worker thread for `chain`, opening its Pact state from the
-  /// store (and running `genesis_payload` first when provided).
-  pub(crate) fn spawn(
-    chain: ChainId,
-    config: WorkerConfig,
-    genesis: Option<PayloadWithOutputs>,
-  ) -> Result<Self, NodeError> {
-    let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), NodeError>>(1);
-    let (tx, rx) = mpsc::channel::<ChainJob>();
-    let handle = std::thread::Builder::new()
-      .name(format!("chain-{chain}"))
-      .spawn(move || {
-        let mut executor = Executor::new();
-        let mut state = match config.store.open_chain(chain) {
-          Ok(s) => s,
-          Err(e) => {
-            let _ = ready_tx.send(Err(NodeError::Store(e)));
-            return;
-          },
-        };
-        let committed = genesis_payload_hash(&config.version, chain);
-        if let Some(payload) = genesis
-          && let Err(e) = config.store.init_genesis_under(
-            &mut state,
-            &mut executor,
-            &payload,
-            committed.unwrap_or(payload.payload.hash),
-          )
-        {
-          let err = match e {
-            ReplayError::Store(e) => NodeError::Store(e),
-            e => NodeError::Genesis(chain, e.to_string()),
-          };
-          let _ = ready_tx.send(Err(err));
-          return;
-        }
-        let mempool_config = Config::new(chain, config.version.name.clone(), config.limits.clone());
-        let mempool = Mempool::new(mempool_config, (config.clock)());
-        if ready_tx.send(Ok(())).is_err() {
-          return;
-        }
-        let mut runner = Runner {
-          chain,
-          config,
-          state,
-          executor,
-          mempool,
-        };
-        while let Ok(job) = rx.recv() {
-          runner.handle(job);
-        }
-      })
-      .map_err(|e| NodeError::Missing(format!("spawn chain {chain} worker: {e}")))?;
-    ready_rx
-      .recv()
-      .map_err(|_| NodeError::Missing(format!("chain {chain} worker stopped before starting")))??;
-    Ok(Self {
-      chain,
-      tx: Some(tx),
-      handle: Some(handle),
-    })
-  }
-
-  fn stopped(&self) -> NodeError {
-    NodeError::NotRunning(self.chain)
-  }
-
-  fn send(&self, job: ChainJob) -> Result<(), NodeError> {
-    self
-      .tx
-      .as_ref()
-      .ok_or_else(|| self.stopped())?
-      .send(job)
-      .map_err(|_| self.stopped())
-  }
-
-  /// Dispatches a sync to `fork` asynchronously so callers can fan out
-  /// across all chains in parallel before awaiting replies. A block of
-  /// `refused` in the fork is not run again.
-  pub(crate) fn start_sync(&self, fork: ForkInfo, refused: BTreeSet<BlockHash>) -> Result<Reply<Advanced>, NodeError> {
-    let (reply, rx) = mpsc::sync_channel(1);
-    self.send(ChainJob::Sync {
-      fork: Box::new(fork),
-      refused,
-      reply,
-    })?;
-    Ok(rx)
-  }
-
-  /// Dispatches mining block construction asynchronously for parallel
-  /// priming across chains.
-  pub(crate) fn start_new_block(&self, miner: Miner, start: Vec<Command>) -> Result<Reply<BuiltBlock>, NodeError> {
-    let (reply, rx) = mpsc::sync_channel(1);
-    self.send(ChainJob::NewBlock { miner, start, reply })?;
-    Ok(rx)
-  }
-
-  /// Dispatches live online compaction on this chain's open SQLite handle.
-  pub(crate) fn start_compact(&self, target: u64) -> Result<Reply<u64>, NodeError> {
-    let (reply, rx) = mpsc::sync_channel(1);
-    self.send(ChainJob::Compact { target, reply })?;
-    Ok(rx)
-  }
-
-  pub(crate) fn submit(&self, commands: Vec<Command>) -> Result<Vec<PactHash>, Submission> {
-    let (reply, rx) = mpsc::sync_channel(1);
-    self.send(ChainJob::Submit { commands, reply })?;
-    rx.recv().map_err(|_| Submission::Node(self.stopped()))?
-  }
-
-  pub(crate) fn pending_hashes(&self) -> Result<Vec<PactHash>, NodeError> {
-    let (reply, rx) = mpsc::sync_channel(1);
-    self.send(ChainJob::PendingHashes { reply })?;
-    rx.recv().map_err(|_| self.stopped())
-  }
-
-  pub(crate) fn mempool_len(&self) -> Result<usize, NodeError> {
-    let (reply, rx) = mpsc::sync_channel(1);
-    self.send(ChainJob::MempoolLen { reply })?;
-    rx.recv().map_err(|_| self.stopped())
-  }
-
-  pub(crate) fn is_badlisted(&self, key: PactHash) -> Result<bool, NodeError> {
-    let (reply, rx) = mpsc::sync_channel(1);
-    self.send(ChainJob::IsBadlisted { key, reply })?;
-    rx.recv().map_err(|_| self.stopped())
-  }
-
-  pub(crate) fn mempool_pending(&self, since: Option<HighwaterMark>) -> Result<PendingTransactions, NodeError> {
-    let (reply, rx) = mpsc::sync_channel(1);
-    self.send(ChainJob::MempoolPending { since, reply })?;
-    rx.recv().map_err(|_| self.stopped())
-  }
-
-  pub(crate) fn mempool_member(&self, hashes: Vec<PactHash>) -> Result<Vec<bool>, NodeError> {
-    let (reply, rx) = mpsc::sync_channel(1);
-    self.send(ChainJob::MempoolMember { hashes, reply })?;
-    rx.recv().map_err(|_| self.stopped())
-  }
-
-  pub(crate) fn mempool_lookup(&self, hashes: Vec<PactHash>) -> Result<Vec<LookupResult<String>>, NodeError> {
-    let (reply, rx) = mpsc::sync_channel(1);
-    self.send(ChainJob::MempoolLookup { hashes, reply })?;
-    rx.recv().map_err(|_| self.stopped())
-  }
-
-  pub(crate) fn mempool_insert(&self, txs: Vec<Transaction>) -> Result<(), NodeError> {
-    let (reply, rx) = mpsc::sync_channel(1);
-    self.send(ChainJob::MempoolInsert { txs, reply })?;
-    rx.recv().map_err(|_| self.stopped())?
-  }
-
-  pub(crate) fn mempool_batches_for(&self, remote: BTreeSet<PactHash>) -> Result<Vec<Vec<Transaction>>, NodeError> {
-    let (reply, rx) = mpsc::sync_channel(1);
-    self.send(ChainJob::MempoolBatchesFor { remote, reply })?;
-    rx.recv().map_err(|_| self.stopped())?
-  }
-}
-
-impl Drop for ChainWorker {
-  fn drop(&mut self) {
-    self.tx.take();
-    if let Some(handle) = self.handle.take() {
-      let _ = handle.join();
-    }
-  }
-}
-
-struct Runner {
+pub(crate) struct Runner {
   chain: ChainId,
   config: WorkerConfig,
   state: ChainState,
@@ -287,51 +56,82 @@ struct Runner {
 }
 
 impl Runner {
-  fn handle(&mut self, job: ChainJob) {
-    match job {
-      ChainJob::Sync { fork, refused, reply } => {
-        let _ = reply.send(self.sync(&fork, &refused));
-      },
-      ChainJob::Submit { commands, reply } => {
-        let _ = reply.send(self.submit(&commands));
-      },
-      ChainJob::NewBlock { miner, start, reply } => {
-        let _ = reply.send(self.new_block(&miner, &start));
-      },
-      ChainJob::Compact { target, reply } => {
-        let _ = reply.send(self.compact(target));
-      },
-      ChainJob::PendingHashes { reply } => {
-        let _ = reply.send(self.mempool.pending_hashes());
-      },
-      ChainJob::MempoolLen { reply } => {
-        let _ = reply.send(self.mempool.len());
-      },
-      ChainJob::IsBadlisted { key, reply } => {
-        let _ = reply.send(self.mempool.is_badlisted(&key));
-      },
-      ChainJob::MempoolPending { since, reply } => {
-        let _ = reply.send(self.mempool.get_pending(since));
-      },
-      ChainJob::MempoolMember { hashes, reply } => {
-        let _ = reply.send(self.mempool.member(&hashes));
-      },
-      ChainJob::MempoolLookup { hashes, reply } => {
-        let res = self
-          .mempool
-          .lookup(&hashes)
-          .into_iter()
-          .map(|r| r.map(Transaction::encode))
-          .collect();
-        let _ = reply.send(res);
-      },
-      ChainJob::MempoolInsert { txs, reply } => {
-        let _ = reply.send(self.with_pool(|pool| pool.insert(txs)));
-      },
-      ChainJob::MempoolBatchesFor { remote, reply } => {
-        let _ = reply.send(self.with_pool(|pool| pool.batches_for(&remote)));
-      },
+  /// `chain`'s Pact service over its state in the store, running
+  /// `genesis` first when given.
+  ///
+  /// # Errors
+  ///
+  /// Storage failing, or the genesis block failing.
+  pub(crate) fn open(
+    chain: ChainId,
+    config: WorkerConfig,
+    genesis: Option<PayloadWithOutputs>,
+  ) -> Result<Self, NodeError> {
+    let mut executor = Executor::new();
+    let mut state = config.store.open_chain(chain)?;
+    let committed = genesis_payload_hash(&config.version, chain);
+    if let Some(payload) = genesis
+      && let Err(e) = config.store.init_genesis_under(
+        &mut state,
+        &mut executor,
+        &payload,
+        committed.unwrap_or(payload.payload.hash),
+      )
+    {
+      return Err(match e {
+        ReplayError::Store(e) => NodeError::Store(e),
+        e => NodeError::Genesis(chain, e.to_string()),
+      });
     }
+    let mempool_config = Config::new(chain, config.version.name.clone(), config.limits.clone());
+    let mempool = Mempool::new(mempool_config, (config.clock)());
+    Ok(Self {
+      chain,
+      config,
+      state,
+      executor,
+      mempool,
+    })
+  }
+
+  pub(crate) fn mempool_len(&self) -> usize {
+    self.mempool.len()
+  }
+
+  pub(crate) fn pending_hashes(&self) -> Vec<PactHash> {
+    self.mempool.pending_hashes()
+  }
+
+  pub(crate) fn is_badlisted(&self, key: PactHash) -> bool {
+    self.mempool.is_badlisted(&key)
+  }
+
+  pub(crate) fn mempool_pending(&self, since: Option<HighwaterMark>) -> PendingTransactions {
+    self.mempool.get_pending(since)
+  }
+
+  pub(crate) fn mempool_member(&self, hashes: &[PactHash]) -> Vec<bool> {
+    self.mempool.member(hashes)
+  }
+
+  pub(crate) fn mempool_lookup(&self, hashes: &[PactHash]) -> Vec<LookupResult<String>> {
+    self
+      .mempool
+      .lookup(hashes)
+      .into_iter()
+      .map(|r| r.map(Transaction::encode))
+      .collect()
+  }
+
+  pub(crate) fn mempool_insert(&mut self, txs: Vec<Transaction>) -> Result<(), NodeError> {
+    self.with_pool(|pool| pool.insert(txs))
+  }
+
+  pub(crate) fn mempool_batches_for(
+    &mut self,
+    remote: &BTreeSet<PactHash>,
+  ) -> Result<Vec<Vec<Transaction>>, NodeError> {
+    self.with_pool(|pool| pool.batches_for(remote))
   }
 
   fn head(&self) -> Result<BlockHeader, NodeError> {
@@ -364,29 +164,6 @@ impl Runner {
           .map_err(|e| NodeError::Missing(format!("a transaction of {}: {e}", header.hash())))
       })
       .collect()
-  }
-
-  /// Brings the chain to `fork`'s target, as [`PayloadProvider::sync_to`],
-  /// unless the fork holds a block refused before; what it ran and took
-  /// off the branch.
-  fn sync(&mut self, fork: &ForkInfo, refused: &BTreeSet<BlockHash>) -> Result<Advanced, NodeError> {
-    let hashes = fork.block_hashes();
-    if let Some(bad) = hashes.iter().find(|h| refused.contains(*h)) {
-      return Err(NodeError::RefusedBefore(*bad));
-    }
-    let before = self.head()?.height();
-    let reached = self.sync_to(fork)?;
-    if reached.latest.hash != fork.target.latest.hash {
-      return Ok(Advanced::default());
-    }
-    let base = fork
-      .trace
-      .first()
-      .map_or(fork.target.latest.height, |c| c.parent_height);
-    Ok(Advanced {
-      executed: hashes.len() as u64,
-      rewound: before.saturating_sub(base),
-    })
   }
 
   /// Runs `new`, which extends the branch at its head `parent`, each block
@@ -567,7 +344,7 @@ impl Runner {
     Ok(full)
   }
 
-  fn submit(&mut self, commands: &[Command]) -> Result<Vec<PactHash>, Submission> {
+  pub(crate) fn submit(&mut self, commands: &[Command]) -> Result<Vec<PactHash>, Submission> {
     let schemes = pactbox_chainweb_pact::sig_schemes(&self.config.version, self.chain);
     let txs = commands
       .iter()
@@ -623,7 +400,7 @@ impl Runner {
     Ok(f(&mut local))
   }
 
-  fn new_block(&mut self, miner: &Miner, start: &[Command]) -> Result<(BlockHeader, NewBlock), NodeError> {
+  pub(crate) fn new_block(&mut self, miner: &Miner, start: &[Command]) -> Result<(BlockHeader, NewBlock), NodeError> {
     let chain = self.chain;
     let parent = self.head()?;
     let oracle = Rc::new(self.config.store.oracle(&parent));
@@ -661,7 +438,7 @@ impl Runner {
     Ok((parent, built))
   }
 
-  fn compact(&mut self, target: u64) -> Result<u64, NodeError> {
+  pub(crate) fn compact(&mut self, target: u64) -> Result<u64, NodeError> {
     let end = self.config.store.clear_executed_below(self.chain, target)?;
     let dropped = self
       .state
@@ -700,14 +477,6 @@ impl PayloadProvider for Runner {
           .ok_or_else(|| NodeError::Missing(format!("header {hash}")))
       })
       .collect::<Result<Vec<_>, _>>()?;
-    let depth = head.height().saturating_sub(base.height());
-    if depth > self.config.reorg_limit {
-      return Err(NodeError::ReorgTooDeep {
-        chain,
-        depth,
-        limit: self.config.reorg_limit,
-      });
-    }
     if base.hash() == head.hash() {
       self.extend_branch(base, new)?;
     } else {
@@ -718,5 +487,21 @@ impl PayloadProvider for Runner {
 
   fn latest_payload(&self) -> Option<&NewPayload> {
     None
+  }
+}
+
+impl Provider for Runner {
+  fn sync_to(&mut self, _cx: &Context, fork: &ForkInfo) -> Result<ConsensusState, Failure> {
+    PayloadProvider::sync_to(self, fork).map_err(Failure::Node)
+  }
+
+  /// A Pact block joins the branch with the state it leaves, in one
+  /// write.
+  fn moves_branch(&self) -> bool {
+    true
+  }
+
+  fn pact(&mut self) -> Option<&mut Runner> {
+    Some(self)
   }
 }

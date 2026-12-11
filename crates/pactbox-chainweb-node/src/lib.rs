@@ -7,6 +7,7 @@
 
 mod backup;
 pub mod config;
+mod driver;
 mod follow;
 mod fork;
 mod metrics;

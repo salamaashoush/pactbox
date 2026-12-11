@@ -10,7 +10,9 @@ use std::fmt;
 use pactbox_chainweb_payload::{MinimalPayload, PayloadHash};
 use pactbox_chainweb_version::ChainId;
 
-use crate::{ConsensusState, EvaluationCtx, Fault, ForkInfo, NewBlockCtx, NewPayload, PayloadProvider, SyncState};
+use crate::{
+  ConsensusState, EvaluationCtx, Fault, ForkInfo, NewBlockCtx, NewPayload, PayloadProvider, SyncError, SyncState,
+};
 
 /// Where a Minimal chain's payloads are kept.
 pub trait MinimalStore {
@@ -233,17 +235,33 @@ impl<S: MinimalStore> MinimalProvider<S> {
   }
 }
 
-impl<S: MinimalStore> PayloadProvider for MinimalProvider<S> {
-  type Error = MinimalError<S::Error>;
-
-  fn sync_to(&mut self, fork: &ForkInfo) -> Result<ConsensusState, Self::Error> {
+impl<S: MinimalStore> MinimalProvider<S> {
+  /// [`PayloadProvider::sync_to`], with what a failure proves about the
+  /// block it failed on.
+  ///
+  /// # Errors
+  ///
+  /// The first block whose payload is missing or fails a check, or the
+  /// store failing.
+  pub fn sync(&mut self, fork: &ForkInfo) -> Result<ConsensusState, SyncError<MinimalError<S::Error>>> {
     for ctx in &fork.trace {
-      self.accept(ctx)?;
+      self.accept(ctx).map_err(|error| SyncError {
+        fault: error.fault_at(ctx.height()),
+        error,
+      })?;
     }
     if let Some(next) = fork.new_block {
       self.offer(&fork.target.latest, next);
     }
     Ok(fork.target)
+  }
+}
+
+impl<S: MinimalStore> PayloadProvider for MinimalProvider<S> {
+  type Error = MinimalError<S::Error>;
+
+  fn sync_to(&mut self, fork: &ForkInfo) -> Result<ConsensusState, Self::Error> {
+    self.sync(fork).map_err(|e| e.error)
   }
 
   fn latest_payload(&self) -> Option<&NewPayload> {

@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use pactbox_chainweb_evm::{
@@ -15,7 +15,7 @@ use pactbox_chainweb_evm::{
 };
 use pactbox_chainweb_mempool::Limits;
 use pactbox_chainweb_payload::{MinimalPayload, PayloadHash};
-use pactbox_chainweb_provider::{MinimalConfig, MinimalProvider, MinimalStore};
+use pactbox_chainweb_provider::{MinimalConfig, MinimalStore};
 use pactbox_chainweb_store::{Store, StoreError};
 use pactbox_chainweb_version::{ChainId, ChainwebVersion, ProviderKind};
 
@@ -380,10 +380,3 @@ impl EvmStore for EvmPayloads {
 
 /// An EVM chain's provider on this node.
 pub(crate) type EvmChain = EvmProvider<Arc<dyn ExecutionEngine>, EvmPayloads>;
-
-/// A chain Pact does not run.
-pub(crate) enum Other {
-  Minimal(Box<Mutex<MinimalProvider<MinimalPayloads>>>),
-  Evm(Box<Mutex<EvmChain>>),
-  Disabled,
-}

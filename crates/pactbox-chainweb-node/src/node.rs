@@ -17,9 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Instant;
 
 use pactbox_api::{Command, CommandResult, LocalOptions};
-use pactbox_chainweb_evm::{
-  BlockNumberOrTag, EvmHeader, EvmPayload, EvmProvider, EvmProviderConfig, EvmStore, XEventId,
-};
+use pactbox_chainweb_evm::{EvmPayload, EvmProvider, EvmProviderConfig, XEventId};
 use pactbox_chainweb_genesis::{genesis_payload, genesis_payload_hash};
 use pactbox_chainweb_header::{BlockHash, BlockHeader, Cut, CutError, Versions, genesis_header};
 use pactbox_chainweb_mempool::{
@@ -29,23 +27,30 @@ use pactbox_chainweb_pact::{
   BlockEnv, BlockError, ExecSettings, Invalid, LocalCommand, LocalRefusal, LocalResult, Miner, NewBlock, PactState,
   executes, set_legacy_natives, with_block_metadata, within,
 };
-use pactbox_chainweb_payload::{BlockOutputs, BlockPayload, MinimalPayload, PayloadHash};
-use pactbox_chainweb_provider::{
-  ConsensusState, Fault, ForkInfo, MinimalProvider, NewBlockCtx, PayloadProvider, SyncState,
-};
-use pactbox_chainweb_rest::{EventProofError, Internal};
+use pactbox_chainweb_payload::{BlockOutputs, BlockPayload, MinimalPayload, PayloadHash, PayloadWithOutputs};
+use pactbox_chainweb_provider::MinimalProvider;
+use pactbox_chainweb_rest::EventProofError;
 use pactbox_chainweb_spv::{OutputProof, ProofError, ProofSource, output_proof};
 use pactbox_chainweb_store::{Compacted, ImportError, Imported, Retention, Snapshot, Store, StoreError};
 use pactbox_chainweb_sync::BlockSource;
 use pactbox_chainweb_version::{ChainId, ChainwebVersion, Fork, ProviderKind};
 use pactbox_crypto::PactHash;
 
-use crate::fork::{fork_from, fork_info};
+use crate::driver::{Context, Driver, Drivers, EvmDriver, MinimalChain};
+use crate::fork::fork_info;
 use crate::metrics::{Metrics, Scrape};
 use crate::provider::{
-  ChainProvider, Configured, EvmChain, EvmPayloads, MinimalPayloads, Other, PactChainConfig, PayloadProviders, Resolved,
+  ChainProvider, Configured, EvmPayloads, MinimalPayloads, PactChainConfig, PayloadProviders, Resolved,
 };
-use crate::worker::{ChainWorker, WorkerConfig};
+use crate::worker::{Runner, WorkerConfig};
+
+/// A chain's driver to start: what it runs and how it is made.
+type Starting = (
+  ChainId,
+  ChainProvider,
+  bool,
+  Box<dyn FnOnce() -> Result<Driver, NodeError> + Send>,
+);
 
 /// The node's clock, in microseconds since the POSIX epoch.
 pub type Clock = Box<dyn Fn() -> i64 + Send + Sync>;
@@ -215,13 +220,14 @@ impl Default for NodeConfig {
   }
 }
 
-/// Thread-safe validating Chainweb node backed by one parallel
-/// [`ChainWorker`] thread per running chain.
+/// Thread-safe validating Chainweb node: every chain it runs a provider
+/// for is a driver on the node's shards ([`crate::driver`]).
 pub struct Node {
   store: Store,
   version: ChainwebVersion,
   versions: Versions,
-  chains: RwLock<BTreeMap<ChainId, ChainWorker>>,
+  cx: Arc<Context>,
+  drivers: Drivers,
   worker_config: WorkerConfig,
   payload_providers: PayloadProviders,
   /// What runs each chain, resolved once from the version and the
@@ -231,8 +237,6 @@ pub struct Node {
   refused: Mutex<BTreeSet<BlockHash>>,
   /// The cut the node serves and mines on ([`Node::cut`]).
   current: RwLock<BTreeMap<ChainId, BlockHeader>>,
-  /// The chains Pact does not run.
-  others: RwLock<BTreeMap<ChainId, Other>>,
 }
 
 impl Node {
@@ -260,10 +264,9 @@ impl Node {
       miner: Miner::none(),
       limits: config.limits.clone(),
       reintroduce: config.reintroduce,
-      reorg_limit: config.reorg_limit,
       tx_time_limit: config.tx_time_limit,
       local_timeout: config.local_timeout,
-      metrics: config.metrics,
+      metrics: Arc::clone(&config.metrics),
       clock: Arc::from(clock),
     };
     let current = RwLock::new(store.cut()?);
@@ -274,29 +277,36 @@ impl Node {
       local_timeout: config.local_timeout,
     };
     let providers = config.payload_providers.resolve(&version, &pact);
+    let cx = Arc::new(Context {
+      store: store.clone(),
+      version: Arc::new(version.clone()),
+      reorg_limit: config.reorg_limit,
+      metrics: config.metrics,
+    });
     let node = Self {
       store,
       versions: Versions::new(vec![version.clone()]),
       version,
-      chains: RwLock::new(BTreeMap::new()),
+      cx,
+      drivers: Drivers::new()?,
       worker_config,
       payload_providers: config.payload_providers,
       providers,
       refused: Mutex::new(refused),
       current,
-      others: RwLock::new(BTreeMap::new()),
     };
+    let mut starting = Vec::new();
     for chain in node.version.graph.chains() {
-      match node.provider(chain) {
-        ChainProvider::Pact if node.store.head(chain)?.is_some() => node.run(chain)?,
-        ChainProvider::Pact => {},
-        other => {
-          if node.store.tip(chain)?.is_some() {
-            node.run_other(chain, other)?;
-          }
-        },
+      let started = match node.provider(chain) {
+        ChainProvider::Pact => node.store.head(chain)?.is_some(),
+        ChainProvider::Disabled => false,
+        ChainProvider::Minimal | ChainProvider::Evm => node.store.tip(chain)?.is_some(),
+      };
+      if started {
+        starting.push(node.driver(chain, None)?);
       }
     }
+    node.start(starting)?;
     Ok(node)
   }
 
@@ -312,22 +322,29 @@ impl Node {
     config
   }
 
-  /// Starts `chain`, which Pact does not run, on its branch.
-  fn run_other(&self, chain: ChainId, provider: ChainProvider) -> Result<(), NodeError> {
-    let other = match provider {
-      ChainProvider::Minimal => {
-        let config = match self.providers.get(chain) {
-          Configured::Minimal(m) => m.clone(),
-          _ => self.payload_providers.minimal.clone(),
-        };
-        Other::Minimal(Box::new(Mutex::new(MinimalProvider::new(
+  /// How to start `chain`'s driver: its provider made on the shard it
+  /// lands on, a Pact chain running `genesis` first when given.
+  fn driver(&self, chain: ChainId, genesis: Option<PayloadWithOutputs>) -> Result<Starting, NodeError> {
+    let cx = Arc::clone(&self.cx);
+    let kind = self.provider(chain);
+    let make: Box<dyn FnOnce() -> Result<Driver, NodeError> + Send> = match self.providers.get(chain) {
+      Configured::Pact(_) => {
+        let config = self.worker_config(chain);
+        Box::new(move || {
+          let runner = Runner::open(chain, config, genesis)?;
+          Ok(Driver::new(chain, cx, Box::new(runner)))
+        })
+      },
+      Configured::Minimal(config) => {
+        let provider = MinimalProvider::new(
           self.version.code,
           chain,
-          config,
+          config.clone(),
           MinimalPayloads(self.store.clone()),
-        ))))
+        );
+        Box::new(move || Ok(Driver::new(chain, cx, Box::new(MinimalChain(provider)))))
       },
-      ChainProvider::Evm => {
+      Configured::Evm(evm_cfg) => {
         let Some(ProviderKind::Evm { chain_id: eth_chain_id }) = self.version.provider(chain) else {
           return Err(NodeError::Genesis(chain, "not an EVM chain".to_owned()));
         };
@@ -338,123 +355,61 @@ impl Node {
           .payload_providers
           .engine_for(chain)
           .map_err(|e| NodeError::Genesis(chain, e))?;
-        let evm_cfg = match self.providers.get(chain) {
-          Configured::Evm(c) => Some(c),
-          _ => None,
-        };
         let provider_cfg = EvmProviderConfig {
-          miner_address: evm_cfg.and_then(|c| c.miner_address),
-          validation: evm_cfg.map_or(pactbox_chainweb_evm::ValidationPolicy::Strict, |c| c.validation),
+          miner_address: evm_cfg.miner_address,
+          validation: evm_cfg.validation,
           ..EvmProviderConfig::default()
         };
-        let mut evm = EvmProvider::new(
-          self.version.clone(),
-          chain,
-          eth_chain_id,
-          &genesis,
-          provider_cfg,
-          engine,
-          EvmPayloads(self.store.clone()),
-        )
-        .map_err(|e| NodeError::Genesis(chain, e.to_string()))?;
-        if let Some(tip) = self.store.tip(chain)?
-          && tip.height() > genesis.height()
-        {
-          self.reconcile(&mut evm, &tip)?;
-        }
-        Other::Evm(Box::new(Mutex::new(evm)))
+        let version = self.version.clone();
+        Box::new(move || {
+          let evm = EvmProvider::new(
+            version,
+            chain,
+            eth_chain_id,
+            &genesis,
+            provider_cfg,
+            engine,
+            EvmPayloads(cx.store.clone()),
+          )
+          .map_err(|e| NodeError::Genesis(chain, e.to_string()))?;
+          let mut driver = EvmDriver(evm);
+          if let Some(tip) = cx.store.tip(chain)?
+            && tip.height() > genesis.height()
+          {
+            driver.reconcile(&cx, &tip)?;
+          }
+          Ok(Driver::new(chain, cx, Box::new(driver)))
+        })
       },
-      ChainProvider::Pact | ChainProvider::Disabled => Other::Disabled,
+      Configured::Disabled => return Err(NodeError::NotRunning(chain)),
     };
-    self
-      .others
-      .write()
-      .unwrap_or_else(PoisonError::into_inner)
-      .insert(chain, other);
-    Ok(())
+    Ok((chain, kind, kind == ChainProvider::Evm, make))
   }
 
-  /// Brings a restarted EVM chain's engine to the branch's tip. reth
-  /// persists a block some time after accepting it, so an engine stopped
-  /// abruptly can stand below the store: from the highest block of the
-  /// branch it holds, the blocks above are handed to it again from the
-  /// store, and if that fails the branch goes back to that block.
-  fn reconcile(&self, evm: &mut EvmChain, tip: &BlockHeader) -> Result<(), NodeError> {
-    let chain = tip.chain();
-    let provider = |error: String| NodeError::Provider { chain, error };
-    let ours = |h: &BlockHeader| -> Result<Option<EvmHeader>, NodeError> {
-      Ok(
-        EvmPayloads(self.store.clone())
-          .payload(&h.payload_hash())?
-          .map(|p| p.header),
-      )
-    };
-    let engine_head = evm
-      .engine()
-      .block_by_number(BlockNumberOrTag::Latest)
-      .map_err(|e| provider(e.to_string()))?
-      .map_or(0, |h| h.number);
-    let first = self.store.branch_start(chain)?.unwrap_or(0);
-    let mut at = self
-      .store
-      .on_branch(chain, tip.height().min(first.max(engine_head)))?
-      .ok_or_else(|| NodeError::Missing(format!("chain {chain}'s branch below {}", tip.height())))?;
-    let held = loop {
-      if let Some(header) = ours(&at)? {
-        let theirs = evm
-          .engine()
-          .block_by_number(BlockNumberOrTag::Number(header.number))
-          .map_err(|e| provider(e.to_string()))?;
-        if theirs.map(|h| h.block_hash()) == Some(header.block_hash()) {
-          break at;
-        }
+  /// Starts the drivers of `chains` in parallel.
+  fn start(&self, chains: Vec<Starting>) -> Result<Vec<ChainId>, NodeError> {
+    let mut started = Vec::new();
+    let mut failed = None;
+    for (chain, result) in self.drivers.start(chains) {
+      match result {
+        Ok(()) => started.push(chain),
+        Err(e) => {
+          failed.get_or_insert(e);
+        },
       }
-      if at.height() <= first {
-        break at;
-      }
-      at = self
-        .store
-        .on_branch(chain, at.height() - 1)?
-        .ok_or_else(|| NodeError::Missing(format!("chain {chain}'s block at {}", at.height() - 1)))?;
-    };
-    evm.restore_state(fork_info(&self.store, &self.version, &held, false)?.target);
-    if held.hash() == tip.hash() {
-      return Ok(());
     }
-    let replay = self.with_candidates(fork_from(&self.store, &self.version, &held, tip, false)?)?;
-    match evm.replay(&replay) {
-      Ok(reached) if reached == replay.target => {
-        tracing::info!(
-          target: "evm",
-          "chain {chain}: gave the engine blocks {} to {} back",
-          held.height() + 1,
-          tip.height()
-        );
-      },
-      reached => {
-        tracing::warn!(
-          target: "evm",
-          "chain {chain}: the engine stands at block {} and could not be given the blocks to {} ({}); the branch goes back to it",
-          held.height(),
-          tip.height(),
-          reached.map_or_else(|e| e.to_string(), |s| format!("it reached {}", s.latest.height)),
-        );
-        self.store.replace_synced(chain, held.height(), &[])?;
-        evm.restore_state(fork_info(&self.store, &self.version, &held, false)?.target);
-      },
-    }
-    Ok(())
+    self.make_current();
+    failed.map_or(Ok(started), Err)
   }
 
   fn run(&self, chain: ChainId) -> Result<(), NodeError> {
-    let worker = ChainWorker::spawn(chain, self.worker_config(chain), None)?;
-    self
-      .chains
-      .write()
-      .unwrap_or_else(PoisonError::into_inner)
-      .insert(chain, worker);
-    self.make_current();
-    Ok(())
+    let driver = self.driver(chain, None)?;
+    self.start(vec![driver]).map(drop)
+  }
+
+  /// Whether the node runs `chain`'s Pact service.
+  fn runs_pact(&self, chain: ChainId) -> bool {
+    self.drivers.chains().get(&chain) == Some(&ChainProvider::Pact)
   }
 
   /// Copies `chain`'s Pact database into the backup at `to`
@@ -465,12 +420,7 @@ impl Node {
   ///
   /// A chain the node does not run, or storage failing.
   pub fn backup_chain(&self, chain: ChainId, to: &Path) -> Result<(), NodeError> {
-    if !self
-      .chains
-      .read()
-      .unwrap_or_else(PoisonError::into_inner)
-      .contains_key(&chain)
-    {
+    if !self.runs_pact(chain) {
       return Err(NodeError::NotRunning(chain));
     }
     self.store.backup_chain(chain, to)?;
@@ -494,16 +444,13 @@ impl Node {
       ..Compacted::default()
     };
     if retention.pact {
-      let pending: Vec<(ChainId, std::sync::mpsc::Receiver<Result<u64, NodeError>>)> = {
-        let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
-        chains
-          .iter()
-          .map(|(&chain, worker)| Ok((chain, worker.start_compact(target)?)))
-          .collect::<Result<_, NodeError>>()?
-      };
+      let pending: Vec<_> = self
+        .running()
+        .into_iter()
+        .map(|chain| (chain, self.drivers.send(chain, move |d| d.pact()?.compact(target))))
+        .collect();
       for (chain, rx) in pending {
-        let dropped = rx.recv().map_err(|_| NodeError::NotRunning(chain))??;
-        compacted.rows += dropped;
+        compacted.rows += rx.recv().unwrap_or(Err(NodeError::NotRunning(chain)))?;
       }
     }
     if retention.blocks || retention.transaction_index {
@@ -525,16 +472,16 @@ impl Node {
     &self.worker_config.metrics
   }
 
-  /// Each chain's executed height and pending transactions, for a scrape.
+  /// Each chain's executed height and pending transactions, for a scrape,
+  /// from what the drivers last reported rather than by asking them.
   pub(crate) fn scrape(&self) -> Scrape {
-    let mut now = Scrape::default();
-    let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
-    for (&chain, worker) in chains.iter() {
+    let mut now = Scrape {
+      pending: self.drivers.pending(),
+      ..Scrape::default()
+    };
+    for &chain in now.pending.keys() {
       if let Ok(Some((head, _))) = self.store.head(chain) {
         now.executed.insert(chain, head.height());
-      }
-      if let Ok(len) = worker.mempool_len() {
-        now.pending.insert(chain, len);
       }
     }
     now
@@ -567,11 +514,11 @@ impl Node {
   #[must_use]
   pub fn running(&self) -> Vec<ChainId> {
     self
-      .chains
-      .read()
-      .unwrap_or_else(PoisonError::into_inner)
-      .keys()
-      .copied()
+      .drivers
+      .chains()
+      .into_iter()
+      .filter(|(_, k)| *k == ChainProvider::Pact)
+      .map(|(c, _)| c)
       .collect()
   }
 
@@ -583,89 +530,50 @@ impl Node {
   ///
   /// A genesis block that fails, or storage failing.
   pub fn start_from_genesis(&self) -> Result<Vec<ChainId>, NodeError> {
-    let mut started = self.start_others_from_genesis()?;
-    let todo: Vec<(ChainId, pactbox_chainweb_payload::PayloadWithOutputs)> = {
-      let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
-      let mut list = Vec::new();
-      for chain in self.version.graph.chains() {
-        let Some(height) = self.version.genesis_height(chain) else {
-          continue;
-        };
-        if chains.contains_key(&chain)
-          || self.provider(chain) != ChainProvider::Pact
-          || !executes(&self.version, chain, height)
-        {
-          continue;
-        }
-        let payload = genesis_payload(&self.version, chain)
-          .ok_or_else(|| NodeError::Missing(format!("chain {chain}'s genesis payload")))?
-          .map_err(|e| NodeError::Genesis(chain, e.to_string()))?;
-        list.push((chain, payload));
-      }
-      list
-    };
-    if todo.is_empty() {
-      self.make_current();
-      return Ok(started);
-    }
-    let spawned: Vec<(ChainId, Result<ChainWorker, NodeError>)> = std::thread::scope(|s| {
-      let handles: Vec<_> = todo
-        .into_iter()
-        .map(|(chain, payload)| {
-          let cfg = self.worker_config(chain);
-          s.spawn(move || (chain, ChainWorker::spawn(chain, cfg, Some(payload))))
-        })
-        .collect();
-      handles
-        .into_iter()
-        .map(|h| {
-          h.join().unwrap_or_else(|_| {
-            (
-              ChainId(0),
-              Err(NodeError::Missing("genesis worker panicked".to_owned())),
-            )
-          })
-        })
-        .collect()
-    });
-    {
-      let mut chains = self.chains.write().unwrap_or_else(PoisonError::into_inner);
-      for (chain, res) in spawned {
-        let worker = res?;
-        chains.insert(chain, worker);
-        started.push(chain);
-      }
-    }
-    self.make_current();
-    Ok(started)
-  }
-
-  /// Starts each chain Pact does not run that has no branch yet at its
-  /// genesis header, which commits to the payload hash the version pins:
-  /// a Minimal chain with its genesis payload, kept under that payload's
-  /// own hash, as chainweb-node keeps it.
-  fn start_others_from_genesis(&self) -> Result<Vec<ChainId>, NodeError> {
-    let mut started = Vec::new();
+    let driven = self.drivers.chains();
+    let mut starting = Vec::new();
+    let mut headers_only = Vec::new();
     for chain in self.version.graph.chains() {
-      let provider = self.provider(chain);
-      if provider == ChainProvider::Pact || self.store.tip(chain)?.is_some() {
-        continue;
-      }
       let Some(height) = self.version.genesis_height(chain) else {
         continue;
       };
-      let header = genesis_payload_hash(&self.version, chain)
-        .and_then(|pin| genesis_header(&self.version, chain, pin))
-        .ok_or_else(|| NodeError::Missing(format!("chain {chain}'s genesis header")))?;
-      if provider == ChainProvider::Minimal {
-        self
-          .store
-          .insert_minimal_payload(&MinimalPayload::genesis(self.version.code, chain, height))?;
+      if driven.contains_key(&chain) {
+        continue;
       }
-      self.run_other(chain, provider)?;
-      self.store.start_synced(&header)?;
-      started.push(chain);
+      match self.provider(chain) {
+        ChainProvider::Pact => {
+          if self.store.head(chain)?.is_some() || !executes(&self.version, chain, height) {
+            continue;
+          }
+          let payload = genesis_payload(&self.version, chain)
+            .ok_or_else(|| NodeError::Missing(format!("chain {chain}'s genesis payload")))?
+            .map_err(|e| NodeError::Genesis(chain, e.to_string()))?;
+          starting.push(self.driver(chain, Some(payload))?);
+        },
+        provider => {
+          if self.store.tip(chain)?.is_some() {
+            continue;
+          }
+          let header = genesis_payload_hash(&self.version, chain)
+            .and_then(|pin| genesis_header(&self.version, chain, pin))
+            .ok_or_else(|| NodeError::Missing(format!("chain {chain}'s genesis header")))?;
+          if provider == ChainProvider::Minimal {
+            self
+              .store
+              .insert_minimal_payload(&MinimalPayload::genesis(self.version.code, chain, height))?;
+          }
+          self.store.start_synced(&header)?;
+          if provider == ChainProvider::Disabled {
+            headers_only.push(chain);
+          } else {
+            starting.push(self.driver(chain, None)?);
+          }
+        },
+      }
     }
+    let mut started = self.start(starting)?;
+    started.extend(headers_only);
+    started.sort_unstable();
     Ok(started)
   }
 
@@ -688,12 +596,7 @@ impl Node {
     for header in blocks {
       let chain = header.chain();
       let database = databases.join(format!("pact-v1-chain-{chain}.sqlite"));
-      let already = self
-        .chains
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .contains_key(&chain);
-      if already || !database.exists() || self.provider(chain) != ChainProvider::Pact {
+      if self.drivers.runs(chain) || !database.exists() || self.provider(chain) != ChainProvider::Pact {
         continue;
       }
       let snapshot = Snapshot {
@@ -712,55 +615,45 @@ impl Node {
     Ok(imported)
   }
 
-  /// Brings every chain the node runs to its header in `cut` **in parallel
-  /// across all chains**: each chain's provider is handed the fork from
-  /// its branch to the cut's header ([`crate::fork::fork_info`]) and syncs
-  /// to it on its dedicated worker thread, and only once every chain has
-  /// synced do the heads they reached become the node's cut
-  /// ([`Node::cut`]), as Chainweb makes a cut current only after its
-  /// providers synced. Each chain's result is its own; a block Pact
-  /// refuses is [`NodeError::Refused`] and is persisted so it stays refused
-  /// across restarts.
+  /// Brings every chain the node runs to its header in `cut`, every
+  /// chain's driver syncing at once ([`Driver::sync`]), and only once
+  /// every chain has synced do the heads they reached become the node's
+  /// cut ([`Node::cut`]), as Chainweb makes a cut current only after its
+  /// providers synced. A chain with no provider follows the cut's headers
+  /// alone. Each chain's result is its own; a block refused is persisted
+  /// so it stays refused across restarts.
   #[must_use]
   pub fn advance(&self, cut: &Cut) -> BTreeMap<ChainId, Result<Advanced, NodeError>> {
-    let refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    let pending: Vec<(ChainId, Result<crate::worker::Reply<Advanced>, NodeError>)> = {
-      let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
-      chains
-        .iter()
-        .filter_map(|(&chain, worker)| {
-          let target = cut.get(chain)?;
-          let dispatched = fork_info(&self.store, &self.version, target, true)
-            .and_then(|fork| worker.start_sync(fork, refused.clone()));
-          Some((chain, dispatched))
-        })
-        .collect()
-    };
+    let refused = Arc::new(self.refused.lock().unwrap_or_else(PoisonError::into_inner).clone());
+    let driven = self.drivers.chains();
+    let pending: Vec<_> = driven
+      .keys()
+      .filter_map(|&chain| {
+        let target = cut.get(chain)?.clone();
+        let refused = Arc::clone(&refused);
+        Some((
+          chain,
+          self.drivers.send(chain, move |d| d.sync(&target, true, &refused)),
+        ))
+      })
+      .collect();
     let mut results = BTreeMap::new();
-    {
-      let others = self.others.read().unwrap_or_else(PoisonError::into_inner);
-      for (&chain, other) in others.iter() {
-        let Some(target) = cut.get(chain) else {
-          continue;
-        };
-        let synced =
-          fork_info(&self.store, &self.version, target, true).and_then(|fork| self.sync_other(other, &fork, &refused));
-        results.insert(chain, synced);
+    for (&chain, target) in cut.headers() {
+      if self.provider(chain) != ChainProvider::Disabled || !matches!(self.store.tip(chain), Ok(Some(_))) {
+        continue;
       }
+      results.insert(chain, self.follow_headers(target));
     }
-    let mut newly_refused = Vec::new();
-    for (chain, dispatched) in pending {
-      let res = match dispatched {
-        Ok(rx) => rx.recv().unwrap_or(Err(NodeError::NotRunning(chain))),
-        Err(e) => Err(e),
-      };
-      results.insert(chain, res);
+    for (chain, rx) in pending {
+      results.insert(chain, rx.recv().unwrap_or(Err(NodeError::NotRunning(chain))));
     }
-    for res in results.values() {
-      if let Err(NodeError::Refused { header, .. } | NodeError::Invalid { header, .. }) = res {
-        newly_refused.push(header.hash());
-      }
-    }
+    let newly_refused: Vec<BlockHash> = results
+      .values()
+      .filter_map(|r| match r {
+        Err(NodeError::Refused { header, .. } | NodeError::Invalid { header, .. }) => Some(header.hash()),
+        _ => None,
+      })
+      .collect();
     if !newly_refused.is_empty() {
       let mut guard = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
       guard.extend(newly_refused);
@@ -769,30 +662,21 @@ impl Node {
     results
   }
 
-  /// Brings a chain Pact does not run to `fork`'s target: each block's
-  /// payload checked by the chain's provider, Chainweb validating a
-  /// header's payload on its own before the cut moves, and the branch
-  /// moved over the blocks accepted; with no provider, the branch alone.
-  ///
-  /// Only a block the provider proves invalid is refused, and only that
-  /// block. A fork that leaves the branch replaces it whole or not at all,
-  /// so a failed one leaves the chain, and its provider, on the branch it
-  /// held; one that extends the branch keeps the blocks before a failure.
-  fn sync_other(&self, other: &Other, fork: &ForkInfo, refused: &BTreeSet<BlockHash>) -> Result<Advanced, NodeError> {
-    let hashes = fork.block_hashes();
-    if let Some(bad) = hashes.iter().find(|h| refused.contains(*h)) {
-      return Err(NodeError::RefusedBefore(*bad));
+  /// Moves a chain the node runs no provider for to `target`: its branch
+  /// over the headers alone, which were validated as headers.
+  fn follow_headers(&self, target: &BlockHeader) -> Result<Advanced, NodeError> {
+    let chain = target.chain();
+    let fork = fork_info(&self.store, &self.version, target, false)?;
+    let tip = self.store.tip(chain)?.ok_or(NodeError::NotRunning(chain))?;
+    if tip.hash() == target.hash() {
+      return Ok(Advanced::default());
     }
     let base = self
       .store
       .header(&fork.base())?
       .ok_or_else(|| NodeError::Missing(format!("header {}", fork.base())))?;
-    let chain = base.chain();
-    let tip = self.store.tip(chain)?.ok_or(NodeError::NotRunning(chain))?;
-    if tip.hash() == fork.target.latest.hash {
-      return Ok(Advanced::default());
-    }
-    let headers = hashes
+    let headers = fork
+      .block_hashes()
       .iter()
       .map(|hash| {
         self
@@ -801,265 +685,30 @@ impl Node {
           .ok_or_else(|| NodeError::Missing(format!("header {hash}")))
       })
       .collect::<Result<Vec<_>, _>>()?;
-    let extends = base.hash() == tip.hash();
-    let (accepted, failed) = match other {
-      Other::Minimal(provider) => self.sync_minimal(provider, fork, &headers),
-      Other::Evm(provider) => self.sync_evm(provider, fork, &headers, &tip, extends),
-      Other::Disabled => (headers.len(), None),
-    };
-    let accepted = if failed.is_some() && !extends { 0 } else { accepted };
-    let left = if failed.is_none() || accepted > 0 {
-      self.store.replace_synced(chain, base.height(), &headers[..accepted])?
-    } else {
-      Vec::new()
-    };
-    match failed {
-      None => Ok(Advanced {
-        executed: headers.len() as u64,
-        rewound: left.len() as u64,
-      }),
-      Some(e) => {
-        if let NodeError::Invalid { header, .. } = &e {
-          self.worker_config.metrics.refused(chain);
-          self.store.mark_refused(&header.hash())?;
-        }
-        Err(e)
-      },
-    }
+    let left = self.store.replace_synced(chain, base.height(), &headers)?;
+    Ok(Advanced {
+      executed: headers.len() as u64,
+      rewound: left.len() as u64,
+    })
   }
 
-  /// Runs `fork` through a Minimal provider, a block at a time; how many
-  /// blocks it accepted, and why it stopped short.
-  fn sync_minimal(
-    &self,
-    provider: &Mutex<MinimalProvider<MinimalPayloads>>,
-    fork: &ForkInfo,
-    headers: &[BlockHeader],
-  ) -> (usize, Option<NodeError>) {
-    let mut provider = provider.lock().unwrap_or_else(PoisonError::into_inner);
-    for (i, (ctx, header)) in fork.trace.iter().zip(headers).enumerate() {
-      let mut ctx = ctx.clone();
-      if ctx.payload.data.is_none() {
-        match self.store.minimal_candidate(&ctx.payload.hash) {
-          Ok(candidate) => ctx.payload.data = candidate.map(|p| p.encode()),
-          Err(e) => {
-            return (
-              i,
-              Some(NodeError::Provider {
-                chain: header.chain(),
-                error: e.to_string(),
-              }),
-            );
-          },
-        }
-      }
-      if let Err(e) = provider.accept(&ctx) {
-        return (
-          i,
-          Some(failure(
-            e.fault_at(ctx.height()),
-            header.chain(),
-            headers,
-            e.to_string(),
-          )),
-        );
-      }
-    }
-    if let Some(next) = fork.new_block {
-      provider.offer(&fork.target.latest, next);
-    }
-    (headers.len(), None)
-  }
-
-  /// Runs `fork` through an EVM provider, which takes a fork whole; how
-  /// many blocks of it the provider then stands on, and why it stopped
-  /// short. On failure an extension keeps the blocks before the failing
-  /// one, and otherwise the provider goes back to `tip`.
-  fn sync_evm(
-    &self,
-    provider: &Mutex<EvmChain>,
-    fork: &ForkInfo,
-    headers: &[BlockHeader],
-    tip: &BlockHeader,
-    extends: bool,
-  ) -> (usize, Option<NodeError>) {
-    let chain = tip.chain();
-    let mut provider = provider.lock().unwrap_or_else(PoisonError::into_inner);
-    let synced = self.evm_sync(&mut provider, fork).and_then(|reached| {
-      if reached == fork.target {
-        Ok(())
-      } else {
-        self.evm_resolve(&mut provider, fork, reached)
-      }
-    });
-    let Err((fault, error)) = synced else {
-      return (headers.len(), None);
-    };
-    let failed = failure(fault, chain, headers, error);
-    let before = match fault {
-      Fault::Invalid { height } | Fault::Unavailable { height } => {
-        headers.iter().position(|h| h.height() == height).unwrap_or(0)
-      },
-      Fault::Provider => 0,
-    };
-    if extends && before > 0 {
-      let prefix = fork_info(&self.store, &self.version, &headers[before - 1], false)
-        .map_err(|e| (Fault::Provider, e.to_string()))
-        .and_then(|prefix| self.evm_sync(&mut provider, &prefix).map(|r| r == prefix.target));
-      match prefix {
-        Ok(true) => return (before, Some(failed)),
-        Ok(false) => {},
-        Err((_, e)) => tracing::warn!(target: "evm", "chain {chain}: syncing the blocks before a failed one: {e}"),
-      }
-    }
-    if provider.state().latest.hash != tip.hash() {
-      let back = fork_info(&self.store, &self.version, tip, false)
-        .map_err(|e| (Fault::Provider, e.to_string()))
-        .and_then(|back| self.evm_sync(&mut provider, &back));
-      if let Err((_, e)) = back {
-        tracing::warn!(target: "evm", "chain {chain}: taking the provider back to the branch: {e}");
-      }
-    }
-    (0, Some(failed))
-  }
-
-  /// [`PayloadProvider::sync_to`] with each block's payload candidate
-  /// handed along with it.
-  fn evm_sync(&self, provider: &mut EvmChain, fork: &ForkInfo) -> Result<ConsensusState, (Fault, String)> {
-    let fork = self
-      .with_candidates(fork.clone())
-      .map_err(|e| (Fault::Provider, e.to_string()))?;
-    provider.sync_to(&fork).map_err(|e| (e.fault, e.error.to_string()))
-  }
-
-  /// `fork` with each block's EVM payload the store holds, validated or a
-  /// candidate, handed along with it.
-  fn with_candidates(&self, mut fork: ForkInfo) -> Result<ForkInfo, StoreError> {
-    for ctx in &mut fork.trace {
-      if ctx.payload.data.is_none() {
-        ctx.payload.data = self.store.evm_candidate(&ctx.payload.hash)?;
-      }
-    }
-    Ok(fork)
-  }
-
-  /// The provider stopped at `reached` rather than `fork`'s target, as one
-  /// whose state is not the branch's does: the fork again from where it
-  /// stands, as Chainweb resolves a fork against a provider's state.
-  fn evm_resolve(
-    &self,
-    provider: &mut EvmChain,
-    fork: &ForkInfo,
-    reached: ConsensusState,
-  ) -> Result<(), (Fault, String)> {
-    let header = |hash: &BlockHash| -> Result<BlockHeader, (Fault, String)> {
-      self
-        .store
-        .header(hash)
-        .map_err(|e| (Fault::Provider, e.to_string()))?
-        .ok_or_else(|| {
-          (
-            Fault::Provider,
-            format!("the provider stands at {hash}, a block the store does not have"),
-          )
-        })
-    };
-    let at = header(&reached.latest.hash)?;
-    let target = header(&fork.target.latest.hash)?;
-    let again = fork_from(&self.store, &self.version, &at, &target, fork.new_block.is_some())
-      .map_err(|e| (Fault::Provider, e.to_string()))?;
-    let reached = self.evm_sync(provider, &again)?;
-    if reached == fork.target {
-      Ok(())
-    } else {
-      Err((
-        Fault::Provider,
-        format!(
-          "the provider stays at block {} ({}) short of {} ({})",
-          reached.latest.height, reached.latest.hash, fork.target.latest.height, fork.target.latest.hash
-        ),
-      ))
-    }
-  }
-
-  /// Produces or refreshes the next block payload for a non-Pact chain
-  /// (Minimal or EVM) on top of `parent`. Returns `Ok(None)` when the chain is
-  /// disabled, has no miner configured, or its engine has not built a candidate
-  /// yet.
+  /// Produces or refreshes the next block payload for a chain whose
+  /// provider makes its own (Minimal or EVM) on top of `parent`; `None`
+  /// for a chain with no provider, one with no miner configured, or an
+  /// engine that has not built a candidate yet.
+  ///
+  /// # Errors
+  ///
+  /// The provider failing.
   pub(crate) fn offer_provider_payload(
     &self,
     chain: ChainId,
     parent: &BlockHeader,
   ) -> Result<Option<ProviderPayload>, NodeError> {
-    let others = self.others.read().unwrap_or_else(PoisonError::into_inner);
-    let Some(other) = others.get(&chain) else {
-      return Ok(None);
-    };
-    match other {
-      Other::Minimal(provider) => {
-        let mut provider = provider.lock().unwrap_or_else(PoisonError::into_inner);
-        let fresh = provider
-          .latest_payload()
-          .is_some_and(|p| p.parent_hash == parent.hash());
-        if !fresh {
-          let next = NewBlockCtx::on(parent, crate::fork::reward(&self.version, parent.height() + 1));
-          provider.offer(&SyncState::of(parent), next);
-        }
-        let Some(np) = provider.latest_payload() else {
-          return Ok(None);
-        };
-        let Some(bytes) = &np.data else {
-          return Ok(None);
-        };
-        let payload = MinimalPayload::decode(bytes)
-          .map_err(|e| NodeError::Missing(format!("minimal payload on chain {chain}: {e}")))?;
-        Ok(Some(ProviderPayload::Minimal {
-          hash: np.payload_hash,
-          payload,
-        }))
-      },
-      Other::Evm(provider) => {
-        let mut provider = provider.lock().unwrap_or_else(PoisonError::into_inner);
-        if !provider.has_miner() {
-          return Ok(None);
-        }
-        let started = if provider.active_parent() == Some(parent.hash()) {
-          false
-        } else {
-          let fork = fork_info(&self.store, &self.version, parent, true)?;
-          self
-            .evm_sync(&mut provider, &fork)
-            .map_err(|(_, error)| NodeError::Provider { chain, error })?;
-          true
-        };
-        let already_built = started
-          && provider
-            .latest_payload()
-            .is_some_and(|np| np.parent_hash == parent.hash() && np.data.is_some());
-        let np = if already_built {
-          provider.latest_payload()
-        } else {
-          provider.refresh_payload().map_err(|e| NodeError::Provider {
-            chain,
-            error: e.to_string(),
-          })?
-        };
-        let Some(np) = np else {
-          return Ok(None);
-        };
-        if np.parent_hash != parent.hash() {
-          return Ok(None);
-        }
-        let Some(rlp) = &np.data else {
-          return Ok(None);
-        };
-        Ok(Some(ProviderPayload::Evm {
-          hash: np.payload_hash,
-          rlp: rlp.clone(),
-          transactions: usize::try_from(np.tx_count).unwrap_or(usize::MAX),
-        }))
-      },
-      Other::Disabled => Ok(None),
+    let parent = parent.clone();
+    match self.drivers.call(chain, move |d| d.offer(&parent)) {
+      Err(NodeError::NotRunning(_)) => Ok(None),
+      other => other,
     }
   }
 
@@ -1111,8 +760,7 @@ impl Node {
   ///
   /// A chain the node does not run.
   pub fn pending(&self, chain: ChainId) -> Result<Vec<PactHash>, NodeError> {
-    let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
-    chains.get(&chain).ok_or(NodeError::NotRunning(chain))?.pending_hashes()
+    self.drivers.call(chain, |d| Ok(d.pact()?.pending_hashes()))
   }
 
   /// `chain`'s mempool `getPending` for P2P mempool API.
@@ -1125,11 +773,7 @@ impl Node {
     chain: ChainId,
     since: Option<HighwaterMark>,
   ) -> Result<PendingTransactions, NodeError> {
-    let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
-    chains
-      .get(&chain)
-      .ok_or(NodeError::NotRunning(chain))?
-      .mempool_pending(since)
+    self.drivers.call(chain, move |d| Ok(d.pact()?.mempool_pending(since)))
   }
 
   /// `chain`'s mempool `member` check.
@@ -1138,11 +782,8 @@ impl Node {
   ///
   /// A chain the node does not run.
   pub fn mempool_member(&self, chain: ChainId, hashes: &[PactHash]) -> Result<Vec<bool>, NodeError> {
-    let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
-    chains
-      .get(&chain)
-      .ok_or(NodeError::NotRunning(chain))?
-      .mempool_member(hashes.to_vec())
+    let hashes = hashes.to_vec();
+    self.drivers.call(chain, move |d| Ok(d.pact()?.mempool_member(&hashes)))
   }
 
   /// `chain`'s mempool `lookup`.
@@ -1151,11 +792,8 @@ impl Node {
   ///
   /// A chain the node does not run.
   pub fn mempool_lookup(&self, chain: ChainId, hashes: &[PactHash]) -> Result<Vec<LookupResult<String>>, NodeError> {
-    let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
-    chains
-      .get(&chain)
-      .ok_or(NodeError::NotRunning(chain))?
-      .mempool_lookup(hashes.to_vec())
+    let hashes = hashes.to_vec();
+    self.drivers.call(chain, move |d| Ok(d.pact()?.mempool_lookup(&hashes)))
   }
 
   /// `chain`'s mempool `insert` from a peer, validated against the executed head.
@@ -1164,11 +802,7 @@ impl Node {
   ///
   /// A chain the node does not run, or storage failing.
   pub fn mempool_insert(&self, chain: ChainId, txs: Vec<Transaction>) -> Result<(), NodeError> {
-    let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
-    chains
-      .get(&chain)
-      .ok_or(NodeError::NotRunning(chain))?
-      .mempool_insert(txs)
+    self.drivers.call(chain, move |d| d.pact()?.mempool_insert(txs))
   }
 
   /// Batches of pending transactions on `chain` that a peer holding `remote`
@@ -1182,11 +816,9 @@ impl Node {
     chain: ChainId,
     remote: BTreeSet<PactHash>,
   ) -> Result<Vec<Vec<Transaction>>, NodeError> {
-    let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
-    chains
-      .get(&chain)
-      .ok_or(NodeError::NotRunning(chain))?
-      .mempool_batches_for(remote)
+    self
+      .drivers
+      .call(chain, move |d| d.pact()?.mempool_batches_for(&remote))
   }
 
   /// `/send`: the commands, all or none, into `chain`'s mempool after its
@@ -1198,9 +830,8 @@ impl Node {
   /// A payload that does not decode, the commands the mempool refuses and
   /// why, or the node failing.
   pub fn submit(&self, chain: ChainId, commands: &[Command]) -> Result<Vec<PactHash>, Submission> {
-    let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
-    let worker = chains.get(&chain).ok_or(NodeError::NotRunning(chain))?;
-    worker.submit(commands.to_vec())
+    let commands = commands.to_vec();
+    self.drivers.call(chain, move |d| Ok(d.pact()?.submit(&commands)))?
   }
 
   /// `/local`: the command as the first of a new block on the executed
@@ -1230,12 +861,7 @@ impl Node {
       Err(LocalRefusal::Invalid(e)) => return Err(Local::Invalid(e)),
       Err(LocalRefusal::Metadata(failures)) => return Ok(LocalResult::MetadataFailure(failures)),
     };
-    if !self
-      .chains
-      .read()
-      .unwrap_or_else(PoisonError::into_inner)
-      .contains_key(&chain)
-    {
+    if !self.runs_pact(chain) {
       return Err(NodeError::NotRunning(chain).into());
     }
     let head = self.head(chain)?;
@@ -1305,9 +931,9 @@ impl Node {
   /// A chain the node does not run, or storage failing.
   pub fn poll(&self, chain: ChainId, key: &PactHash, depth: u64) -> Result<Option<CommandResult>, NodeError> {
     let Some((header, position)) = self.store.locate(chain, key)? else {
-      let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
-      let worker = chains.get(&chain).ok_or(NodeError::NotRunning(chain))?;
-      return Ok(worker.is_badlisted(*key)?.then(|| badlisted_result(*key)));
+      let key = *key;
+      let badlisted = self.drivers.call(chain, move |d| Ok(d.pact()?.is_badlisted(key)))?;
+      return Ok(badlisted.then(|| badlisted_result(key)));
     };
     if header.height().saturating_add(depth) > self.head(chain)?.height() {
       return Ok(None);
@@ -1341,12 +967,8 @@ impl Node {
     miner: &Miner,
     start: &[Command],
   ) -> Result<(BlockHeader, NewBlock), NodeError> {
-    let rx = {
-      let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
-      let worker = chains.get(&chain).ok_or(NodeError::NotRunning(chain))?;
-      worker.start_new_block(miner.clone(), start.to_vec())?
-    };
-    rx.recv().map_err(|_| NodeError::NotRunning(chain))?
+    let (miner, start) = (miner.clone(), start.to_vec());
+    self.drivers.call(chain, move |d| d.pact()?.new_block(&miner, &start))
   }
 
   /// Builds primed mining blocks across multiple chains **in parallel**,
@@ -1355,28 +977,16 @@ impl Node {
     &self,
     requests: Vec<(usize, ChainId, Miner, Vec<Command>)>,
   ) -> Vec<(usize, ChainId, Result<crate::worker::BuiltBlock, NodeError>)> {
-    let pending: Vec<_> = {
-      let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
-      requests
-        .into_iter()
-        .map(|(miner_idx, chain, miner, start)| {
-          let rx = chains
-            .get(&chain)
-            .ok_or(NodeError::NotRunning(chain))
-            .and_then(|w| w.start_new_block(miner, start));
-          (miner_idx, chain, rx)
-        })
-        .collect()
-    };
+    let pending: Vec<_> = requests
+      .into_iter()
+      .map(|(miner_idx, chain, miner, start)| {
+        let rx = self.drivers.send(chain, move |d| d.pact()?.new_block(&miner, &start));
+        (miner_idx, chain, rx)
+      })
+      .collect();
     pending
       .into_iter()
-      .map(|(miner_idx, chain, rx)| {
-        let res = match rx {
-          Ok(rx) => rx.recv().unwrap_or(Err(NodeError::NotRunning(chain))),
-          Err(e) => Err(e),
-        };
-        (miner_idx, chain, res)
-      })
+      .map(|(miner_idx, chain, rx)| (miner_idx, chain, rx.recv().unwrap_or(Err(NodeError::NotRunning(chain)))))
       .collect()
   }
 
@@ -1464,32 +1074,20 @@ impl Node {
     transaction: u64,
     event: u64,
   ) -> Result<String, EventProofError> {
-    match self.provider(source) {
-      ChainProvider::Disabled => Err(EventProofError::Disabled),
-      ChainProvider::Pact | ChainProvider::Minimal => Err(EventProofError::Internal(Internal(
-        "eventProof not supported on this provider".to_owned(),
-      ))),
-      ChainProvider::Evm => {
-        let others = self.others.read().unwrap_or_else(PoisonError::into_inner);
-        let Some(Other::Evm(provider)) = others.get(&source) else {
-          return Err(EventProofError::Disabled);
-        };
-        let provider = provider.lock().unwrap_or_else(PoisonError::into_inner);
-        provider
-          .event_proof(
-            target,
-            XEventId {
-              height,
-              transaction_index: transaction,
-              event_index: event,
-            },
-          )
-          .map_err(|e| match e.http_status() {
-            404 => EventProofError::NotFound(e.to_string()),
-            422 => EventProofError::Unprocessable(e.to_string()),
-            _ => EventProofError::Internal(Internal(e.to_string())),
-          })
-      },
+    if self.provider(source) == ChainProvider::Disabled {
+      return Err(EventProofError::Disabled);
+    }
+    let event = XEventId {
+      height,
+      transaction_index: transaction,
+      event_index: event,
+    };
+    match self
+      .drivers
+      .call(source, move |d| Ok(d.provider().event_proof(target, event)))
+    {
+      Ok(proof) => proof,
+      Err(_) => Err(EventProofError::Disabled),
     }
   }
 }
@@ -1570,19 +1168,3 @@ impl From<StoreError> for Submission {
 
 /// Headers per page when importing a chain's history for SPV.
 const PAGE: usize = 500;
-
-/// The error a provider's `fault` makes of a sync over `headers`.
-fn failure(fault: Fault, chain: ChainId, headers: &[BlockHeader], error: String) -> NodeError {
-  let at = |height: u64| headers.iter().find(|h| h.height() == height).cloned().map(Box::new);
-  match fault {
-    Fault::Invalid { height } => match at(height) {
-      Some(header) => NodeError::Invalid { header, error },
-      None => NodeError::Provider { chain, error },
-    },
-    Fault::Unavailable { height } => match at(height) {
-      Some(header) => NodeError::Unavailable { header, error },
-      None => NodeError::Provider { chain, error },
-    },
-    Fault::Provider => NodeError::Provider { chain, error },
-  }
-}
