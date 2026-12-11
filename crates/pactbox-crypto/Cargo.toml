@@ -57,6 +57,7 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 [dev-dependencies]
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 ruzstd = "0.9"
+serde_json = "1"
 shake = "0.1"
 # The RustCrypto implementation, as an oracle for ours.
 slh-dsa = "=0.2.0"
