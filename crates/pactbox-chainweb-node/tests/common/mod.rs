@@ -2,7 +2,7 @@
 //! has and a cut, counting what it is asked.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use pactbox_chainweb_evm::EvmPayload;
 use pactbox_chainweb_header::{BlockHash, BlockHeader};
@@ -57,18 +57,20 @@ pub(crate) struct FakePeer {
 impl Peer for FakePeer {
   fn cut(&mut self, max_height: Option<u64>) -> Result<CutHashes, RestError> {
     self.requests.sent += 1;
-    self.counts.lock().expect("a lock").cut += 1;
-    let web = self.web.lock().expect("a lock");
+    self.counts.lock().unwrap_or_else(PoisonError::into_inner).cut += 1;
+    let web = self.web.lock().unwrap_or_else(PoisonError::into_inner);
     let chains = web.tip.len() as u64;
     let level = max_height.map_or(u64::MAX, |m| m / chains);
-    let hashes: BTreeMap<ChainId, (u64, BlockHash)> = web
+    let hashes = web
       .tip
       .iter()
       .map(|(c, tip)| {
-        let h = web.ancestor(*tip, level).expect("the peer's own headers");
-        (*c, (h.height(), h.hash()))
+        let h = web
+          .ancestor(*tip, level)
+          .ok_or_else(|| RestError::Http(format!("no header below {tip}")))?;
+        Ok((*c, (h.height(), h.hash())))
       })
-      .collect();
+      .collect::<Result<BTreeMap<ChainId, (u64, BlockHash)>, RestError>>()?;
     let headers: Vec<&BlockHeader> = hashes.values().map(|(_, hash)| &web.headers[hash]).collect();
     Ok(CutHashes::of(headers, &web.instance, None))
   }
@@ -82,8 +84,8 @@ impl Peer for FakePeer {
     max: Option<u64>,
   ) -> Result<Vec<BlockHeader>, RestError> {
     self.requests.sent += 1;
-    self.counts.lock().expect("a lock").branch += 1;
-    let web = self.web.lock().expect("a lock");
+    self.counts.lock().unwrap_or_else(PoisonError::into_inner).branch += 1;
+    let web = self.web.lock().unwrap_or_else(PoisonError::into_inner);
     let below: BTreeSet<BlockHash> = lower.iter().flat_map(|l| web.ancestors(*l)).collect();
     let mut out = Vec::new();
     let mut next = web.headers.get(&upper);
@@ -103,8 +105,8 @@ impl Peer for FakePeer {
     wanted: &[(u64, PayloadHash)],
   ) -> Result<BTreeMap<PayloadHash, PayloadWithOutputs>, RestError> {
     self.requests.sent += wanted.len() as u64;
-    self.counts.lock().expect("a lock").payloads += wanted.len() as u64;
-    let web = self.web.lock().expect("a lock");
+    self.counts.lock().unwrap_or_else(PoisonError::into_inner).payloads += wanted.len() as u64;
+    let web = self.web.lock().unwrap_or_else(PoisonError::into_inner);
     Ok(
       wanted
         .iter()
@@ -119,8 +121,8 @@ impl Peer for FakePeer {
     wanted: &[(u64, PayloadHash)],
   ) -> Result<BTreeMap<PayloadHash, MinimalPayload>, RestError> {
     self.requests.sent += 1;
-    self.counts.lock().expect("a lock").payloads += wanted.len() as u64;
-    let web = self.web.lock().expect("a lock");
+    self.counts.lock().unwrap_or_else(PoisonError::into_inner).payloads += wanted.len() as u64;
+    let web = self.web.lock().unwrap_or_else(PoisonError::into_inner);
     Ok(
       wanted
         .iter()
@@ -131,8 +133,8 @@ impl Peer for FakePeer {
 
   fn evm_payloads(&mut self, _chain: ChainId, wanted: &[(u64, PayloadHash)]) -> Result<Vec<String>, RestError> {
     self.requests.sent += 1;
-    self.counts.lock().expect("a lock").payloads += wanted.len() as u64;
-    let web = self.web.lock().expect("a lock");
+    self.counts.lock().unwrap_or_else(PoisonError::into_inner).payloads += wanted.len() as u64;
+    let web = self.web.lock().unwrap_or_else(PoisonError::into_inner);
     Ok(
       wanted
         .iter()

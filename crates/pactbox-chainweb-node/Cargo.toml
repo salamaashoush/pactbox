@@ -65,3 +65,7 @@ pactbox-db.workspace = true
 pactbox-network.workspace = true
 ruzstd = "0.9"
 ureq = { version = "3", default-features = false }
+
+[[bench]]
+name = "scale"
+harness = false
