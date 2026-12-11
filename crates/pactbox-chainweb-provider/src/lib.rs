@@ -16,6 +16,8 @@ mod state;
 pub use minimal::{MinimalConfig, MinimalError, MinimalProvider, MinimalStore};
 pub use state::{ConsensusState, SyncState, consensus_state, final_height, safe_height};
 
+use std::fmt;
+
 use pactbox_chainweb_header::{BlockHash, BlockHeader};
 use pactbox_chainweb_payload::PayloadHash;
 use pactbox_chainweb_version::ChainId;
@@ -135,6 +137,43 @@ pub struct NewPayload {
   pub output_size: u64,
   pub fees: u64,
 }
+
+/// What a provider's failure to reach a fork's target proves about the
+/// fork's blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+  /// The block at this height is invalid where it stands: the payload its
+  /// header commits to fails a check in the block's context. Only this
+  /// block is refused; the blocks before it are not in question.
+  Invalid { height: u64 },
+  /// The payload of the block at this height is missing, or the bytes at
+  /// hand are not the payload its header commits to. Another copy may be
+  /// valid, so nothing is refused.
+  Unavailable { height: u64 },
+  /// The provider, its engine or its store failed: nothing is known about
+  /// the blocks, and the sync can be tried again.
+  Provider,
+}
+
+/// Why a provider stopped short of a fork's target, and what that proves.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SyncError<E> {
+  pub fault: Fault,
+  pub error: E,
+}
+
+impl<E: fmt::Display> fmt::Display for SyncError<E> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self.fault {
+      Fault::Invalid { height } | Fault::Unavailable { height } => {
+        write!(f, "block at height {height}: {}", self.error)
+      },
+      Fault::Provider => write!(f, "{}", self.error),
+    }
+  }
+}
+
+impl<E: fmt::Debug + fmt::Display> std::error::Error for SyncError<E> {}
 
 /// A chain's execution, behind the seam.
 pub trait PayloadProvider {

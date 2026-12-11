@@ -10,7 +10,7 @@ use std::fmt;
 use pactbox_chainweb_payload::{MinimalPayload, PayloadHash};
 use pactbox_chainweb_version::ChainId;
 
-use crate::{ConsensusState, EvaluationCtx, ForkInfo, NewBlockCtx, NewPayload, PayloadProvider, SyncState};
+use crate::{ConsensusState, EvaluationCtx, Fault, ForkInfo, NewBlockCtx, NewPayload, PayloadProvider, SyncState};
 
 /// Where a Minimal chain's payloads are kept.
 pub trait MinimalStore {
@@ -95,6 +95,18 @@ impl<E: fmt::Display> fmt::Display for MinimalError<E> {
 
 impl<E: fmt::Debug + fmt::Display> std::error::Error for MinimalError<E> {}
 
+impl<E> MinimalError<E> {
+  /// What the error, raised for the block at `height`, proves about it.
+  #[must_use]
+  pub fn fault_at(&self, height: u64) -> Fault {
+    match self {
+      Self::ChainId { .. } | Self::Height { .. } | Self::MinerReward { .. } => Fault::Invalid { height },
+      Self::Hash { .. } | Self::PayloadData | Self::Undecodable(_) | Self::Missing(_) => Fault::Unavailable { height },
+      Self::Store(_) => Fault::Provider,
+    }
+  }
+}
+
 /// A Minimal chain's provider over its payload store.
 pub struct MinimalProvider<S> {
   version: u32,
@@ -147,6 +159,12 @@ impl<S: MinimalStore> MinimalProvider<S> {
         actual: payload.reward,
       });
     }
+    Self::identify(payload, ctx)
+  }
+
+  /// Whether `payload` is the one the block's header commits to, and the
+  /// bytes sent along with it its encoding.
+  fn identify(payload: &MinimalPayload, ctx: &EvaluationCtx) -> Result<(), MinimalError<S::Error>> {
     let hash = payload.hash();
     if hash != ctx.payload.hash {
       return Err(MinimalError::Hash {
@@ -168,6 +186,9 @@ impl<S: MinimalStore> MinimalProvider<S> {
   /// the store failing.
   pub fn accept(&mut self, ctx: &EvaluationCtx) -> Result<(), MinimalError<S::Error>> {
     let payload = self.payload_of(ctx)?;
+    // Bytes that are not the committed payload say nothing about the
+    // block, so they are told apart before its context is checked.
+    Self::identify(&payload, ctx)?;
     self.validate(&payload, ctx)?;
     self.store.insert(&payload).map_err(MinimalError::Store)
   }

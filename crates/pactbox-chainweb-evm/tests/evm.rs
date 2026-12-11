@@ -16,15 +16,16 @@ mod tests {
   };
   use pactbox_chainweb_evm::{
     BlockNumberOrTag, CROSSCHAIN_INITIALIZED_TOPIC, EngineError, EvmError, EvmHeader, EvmPayload, EvmProvider,
-    EvmProviderConfig, EvmStore, ExecutionEngine, JwtSecret, RpcLog, SpvEventError, ValidationPolicy, XEventId,
-    beacon_block_root, chain_spec, evm_timestamp, payload_attributes, reward_withdrawal, sha512_256_precompile_gas,
+    EvmProviderConfig, EvmStore, ExecutionEngine, JwtSecret, PayloadError, RpcLog, SpvEventError, ValidationPolicy,
+    XEventId, beacon_block_root, chain_spec, evm_timestamp, payload_attributes, reward_withdrawal,
+    sha512_256_precompile_gas,
   };
   use pactbox_chainweb_genesis::genesis_payload_hash;
   use pactbox_chainweb_header::{BlockHash, BlockHeader, genesis_header};
   use pactbox_chainweb_pact::miner_reward;
   use pactbox_chainweb_payload::PayloadHash;
   use pactbox_chainweb_provider::{
-    ConsensusPayload, ConsensusState, EvaluationCtx, ForkInfo, NewBlockCtx, PayloadProvider, SyncState,
+    ConsensusPayload, ConsensusState, EvaluationCtx, Fault, ForkInfo, NewBlockCtx, PayloadProvider, SyncState,
   };
   use pactbox_chainweb_version::{ChainId, ChainwebVersion};
   use pactbox_crypto::decode_base64url;
@@ -296,8 +297,11 @@ mod tests {
     fcus: Vec<(ForkchoiceState, Option<PayloadAttributes>)>,
     next_envelope: Option<ExecutionPayloadEnvelopeV4>,
     syncing_polls: usize,
-    fcu_syncing_once: bool,
+    fcu_syncing: usize,
+    fcu_valid_without_hash: bool,
     new_payload_syncing_once: bool,
+    invalid: BTreeMap<B256, B256>,
+    down: bool,
   }
 
   #[derive(Clone)]
@@ -320,8 +324,11 @@ mod tests {
         fcus: Vec::new(),
         next_envelope: None,
         syncing_polls: 0,
-        fcu_syncing_once: false,
+        fcu_syncing: 0,
+        fcu_valid_without_hash: false,
         new_payload_syncing_once: false,
+        invalid: BTreeMap::new(),
+        down: false,
       })))
     }
   }
@@ -370,9 +377,12 @@ mod tests {
       attributes: Option<PayloadAttributes>,
     ) -> Result<ForkchoiceUpdated, EngineError> {
       let mut s = self.0.lock().expect("lock");
+      if s.down {
+        return Err(EngineError::Transport("connection refused".to_owned()));
+      }
       s.fcus.push((state, attributes.clone()));
-      if s.fcu_syncing_once {
-        s.fcu_syncing_once = false;
+      if s.fcu_syncing > 0 {
+        s.fcu_syncing -= 1;
         s.head = state.head_block_hash;
         return Ok(ForkchoiceUpdated {
           payload_status: PayloadStatus::new(PayloadStatusEnum::Syncing, None),
@@ -381,8 +391,9 @@ mod tests {
       }
       s.head = state.head_block_hash;
       let payload_id = attributes.map(|_| PayloadId::new([1, 2, 3, 4, 5, 6, 7, 8]));
+      let latest_valid = (!s.fcu_valid_without_hash).then_some(state.head_block_hash);
       Ok(ForkchoiceUpdated {
-        payload_status: PayloadStatus::new(PayloadStatusEnum::Valid, Some(state.head_block_hash)),
+        payload_status: PayloadStatus::new(PayloadStatusEnum::Valid, latest_valid),
         payload_id,
       })
     }
@@ -395,6 +406,17 @@ mod tests {
       execution_requests: Vec<Bytes>,
     ) -> Result<PayloadStatus, EngineError> {
       let mut s = self.0.lock().expect("lock");
+      if s.down {
+        return Err(EngineError::Transport("connection refused".to_owned()));
+      }
+      if let Some(valid) = s.invalid.get(&payload.payload_inner.payload_inner.block_hash) {
+        return Ok(PayloadStatus::new(
+          PayloadStatusEnum::Invalid {
+            validation_error: "bad block".to_owned(),
+          },
+          Some(*valid),
+        ));
+      }
       if s.new_payload_syncing_once {
         s.new_payload_syncing_once = false;
         return Ok(PayloadStatus::new(PayloadStatusEnum::Syncing, None));
@@ -545,7 +567,7 @@ mod tests {
     {
       let mut s = engine.0.lock().expect("lock");
       s.new_payload_syncing_once = true;
-      s.fcu_syncing_once = true;
+      s.fcu_syncing = 1;
       s.syncing_polls = 1;
     }
     let mut provider = EvmProvider::new(
@@ -815,5 +837,276 @@ mod tests {
       .expect_err("bad event idx");
     assert_eq!(err.http_status(), 404);
     assert!(matches!(err, SpvEventError::InvalidEventIndex(_)));
+  }
+
+  fn fast_config(validation: ValidationPolicy) -> EvmProviderConfig {
+    EvmProviderConfig {
+      miner_address: Some(address!("d42d71cdc2a0a78fe7fbe7236c19925f62c442ba")),
+      validation,
+      fcu_sync_budget: Duration::from_secs(2),
+      fcu_sync_poll: Duration::from_millis(5),
+      new_payload_budget: Duration::from_secs(2),
+      new_payload_poll: Duration::from_millis(5),
+    }
+  }
+
+  /// The fork bringing chain 20 from genesis to a block carrying `payload`.
+  fn one_block_fork(cw_genesis: &BlockHeader, payload: &EvmPayload, reward: u64, new_block: bool) -> ForkInfo {
+    ForkInfo {
+      trace: vec![EvaluationCtx {
+        parent_creation_time: cw_genesis.creation_time(),
+        parent_hash: cw_genesis.hash(),
+        parent_height: 0,
+        parent_fork_number: cw_genesis.fork_number(),
+        miner_reward: reward,
+        payload: ConsensusPayload {
+          hash: payload.payload_hash(),
+          data: Some(payload.encode_rlp()),
+        },
+      }],
+      base_payload: cw_genesis.payload_hash(),
+      target: ConsensusState {
+        latest: SyncState {
+          height: 1,
+          hash: BlockHash([0x11; 32]),
+          payload_hash: payload.payload_hash(),
+        },
+        safe: SyncState::of(cw_genesis),
+        finalized: SyncState::of(cw_genesis),
+      },
+      new_block: new_block.then(|| NewBlockCtx {
+        miner_reward: reward,
+        parent_creation_time: cw_genesis.creation_time() + 30_000_000,
+        parent_fork_number: cw_genesis.fork_number(),
+      }),
+    }
+  }
+
+  /// An engine that answers `SYNCING` again after it caught up is asked
+  /// again, within the budget, and `eth_syncing` is polled at once rather
+  /// than after a sleep; a `VALID` with no latest valid hash is not taken.
+  #[test]
+  fn forkchoice_syncing_after_the_retry_is_waited_out() {
+    let (version, cw_genesis, evm_genesis) = chain20_genesis();
+    let reward = miner_reward(1, version.graph.order()).0;
+    let miner = address!("d42d71cdc2a0a78fe7fbe7236c19925f62c442ba");
+    let engine = MockEngine::new(1789, evm_genesis.clone());
+    engine.0.lock().expect("lock").fcu_syncing = 3;
+    let mut provider = EvmProvider::new(
+      version.clone(),
+      ChainId(20),
+      1789,
+      &cw_genesis,
+      EvmProviderConfig {
+        fcu_sync_poll: Duration::from_secs(60),
+        ..fast_config(ValidationPolicy::Strict)
+      },
+      engine.clone(),
+      MemStore::default(),
+    )
+    .expect("start");
+    let good = make_child_payload(&evm_genesis, &cw_genesis, miner, reward, None, None, None);
+    let fork = one_block_fork(&cw_genesis, &good, reward, true);
+    let reached = provider
+      .sync_to(&fork)
+      .expect("the update goes through after three SYNCING answers");
+    assert_eq!(reached, fork.target);
+    assert_eq!(engine.0.lock().expect("lock").fcus.len(), 4);
+
+    let engine = MockEngine::new(1789, evm_genesis.clone());
+    engine.0.lock().expect("lock").fcu_valid_without_hash = true;
+    let mut provider = EvmProvider::new(
+      version,
+      ChainId(20),
+      1789,
+      &cw_genesis,
+      fast_config(ValidationPolicy::Strict),
+      engine,
+      MemStore::default(),
+    )
+    .expect("start");
+    let err = provider.sync_to(&fork).expect_err("VALID needs a latest valid hash");
+    assert_eq!(err.fault, Fault::Provider);
+    assert!(matches!(err.error, EvmError::UnexpectedEngineStatus(_)));
+  }
+
+  /// A header-only payload's reward is checked through its withdrawals
+  /// root under Strict, and only logged under compat.
+  #[test]
+  fn strict_checks_the_reward_of_a_header_only_payload() {
+    let (version, cw_genesis, evm_genesis) = chain20_genesis();
+    let reward = miner_reward(1, version.graph.order()).0;
+    let miner = address!("d42d71cdc2a0a78fe7fbe7236c19925f62c442ba");
+    let provider = |validation| {
+      EvmProvider::new(
+        version.clone(),
+        ChainId(20),
+        1789,
+        &cw_genesis,
+        fast_config(validation),
+        MockEngine::new(1789, evm_genesis.clone()),
+        MemStore::default(),
+      )
+      .expect("start")
+    };
+    let (strict, compat) = (
+      provider(ValidationPolicy::Strict),
+      provider(ValidationPolicy::UpstreamCompat),
+    );
+    let header_only = |reward| {
+      EvmPayload::header_only(make_child_payload(&evm_genesis, &cw_genesis, miner, reward, None, None, None).header)
+    };
+    let ctx = |p: &EvmPayload| EvaluationCtx {
+      parent_creation_time: cw_genesis.creation_time(),
+      parent_hash: cw_genesis.hash(),
+      parent_height: 0,
+      parent_fork_number: cw_genesis.fork_number(),
+      miner_reward: reward,
+      payload: ConsensusPayload {
+        hash: p.payload_hash(),
+        data: None,
+      },
+    };
+    let paid = header_only(reward);
+    strict
+      .validate_against_context(&paid, &evm_genesis, &ctx(&paid))
+      .expect("the reward the block pays");
+    let overpaid = header_only(reward + 1);
+    assert!(matches!(
+      strict.validate_against_context(&overpaid, &evm_genesis, &ctx(&overpaid)),
+      Err(EvmError::InvalidRewardWithdrawal(_))
+    ));
+    compat
+      .validate_against_context(&overpaid, &evm_genesis, &ctx(&overpaid))
+      .expect("compat only logs the reward");
+  }
+
+  /// Upstream checks neither the EVM block number nor its parent hash, so
+  /// compat accepts a block Strict refuses for either.
+  #[test]
+  fn compat_accepts_the_block_number_and_parent_upstream_does_not_check() {
+    let (version, cw_genesis, evm_genesis) = chain20_genesis();
+    let reward = miner_reward(1, version.graph.order()).0;
+    let miner = address!("d42d71cdc2a0a78fe7fbe7236c19925f62c442ba");
+    let provider = |validation| {
+      EvmProvider::new(
+        version.clone(),
+        ChainId(20),
+        1789,
+        &cw_genesis,
+        fast_config(validation),
+        MockEngine::new(1789, evm_genesis.clone()),
+        MemStore::default(),
+      )
+      .expect("start")
+    };
+    let (strict, compat) = (
+      provider(ValidationPolicy::Strict),
+      provider(ValidationPolicy::UpstreamCompat),
+    );
+    let mut orphan = make_child_payload(&evm_genesis, &cw_genesis, miner, reward, None, None, None);
+    orphan.header.parent_hash = B256::repeat_byte(0x77);
+    let mut renumbered = make_child_payload(&evm_genesis, &cw_genesis, miner, reward, None, None, None);
+    renumbered.header.number = 5;
+    for (payload, strict_refuses) in [(&orphan, "parent"), (&renumbered, "number")] {
+      let ctx = EvaluationCtx {
+        parent_creation_time: cw_genesis.creation_time(),
+        parent_hash: cw_genesis.hash(),
+        parent_height: 0,
+        parent_fork_number: cw_genesis.fork_number(),
+        miner_reward: reward,
+        payload: ConsensusPayload {
+          hash: payload.payload_hash(),
+          data: Some(payload.encode_rlp()),
+        },
+      };
+      let refused = strict.validate_against_context(payload, &evm_genesis, &ctx);
+      match strict_refuses {
+        "parent" => assert!(matches!(refused, Err(EvmError::ParentHashMismatch { .. }))),
+        _ => assert!(matches!(refused, Err(EvmError::BlockNumberMismatch { .. }))),
+      }
+      compat
+        .validate_against_context(payload, &evm_genesis, &ctx)
+        .expect("compat accepts what upstream accepts");
+    }
+  }
+
+  /// A body that is not the one the header commits to (altered
+  /// transactions, a blob hash no transaction carries) proves nothing
+  /// against the block; an engine naming the valid parent of an invalid
+  /// payload does, and an engine that does not answer proves nothing.
+  #[test]
+  fn a_failed_sync_says_what_it_proves_about_the_block() {
+    let (version, cw_genesis, evm_genesis) = chain20_genesis();
+    let reward = miner_reward(1, version.graph.order()).0;
+    let miner = address!("d42d71cdc2a0a78fe7fbe7236c19925f62c442ba");
+    let good = make_child_payload(&evm_genesis, &cw_genesis, miner, reward, None, None, None);
+    good.verify_body().expect("the body the header commits to");
+    let mut altered = good.clone();
+    if let Some(d) = altered.data.as_mut() {
+      d.transactions.push(Bytes::from_static(&[0x02, 0xc0]));
+    }
+    let mut blob = good.clone();
+    if let Some(d) = blob.data.as_mut() {
+      d.expected_blob_versioned_hashes.push(B256::repeat_byte(0x01));
+    }
+    for poisoned in [&altered, &blob] {
+      assert!(matches!(poisoned.verify_body(), Err(PayloadError::BodyMismatch(_))));
+      let engine = MockEngine::new(1789, evm_genesis.clone());
+      let mut provider = EvmProvider::new(
+        version.clone(),
+        ChainId(20),
+        1789,
+        &cw_genesis,
+        fast_config(ValidationPolicy::Strict),
+        engine.clone(),
+        MemStore::default(),
+      )
+      .expect("start");
+      let err = provider
+        .sync_to(&one_block_fork(&cw_genesis, poisoned, reward, false))
+        .expect_err("a body the header does not commit to");
+      assert_eq!(err.fault, Fault::Unavailable { height: 1 });
+      assert_eq!(engine.0.lock().expect("lock").new_payloads, Vec::<B256>::new());
+    }
+
+    let engine = MockEngine::new(1789, evm_genesis.clone());
+    engine
+      .0
+      .lock()
+      .expect("lock")
+      .invalid
+      .insert(good.block_hash(), evm_genesis.block_hash());
+    let mut provider = EvmProvider::new(
+      version.clone(),
+      ChainId(20),
+      1789,
+      &cw_genesis,
+      fast_config(ValidationPolicy::Strict),
+      engine,
+      MemStore::default(),
+    )
+    .expect("start");
+    let fork = one_block_fork(&cw_genesis, &good, reward, false);
+    let err = provider.sync_to(&fork).expect_err("the engine finds it invalid");
+    assert_eq!(err.fault, Fault::Invalid { height: 1 });
+
+    let engine = MockEngine::new(1789, evm_genesis.clone());
+    let mut provider = EvmProvider::new(
+      version,
+      ChainId(20),
+      1789,
+      &cw_genesis,
+      fast_config(ValidationPolicy::Strict),
+      engine.clone(),
+      MemStore::default(),
+    )
+    .expect("start");
+    engine.0.lock().expect("lock").down = true;
+    let err = provider.sync_to(&fork).expect_err("the engine is down");
+    assert_eq!(err.fault, Fault::Provider);
+    assert_eq!(provider.state().latest, SyncState::of(&cw_genesis));
+    engine.0.lock().expect("lock").down = false;
+    assert_eq!(provider.sync_to(&fork).expect("the engine is back"), fork.target);
   }
 }

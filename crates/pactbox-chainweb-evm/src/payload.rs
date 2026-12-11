@@ -6,6 +6,8 @@
 
 use std::fmt;
 
+use alloy_consensus::{Transaction, TxEnvelope};
+use alloy_eips::eip2718::Decodable2718;
 use alloy_eips::eip4895::Withdrawal;
 use alloy_primitives::{B64, B256, Bytes, U256};
 use alloy_rlp::{BufMut, Decodable, Encodable, Header as RlpHeader, length_of_length};
@@ -18,6 +20,7 @@ use crate::header::{EMPTY_OMMERS_HASH, EvmHeader, HeaderError, requests_hash, tr
 
 /// EIP-4844 versioned hash version byte for KZG commitments.
 const VERSIONED_HASH_VERSION_KZG: u8 = 0x01;
+const EIP4844_TX_TYPE: u8 = 0x03;
 
 /// Error decoding or converting an [`EvmPayload`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,7 +29,12 @@ pub enum PayloadError {
   Json(String),
   Header(HeaderError),
   BlobsNotSupported,
-  BlockHashMismatch { expected: B256, computed: B256 },
+  BlockHashMismatch {
+    expected: B256,
+    computed: B256,
+  },
+  /// Execution data that is not the body the header commits to.
+  BodyMismatch(&'static str),
 }
 
 impl fmt::Display for PayloadError {
@@ -42,6 +50,7 @@ impl fmt::Display for PayloadError {
           "EVM block hash mismatch: engine returned {expected}, rebuilt {computed}"
         )
       },
+      Self::BodyMismatch(field) => write!(f, "EVM payload data disagrees with its header's {field}"),
     }
   }
 }
@@ -208,6 +217,35 @@ impl EvmPayload {
     serde_json::to_string(payloads).unwrap_or_else(|_| "[]".to_owned())
   }
 
+  /// Checks that the execution data is the body the header commits to:
+  /// the transactions, withdrawals and requests hash to the header's
+  /// roots, and the blob versioned hashes are those of the blob
+  /// transactions, which the header does not commit to directly. A
+  /// header-only payload has nothing to check.
+  ///
+  /// # Errors
+  ///
+  /// The first field the data disagrees on.
+  pub fn verify_body(&self) -> Result<(), PayloadError> {
+    let Some(data) = &self.data else {
+      return Ok(());
+    };
+    let h = &self.header;
+    if transactions_root(&data.transactions) != h.transactions_root {
+      return Err(PayloadError::BodyMismatch("transactionsRoot"));
+    }
+    if withdrawals_root(&data.withdrawals) != h.withdrawals_root {
+      return Err(PayloadError::BodyMismatch("withdrawalsRoot"));
+    }
+    if requests_hash(&data.execution_requests) != h.requests_hash {
+      return Err(PayloadError::BodyMismatch("requestsHash"));
+    }
+    if blob_versioned_hashes(&data.transactions) != data.expected_blob_versioned_hashes {
+      return Err(PayloadError::BodyMismatch("blob transactions"));
+    }
+    Ok(())
+  }
+
   /// Builds the arguments for `engine_newPayloadV4`, or `None` when this
   /// payload carries only a header.
   #[must_use]
@@ -325,6 +363,25 @@ impl EvmPayload {
       Some(data) => 1u8.length() + self.header.length() + data.length(),
     }
   }
+}
+
+/// The versioned hashes the blob transactions among `transactions` carry,
+/// in order. A transaction that does not decode carries none; the engine
+/// refuses it on its own.
+fn blob_versioned_hashes(transactions: &[Bytes]) -> Vec<B256> {
+  let mut hashes = Vec::new();
+  for raw in transactions {
+    if raw.first() != Some(&EIP4844_TX_TYPE) {
+      continue;
+    }
+    let mut bytes = raw.as_ref();
+    if let Ok(tx) = TxEnvelope::decode_2718(&mut bytes)
+      && let Some(blobs) = tx.blob_versioned_hashes()
+    {
+      hashes.extend_from_slice(blobs);
+    }
+  }
+  hashes
 }
 
 impl Encodable for EvmPayload {

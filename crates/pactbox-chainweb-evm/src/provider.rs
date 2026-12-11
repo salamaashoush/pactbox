@@ -4,7 +4,6 @@
 //! `PayloadAttributesV3` + `getPayloadV4`, SPV event proof lookup, and
 //! Decision D4 validation checks.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::time::{Duration, Instant};
 
@@ -13,13 +12,13 @@ use alloy_rpc_types_engine::{ForkchoiceState, PayloadAttributes, PayloadId, Payl
 use pactbox_chainweb_header::{BlockHash, BlockHeader};
 use pactbox_chainweb_payload::PayloadHash;
 use pactbox_chainweb_provider::{
-  ConsensusState, EvaluationCtx, ForkInfo, NewBlockCtx, NewPayload, PayloadProvider, SyncState,
+  ConsensusState, EvaluationCtx, Fault, ForkInfo, NewBlockCtx, NewPayload, PayloadProvider, SyncError, SyncState,
 };
 use pactbox_chainweb_version::{ChainId, ChainwebVersion};
 
-use crate::attributes::{beacon_block_root, evm_timestamp, payload_attributes};
+use crate::attributes::{beacon_block_root, evm_timestamp, payload_attributes, reward_withdrawal};
 use crate::engine::{BlockNumberOrTag, EngineError, ExecutionEngine};
-use crate::header::{EvmHeader, requests_hash, transactions_root, withdrawals_root};
+use crate::header::{EvmHeader, withdrawals_root};
 use crate::payload::{EvmPayload, PayloadError};
 use crate::spv::{SpvEventError, XEventId, format_fake_event_proof, parse_crosschain_log};
 
@@ -136,10 +135,13 @@ pub enum EvmError<S> {
     actual: u64,
   },
   InvalidRewardWithdrawal(String),
-  RootMismatch(&'static str),
   BlobsNotSupported,
-  /// Engine rejected a payload or forkchoice state.
-  InvalidEnginePayload(String),
+  /// The engine found a payload or forkchoice state invalid; with the
+  /// latest valid ancestor when it could name one.
+  InvalidEnginePayload {
+    latest_valid: Option<B256>,
+    error: String,
+  },
   UnexpectedEngineStatus(String),
   SyncTimeout(&'static str),
   ForkchoiceSyncMismatch {
@@ -197,9 +199,8 @@ impl<S: fmt::Display> fmt::Display for EvmError<S> {
           "EVM miner reward withdrawal invalid: {msg} (pass --evm-validation compat for upstream Haskell interop)"
         )
       },
-      Self::RootMismatch(field) => write!(f, "EVM payload data disagrees with header {field}"),
       Self::BlobsNotSupported => f.write_str("EVM block contains blob hashes, which Kadena EVM forbids"),
-      Self::InvalidEnginePayload(msg) => write!(f, "EVM engine rejected payload: {msg}"),
+      Self::InvalidEnginePayload { error, .. } => write!(f, "EVM engine rejected payload: {error}"),
       Self::UnexpectedEngineStatus(msg) => write!(f, "unexpected EVM engine status: {msg}"),
       Self::SyncTimeout(op) => write!(f, "EVM engine timed out syncing during {op}"),
       Self::ForkchoiceSyncMismatch { expected, actual } => {
@@ -211,6 +212,46 @@ impl<S: fmt::Display> fmt::Display for EvmError<S> {
 }
 
 impl<S: fmt::Debug + fmt::Display> std::error::Error for EvmError<S> {}
+
+impl<S> EvmError<S> {
+  /// What the error, raised for the block at `height`, proves about it.
+  /// Only a failed check of the committed payload in the block's context,
+  /// or the engine naming a valid parent of an invalid payload, refuses
+  /// the block; bytes that are not the committed payload refuse nothing.
+  #[must_use]
+  pub fn fault_at(&self, height: u64) -> Fault {
+    match self {
+      Self::BlockNumberMismatch { .. }
+      | Self::ParentHashMismatch { .. }
+      | Self::ParentBeaconBlockRootMismatch { .. }
+      | Self::TimestampMismatch { .. }
+      | Self::InvalidRewardWithdrawal(_)
+      | Self::BlobsNotSupported
+      | Self::InvalidEnginePayload {
+        latest_valid: Some(_), ..
+      } => Fault::Invalid { height },
+      Self::MissingPayload(_) | Self::Payload(_) | Self::PayloadHashMismatch { .. } => Fault::Unavailable { height },
+      Self::ChainIdMismatch { .. }
+      | Self::MissingGenesisBlock
+      | Self::InvalidGenesisHeader { .. }
+      | Self::Engine(_)
+      | Self::Store(_)
+      | Self::InvalidEnginePayload { latest_valid: None, .. }
+      | Self::UnexpectedEngineStatus(_)
+      | Self::SyncTimeout(_)
+      | Self::ForkchoiceSyncMismatch { .. }
+      | Self::KnownAfterUnknown(_) => Fault::Provider,
+    }
+  }
+}
+
+/// An error that proves nothing about the fork's blocks.
+fn provider_fault<S>(error: EvmError<S>) -> SyncError<EvmError<S>> {
+  SyncError {
+    fault: Fault::Provider,
+    error,
+  }
+}
 
 impl<S> From<EngineError> for EvmError<S> {
   fn from(e: EngineError) -> Self {
@@ -316,9 +357,15 @@ impl<E: ExecutionEngine, S: EvmStore> EvmProvider<E, S> {
   /// Validates an EVM payload against its Chainweb `EvaluationCtx` and parent
   /// EVM header.
   ///
+  /// The payload must be the one the header commits to, with the body the
+  /// EVM header commits to, and no blobs, under either policy. The block
+  /// number, the parent hash, the beacon root, the timestamp and the reward
+  /// are checked under [`ValidationPolicy::Strict`]; upstream checks none
+  /// of them, so [`ValidationPolicy::UpstreamCompat`] only logs them.
+  ///
   /// # Errors
   ///
-  /// Any consensus check failure (and D4 checks under [`ValidationPolicy::Strict`]).
+  /// The first check that fails.
   pub fn validate_against_context(
     &self,
     payload: &EvmPayload,
@@ -333,42 +380,57 @@ impl<E: ExecutionEngine, S: EvmStore> EvmProvider<E, S> {
         actual: computed_hash,
       });
     }
+    payload.verify_body()?;
+    if payload
+      .data
+      .as_ref()
+      .is_some_and(|d| !d.expected_blob_versioned_hashes.is_empty())
+    {
+      return Err(EvmError::BlobsNotSupported);
+    }
     if h.number != ctx.height() {
-      return Err(EvmError::BlockNumberMismatch {
-        expected: ctx.height(),
-        actual: h.number,
-      });
+      self.enforce(
+        ctx,
+        EvmError::BlockNumberMismatch {
+          expected: ctx.height(),
+          actual: h.number,
+        },
+      )?;
     }
     let expected_parent = parent_evm.block_hash();
     if h.parent_hash != expected_parent {
-      return Err(EvmError::ParentHashMismatch {
-        expected: expected_parent,
-        actual: h.parent_hash,
-      });
+      self.enforce(
+        ctx,
+        EvmError::ParentHashMismatch {
+          expected: expected_parent,
+          actual: h.parent_hash,
+        },
+      )?;
     }
-
-    // Check internal consistency of payload data when present.
-    if let Some(data) = &payload.data {
-      if !data.expected_blob_versioned_hashes.is_empty() {
-        return Err(EvmError::BlobsNotSupported);
-      }
-      if transactions_root(&data.transactions) != h.transactions_root {
-        return Err(EvmError::RootMismatch("transactionsRoot"));
-      }
-      if withdrawals_root(&data.withdrawals) != h.withdrawals_root {
-        return Err(EvmError::RootMismatch("withdrawalsRoot"));
-      }
-      if requests_hash(&data.execution_requests) != h.requests_hash {
-        return Err(EvmError::RootMismatch("requestsHash"));
-      }
-    }
-
     self.validate_d4_checks(payload, parent_evm, ctx)
+  }
+
+  /// A check upstream does not make: refused under
+  /// [`ValidationPolicy::Strict`], logged under
+  /// [`ValidationPolicy::UpstreamCompat`].
+  fn enforce(&self, ctx: &EvaluationCtx, violation: EvmError<S::Error>) -> Result<(), EvmError<S::Error>> {
+    match self.config.validation {
+      ValidationPolicy::Strict => Err(violation),
+      ValidationPolicy::UpstreamCompat => {
+        tracing::warn!(
+          chain = self.chain.0,
+          height = ctx.height(),
+          "{violation} (accepted under compat validation)"
+        );
+        Ok(())
+      },
+    }
   }
 
   /// Decision D4 checks that upstream `chainweb-node` omits in
   /// `EVM.hs:1609-1646`: `parentBeaconBlockRoot`, timestamp rule, and miner
-  /// reward withdrawal.
+  /// reward withdrawal. A header-only payload's reward is checked through
+  /// the withdrawals root, which commits to the one withdrawal it must hold.
   fn validate_d4_checks(
     &self,
     payload: &EvmPayload,
@@ -378,48 +440,28 @@ impl<E: ExecutionEngine, S: EvmStore> EvmProvider<E, S> {
     let h = &payload.header;
     let expected_beacon = beacon_block_root(ctx.parent_hash);
     if h.parent_beacon_block_root != expected_beacon {
-      match self.config.validation {
-        ValidationPolicy::Strict => {
-          return Err(EvmError::ParentBeaconBlockRootMismatch {
-            expected: expected_beacon,
-            actual: h.parent_beacon_block_root,
-          });
+      self.enforce(
+        ctx,
+        EvmError::ParentBeaconBlockRootMismatch {
+          expected: expected_beacon,
+          actual: h.parent_beacon_block_root,
         },
-        ValidationPolicy::UpstreamCompat => {
-          tracing::warn!(
-            chain = self.chain.0,
-            height = ctx.height(),
-            expected = %expected_beacon,
-            actual = %h.parent_beacon_block_root,
-            "EVM parentBeaconBlockRoot differs from Chainweb parent hash (D4 compat)"
-          );
-        },
-      }
+      )?;
     }
 
     let expected_ts = evm_timestamp(parent_evm.timestamp, ctx.parent_creation_time);
     if h.timestamp != expected_ts {
-      match self.config.validation {
-        ValidationPolicy::Strict => {
-          return Err(EvmError::TimestampMismatch {
-            expected: expected_ts,
-            actual: h.timestamp,
-          });
+      self.enforce(
+        ctx,
+        EvmError::TimestampMismatch {
+          expected: expected_ts,
+          actual: h.timestamp,
         },
-        ValidationPolicy::UpstreamCompat => {
-          tracing::warn!(
-            chain = self.chain.0,
-            height = ctx.height(),
-            expected = expected_ts,
-            actual = h.timestamp,
-            "EVM block timestamp differs from Chainweb rule (D4 compat)"
-          );
-        },
-      }
+      )?;
     }
 
-    if let Some(data) = &payload.data {
-      let withdrawal_err = match data.withdrawals.as_slice() {
+    let withdrawal_err = if let Some(data) = &payload.data {
+      match data.withdrawals.as_slice() {
         [w] => {
           if w.index != ctx.height() {
             Some(format!("index {} != height {}", w.index, ctx.height()))
@@ -434,22 +476,22 @@ impl<E: ExecutionEngine, S: EvmStore> EvmProvider<E, S> {
           }
         },
         other => Some(format!("expected 1 reward withdrawal, got {}", other.len())),
-      };
-      if let Some(msg) = withdrawal_err {
-        match self.config.validation {
-          ValidationPolicy::Strict => return Err(EvmError::InvalidRewardWithdrawal(msg)),
-          ValidationPolicy::UpstreamCompat => {
-            tracing::warn!(
-              chain = self.chain.0,
-              height = ctx.height(),
-              reason = %msg,
-              "EVM miner reward withdrawal invalid (D4 compat)"
-            );
-          },
-        }
       }
+    } else {
+      let expected = withdrawals_root(&[reward_withdrawal(ctx.height(), h.beneficiary, ctx.miner_reward)]);
+      (h.withdrawals_root != expected).then(|| {
+        format!(
+          "withdrawalsRoot {} is not that of a reward of {} GStu to {} at height {}",
+          h.withdrawals_root,
+          ctx.miner_reward,
+          h.beneficiary,
+          ctx.height()
+        )
+      })
+    };
+    if let Some(msg) = withdrawal_err {
+      self.enforce(ctx, EvmError::InvalidRewardWithdrawal(msg))?;
     }
-
     Ok(())
   }
 
@@ -468,7 +510,10 @@ impl<E: ExecutionEngine, S: EvmStore> EvmProvider<E, S> {
       match status.status {
         PayloadStatusEnum::Valid | PayloadStatusEnum::Accepted => return Ok(()),
         PayloadStatusEnum::Invalid { validation_error } => {
-          return Err(EvmError::InvalidEnginePayload(validation_error));
+          return Err(EvmError::InvalidEnginePayload {
+            latest_valid: status.latest_valid_hash,
+            error: validation_error,
+          });
         },
         PayloadStatusEnum::Syncing => {
           if Instant::now() >= deadline {
@@ -482,13 +527,9 @@ impl<E: ExecutionEngine, S: EvmStore> EvmProvider<E, S> {
 
   /// Resolves an EVM header from either the freshly validated payloads or the
   /// persistent store.
-  fn lookup_header(
-    &self,
-    hash: &PayloadHash,
-    staged: &BTreeMap<PayloadHash, EvmPayload>,
-  ) -> Result<EvmHeader, EvmError<S::Error>> {
-    if let Some(p) = staged.get(hash) {
-      return Ok(p.header.clone());
+  fn lookup_header(&self, hash: &PayloadHash, staged: &[Staged]) -> Result<EvmHeader, EvmError<S::Error>> {
+    if let Some(s) = staged.iter().find(|s| s.payload.payload_hash() == *hash) {
+      return Ok(s.payload.header.clone());
     }
     self
       .store
@@ -505,7 +546,7 @@ impl<E: ExecutionEngine, S: EvmStore> EvmProvider<E, S> {
     &mut self,
     target: ConsensusState,
     new_block: Option<NewBlockCtx>,
-    staged: &BTreeMap<PayloadHash, EvmPayload>,
+    staged: &[Staged],
   ) -> Result<(), EvmError<S::Error>> {
     let latest_hdr = self.lookup_header(&target.latest.payload_hash, staged)?;
     let safe_hdr = self.lookup_header(&target.safe.payload_hash, staged)?;
@@ -526,10 +567,10 @@ impl<E: ExecutionEngine, S: EvmStore> EvmProvider<E, S> {
       .unwrap_or_else(|| beacon_block_root(target.latest.hash));
 
     self.active_payload_id = None;
-    let payload_id = self.send_fcu(fcu_state, attrs)?;
+    let payload_id = self.send_fcu(fcu_state, attrs.as_ref())?;
 
-    for payload in staged.values() {
-      self.store.insert(payload).map_err(EvmError::Store)?;
+    for s in staged {
+      self.store.insert(&s.payload).map_err(EvmError::Store)?;
     }
     self.state = target;
     if let Some(id) = payload_id {
@@ -544,60 +585,76 @@ impl<E: ExecutionEngine, S: EvmStore> EvmProvider<E, S> {
     Ok(())
   }
 
+  /// `engine_forkchoiceUpdatedV3`, waiting out `SYNCING` within the
+  /// forkchoice budget: `eth_syncing` is polled until the engine stops
+  /// syncing on the requested head, and with attributes the update is sent
+  /// again, as often as the engine answers `SYNCING`.
   fn send_fcu(
     &self,
     fcu_state: ForkchoiceState,
-    attrs: Option<PayloadAttributes>,
+    attrs: Option<&PayloadAttributes>,
   ) -> Result<Option<PayloadId>, EvmError<S::Error>> {
-    let resp = match self.engine.forkchoice_updated_v3(fcu_state, attrs.clone()) {
-      Ok(r) => r,
-      Err(e) if e.is_invalid_payload_attributes() => {
-        tracing::error!(
-          chain = self.chain.0,
-          "engine_forkchoiceUpdatedV3 rejected payload attributes: {e}"
-        );
-        return Ok(None);
-      },
-      Err(e) => return Err(EvmError::Engine(e)),
-    };
-    match resp.payload_status.status {
-      PayloadStatusEnum::Valid => Ok(resp.payload_id),
-      PayloadStatusEnum::Invalid { validation_error } => Err(EvmError::InvalidEnginePayload(validation_error)),
-      PayloadStatusEnum::Accepted => Err(EvmError::UnexpectedEngineStatus(
-        "forkchoiceUpdatedV3 returned ACCEPTED".to_owned(),
-      )),
-      PayloadStatusEnum::Syncing => {
-        let deadline = Instant::now() + self.config.fcu_sync_budget;
-        loop {
-          if Instant::now() >= deadline {
-            return Err(EvmError::SyncTimeout("forkchoiceUpdatedV3"));
-          }
-          std::thread::sleep(self.config.fcu_sync_poll);
-          if !self.engine.syncing()? {
-            break;
-          }
-        }
-        let latest = self.engine.block_by_number(BlockNumberOrTag::Latest)?;
-        let actual_hash = latest.as_ref().map(EvmHeader::block_hash);
-        if actual_hash != Some(fcu_state.head_block_hash) {
-          return Err(EvmError::ForkchoiceSyncMismatch {
-            expected: fcu_state.head_block_hash,
-            actual: actual_hash,
+    let deadline = Instant::now() + self.config.fcu_sync_budget;
+    loop {
+      let resp = match self.engine.forkchoice_updated_v3(fcu_state, attrs.cloned()) {
+        Ok(r) => r,
+        Err(e) if e.is_invalid_payload_attributes() => {
+          tracing::error!(
+            chain = self.chain.0,
+            "engine_forkchoiceUpdatedV3 rejected payload attributes: {e}"
+          );
+          return Ok(None);
+        },
+        Err(e) => return Err(EvmError::Engine(e)),
+      };
+      match resp.payload_status.status {
+        PayloadStatusEnum::Valid if resp.payload_status.latest_valid_hash.is_some() => return Ok(resp.payload_id),
+        PayloadStatusEnum::Valid => {
+          return Err(EvmError::UnexpectedEngineStatus(
+            "forkchoiceUpdatedV3 returned VALID without a latestValidHash".to_owned(),
+          ));
+        },
+        PayloadStatusEnum::Invalid { validation_error } => {
+          return Err(EvmError::InvalidEnginePayload {
+            latest_valid: resp.payload_status.latest_valid_hash,
+            error: validation_error,
           });
-        }
-        if attrs.is_some() {
-          let retry = self.engine.forkchoice_updated_v3(fcu_state, attrs)?;
-          match retry.payload_status.status {
-            PayloadStatusEnum::Valid => Ok(retry.payload_id),
-            PayloadStatusEnum::Invalid { validation_error } => Err(EvmError::InvalidEnginePayload(validation_error)),
-            other => Err(EvmError::UnexpectedEngineStatus(format!(
-              "post-sync forkchoiceUpdatedV3 returned {other:?}"
-            ))),
+        },
+        PayloadStatusEnum::Accepted => {
+          return Err(EvmError::UnexpectedEngineStatus(
+            "forkchoiceUpdatedV3 returned ACCEPTED".to_owned(),
+          ));
+        },
+        PayloadStatusEnum::Syncing => {
+          self.await_head(fcu_state.head_block_hash, deadline)?;
+          if attrs.is_none() {
+            return Ok(None);
           }
-        } else {
-          Ok(None)
+        },
+      }
+    }
+  }
+
+  /// Waits until the engine has stopped syncing with `head` as its latest
+  /// block, polling from the start, until `deadline`.
+  fn await_head(&self, head: B256, deadline: Instant) -> Result<(), EvmError<S::Error>> {
+    let mut stopped_at = None;
+    loop {
+      if !self.engine.syncing()? {
+        let latest = self.engine.block_by_number(BlockNumberOrTag::Latest)?;
+        let actual = latest.as_ref().map(EvmHeader::block_hash);
+        if actual == Some(head) {
+          return Ok(());
         }
-      },
+        stopped_at = Some(actual);
+      }
+      if Instant::now() >= deadline {
+        return Err(match stopped_at {
+          Some(actual) => EvmError::ForkchoiceSyncMismatch { expected: head, actual },
+          None => EvmError::SyncTimeout("forkchoiceUpdatedV3"),
+        });
+      }
+      std::thread::sleep(self.config.fcu_sync_poll);
     }
   }
 
@@ -710,42 +767,71 @@ impl<E: ExecutionEngine, S: EvmStore> EvmProvider<E, S> {
   }
 }
 
-impl<E: ExecutionEngine, S: EvmStore> PayloadProvider for EvmProvider<E, S> {
-  type Error = EvmError<S::Error>;
+/// A payload validated against its block's context, waiting for the
+/// forkchoice update that makes it canonical before it is stored.
+struct Staged {
+  height: u64,
+  payload: EvmPayload,
+}
 
-  fn sync_to(&mut self, fork: &ForkInfo) -> Result<ConsensusState, Self::Error> {
-    if fork.target == self.state {
+impl<E: ExecutionEngine, S: EvmStore> EvmProvider<E, S> {
+  /// [`PayloadProvider::sync_to`] handing the engine every block of the
+  /// trace, those whose payloads the store holds included. For an engine
+  /// that lost blocks the store holds, as an engine does when it stops
+  /// before persisting them: a plain sync takes a stored payload as one the
+  /// engine has.
+  ///
+  /// # Errors
+  ///
+  /// As [`PayloadProvider::sync_to`].
+  pub fn replay(&mut self, fork: &ForkInfo) -> Result<ConsensusState, SyncError<EvmError<S::Error>>> {
+    self.sync(fork, true)
+  }
+
+  fn sync(&mut self, fork: &ForkInfo, replay: bool) -> Result<ConsensusState, SyncError<EvmError<S::Error>>> {
+    if fork.target == self.state && !replay {
       if fork.new_block.is_some() && self.config.miner_address.is_some() {
-        let empty = BTreeMap::new();
-        self.update_evm(fork.target, fork.new_block, &empty)?;
+        self
+          .update_evm(fork.target, fork.new_block, &[])
+          .map_err(provider_fault)?;
       }
       return Ok(self.state);
     }
 
-    let Some(base_payload) = self.store.payload(&fork.base_payload).map_err(EvmError::Store)? else {
+    let Some(base_payload) = self
+      .store
+      .payload(&fork.base_payload)
+      .map_err(|e| provider_fault(EvmError::Store(e)))?
+    else {
       // Unknown base: no-op returning current state per PayloadProvider contract.
       return Ok(self.state);
     };
 
     if fork.trace.is_empty() {
-      let empty = BTreeMap::new();
-      self.update_evm(fork.target, fork.new_block, &empty)?;
+      self
+        .update_evm(fork.target, fork.new_block, &[])
+        .map_err(provider_fault)?;
       return Ok(self.state);
     }
 
     // Split trace into already-stored prefix and unknown suffix.
     let mut known_prefix_len = 0usize;
-    let mut saw_unknown = false;
     let mut last_known_header = base_payload.header;
-    for (i, ctx) in fork.trace.iter().enumerate() {
-      let stored = self.store.payload(&ctx.payload.hash).map_err(EvmError::Store)?;
-      match (stored, saw_unknown) {
-        (Some(p), false) => {
-          known_prefix_len = i + 1;
-          last_known_header = p.header;
-        },
-        (Some(_), true) => return Err(EvmError::KnownAfterUnknown(ctx.payload.hash)),
-        (None, _) => saw_unknown = true,
+    if !replay {
+      let mut saw_unknown = false;
+      for (i, ctx) in fork.trace.iter().enumerate() {
+        let stored = self
+          .store
+          .payload(&ctx.payload.hash)
+          .map_err(|e| provider_fault(EvmError::Store(e)))?;
+        match (stored, saw_unknown) {
+          (Some(p), false) => {
+            known_prefix_len = i + 1;
+            last_known_header = p.header;
+          },
+          (Some(_), true) => return Err(provider_fault(EvmError::KnownAfterUnknown(ctx.payload.hash))),
+          (None, _) => saw_unknown = true,
+        }
       }
     }
 
@@ -769,23 +855,68 @@ impl<E: ExecutionEngine, S: EvmStore> PayloadProvider for EvmProvider<E, S> {
           safe: self.state.safe,
           finalized: self.state.finalized,
         };
-        let empty = BTreeMap::new();
-        self.update_evm(catchup, None, &empty)?;
+        self.update_evm(catchup, None, &[]).map_err(provider_fault)?;
       }
     }
 
-    let mut staged = BTreeMap::new();
+    let base_evm = last_known_header.block_hash();
+    let mut staged = Vec::with_capacity(fork.trace.len() - known_prefix_len);
     let mut parent_evm = last_known_header;
     for ctx in &fork.trace[known_prefix_len..] {
-      let payload = self.resolve_payload(ctx)?;
-      self.validate_against_context(&payload, &parent_evm, ctx)?;
-      self.push_new_payload(&payload)?;
+      let height = ctx.height();
+      let at = |error: EvmError<S::Error>| SyncError {
+        fault: error.fault_at(height),
+        error,
+      };
+      let payload = self.resolve_payload(ctx).map_err(at)?;
+      self.validate_against_context(&payload, &parent_evm, ctx).map_err(at)?;
+      self.push_new_payload(&payload).map_err(at)?;
       parent_evm = payload.header.clone();
-      staged.insert(payload.payload_hash(), payload);
+      staged.push(Staged { height, payload });
     }
 
-    self.update_evm(fork.target, fork.new_block, &staged)?;
+    self
+      .update_evm(fork.target, fork.new_block, &staged)
+      .map_err(|error| SyncError {
+        fault: forkchoice_fault(&error, base_evm, &staged),
+        error,
+      })?;
     Ok(self.state)
+  }
+}
+
+/// What a failed forkchoice update over `staged`, the blocks after the one
+/// whose EVM hash is `base`, proves. An engine naming the latest valid
+/// block names the parent of the invalid one; an engine that could not
+/// reach the head lacked a body it was not given.
+fn forkchoice_fault<S>(error: &EvmError<S>, base: B256, staged: &[Staged]) -> Fault {
+  match error {
+    EvmError::InvalidEnginePayload {
+      latest_valid: Some(valid),
+      ..
+    } => {
+      let mut parent = base;
+      for s in staged {
+        if parent == *valid {
+          return Fault::Invalid { height: s.height };
+        }
+        parent = s.payload.block_hash();
+      }
+      Fault::Provider
+    },
+    EvmError::SyncTimeout(_) | EvmError::ForkchoiceSyncMismatch { .. } => staged
+      .iter()
+      .find(|s| s.payload.data.is_none())
+      .map_or(Fault::Provider, |s| Fault::Unavailable { height: s.height }),
+    _ => Fault::Provider,
+  }
+}
+
+impl<E: ExecutionEngine, S: EvmStore> PayloadProvider for EvmProvider<E, S> {
+  type Error = SyncError<EvmError<S::Error>>;
+
+  fn sync_to(&mut self, fork: &ForkInfo) -> Result<ConsensusState, Self::Error> {
+    self.sync(fork, false)
   }
 
   fn latest_payload(&self) -> Option<&NewPayload> {
