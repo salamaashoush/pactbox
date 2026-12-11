@@ -17,7 +17,9 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Instant;
 
 use pactbox_api::{Command, CommandResult, LocalOptions};
-use pactbox_chainweb_evm::{EvmPayload, EvmProvider, EvmProviderConfig, XEventId};
+use pactbox_chainweb_evm::{
+  BlockNumberOrTag, EvmHeader, EvmPayload, EvmProvider, EvmProviderConfig, EvmStore, XEventId,
+};
 use pactbox_chainweb_genesis::{genesis_payload, genesis_payload_hash};
 use pactbox_chainweb_header::{BlockHash, BlockHeader, Cut, CutError, Versions, genesis_header};
 use pactbox_chainweb_mempool::{
@@ -323,9 +325,8 @@ impl Node {
         .map_err(|e| NodeError::Genesis(chain, e.to_string()))?;
         if let Some(tip) = self.store.tip(chain)?
           && tip.height() > genesis.height()
-          && let Ok(fork) = fork_info(&self.store, &self.version, &tip, false)
         {
-          evm.restore_state(fork.target);
+          self.reconcile(&mut evm, &tip)?;
         }
         Other::Evm(Box::new(Mutex::new(evm)))
       },
@@ -336,6 +337,78 @@ impl Node {
       .write()
       .unwrap_or_else(PoisonError::into_inner)
       .insert(chain, other);
+    Ok(())
+  }
+
+  /// Brings a restarted EVM chain's engine to the branch's tip. reth
+  /// persists a block some time after accepting it, so an engine stopped
+  /// abruptly can stand below the store: from the highest block of the
+  /// branch it holds, the blocks above are handed to it again from the
+  /// store, and if that fails the branch goes back to that block.
+  fn reconcile(&self, evm: &mut EvmChain, tip: &BlockHeader) -> Result<(), NodeError> {
+    let chain = tip.chain();
+    let provider = |error: String| NodeError::Provider { chain, error };
+    let ours = |h: &BlockHeader| -> Result<Option<EvmHeader>, NodeError> {
+      Ok(
+        EvmPayloads(self.store.clone())
+          .payload(&h.payload_hash())?
+          .map(|p| p.header),
+      )
+    };
+    let engine_head = evm
+      .engine()
+      .block_by_number(BlockNumberOrTag::Latest)
+      .map_err(|e| provider(e.to_string()))?
+      .map_or(0, |h| h.number);
+    let first = self.store.branch_start(chain)?.unwrap_or(0);
+    let mut at = self
+      .store
+      .on_branch(chain, tip.height().min(first.max(engine_head)))?
+      .ok_or_else(|| NodeError::Missing(format!("chain {chain}'s branch below {}", tip.height())))?;
+    let held = loop {
+      if let Some(header) = ours(&at)? {
+        let theirs = evm
+          .engine()
+          .block_by_number(BlockNumberOrTag::Number(header.number))
+          .map_err(|e| provider(e.to_string()))?;
+        if theirs.map(|h| h.block_hash()) == Some(header.block_hash()) {
+          break at;
+        }
+      }
+      if at.height() <= first {
+        break at;
+      }
+      at = self
+        .store
+        .on_branch(chain, at.height() - 1)?
+        .ok_or_else(|| NodeError::Missing(format!("chain {chain}'s block at {}", at.height() - 1)))?;
+    };
+    evm.restore_state(fork_info(&self.store, &self.version, &held, false)?.target);
+    if held.hash() == tip.hash() {
+      return Ok(());
+    }
+    let replay = self.with_candidates(fork_from(&self.store, &self.version, &held, tip, false)?)?;
+    match evm.replay(&replay) {
+      Ok(reached) if reached == replay.target => {
+        tracing::info!(
+          target: "evm",
+          "chain {chain}: gave the engine blocks {} to {} back",
+          held.height() + 1,
+          tip.height()
+        );
+      },
+      reached => {
+        tracing::warn!(
+          target: "evm",
+          "chain {chain}: the engine stands at block {} and could not be given the blocks to {} ({}); the branch goes back to it",
+          held.height(),
+          tip.height(),
+          reached.map_or_else(|e| e.to_string(), |s| format!("it reached {}", s.latest.height)),
+        );
+        self.store.replace_synced(chain, held.height(), &[])?;
+        evm.restore_state(fork_info(&self.store, &self.version, &held, false)?.target);
+      },
+    }
     Ok(())
   }
 
@@ -819,16 +892,21 @@ impl Node {
   /// [`PayloadProvider::sync_to`] with each block's payload candidate
   /// handed along with it.
   fn evm_sync(&self, provider: &mut EvmChain, fork: &ForkInfo) -> Result<ConsensusState, (Fault, String)> {
-    let mut fork = fork.clone();
+    let fork = self
+      .with_candidates(fork.clone())
+      .map_err(|e| (Fault::Provider, e.to_string()))?;
+    provider.sync_to(&fork).map_err(|e| (e.fault, e.error.to_string()))
+  }
+
+  /// `fork` with each block's EVM payload the store holds, validated or a
+  /// candidate, handed along with it.
+  fn with_candidates(&self, mut fork: ForkInfo) -> Result<ForkInfo, StoreError> {
     for ctx in &mut fork.trace {
       if ctx.payload.data.is_none() {
-        ctx.payload.data = self
-          .store
-          .evm_candidate(&ctx.payload.hash)
-          .map_err(|e| (Fault::Provider, e.to_string()))?;
+        ctx.payload.data = self.store.evm_candidate(&ctx.payload.hash)?;
       }
     }
-    provider.sync_to(&fork).map_err(|e| (e.fault, e.error.to_string()))
+    Ok(fork)
   }
 
   /// The provider stopped at `reached` rather than `fork`'s target, as one

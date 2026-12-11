@@ -65,6 +65,25 @@ mod tests {
       engine
     }
 
+    /// The same engine having lost every block above `keep`, as one
+    /// stopped before persisting them.
+    fn truncated(&self, keep: &EvmHeader) -> Self {
+      let s = self.0.lock().expect("a lock");
+      let mut held = BTreeSet::new();
+      let mut at = Some(keep.clone());
+      while let Some(h) = at {
+        held.insert(h.block_hash());
+        at = s.library.get(&h.parent_hash).cloned();
+      }
+      Self(Arc::new(Mutex::new(State {
+        library: s.library.clone(),
+        held,
+        head: keep.block_hash(),
+        invalid: BTreeSet::new(),
+        down: false,
+      })))
+    }
+
     fn learn(&self, header: &EvmHeader) {
       self
         .0
@@ -344,7 +363,7 @@ mod tests {
     }
   }
 
-  fn node(store: &Store, engine: &Engine) -> Node {
+  fn open(store: &Store, engine: &Engine) -> Node {
     let mut providers = PayloadProviders::default();
     providers.engines.insert(EVM, Arc::new(engine.clone()));
     let config = NodeConfig {
@@ -357,7 +376,7 @@ mod tests {
   fn started(world: &World) -> (Store, Engine, Node) {
     let store = Store::in_memory(world.version.clone()).expect("a store");
     let engine = Engine::new(&world.genesis.evm.header);
-    let node = node(&store, &engine);
+    let node = open(&store, &engine);
     node.start_from_genesis().expect("genesis");
     assert_eq!(node.provider(EVM), ChainProvider::Evm);
     (store, engine, node)
@@ -476,6 +495,44 @@ mod tests {
     advanced[&EVM].as_ref().expect("resolved from the provider's state");
     assert_eq!(store.tip(EVM).expect("a tip").as_ref(), Some(levels[1].at(EVM)));
     assert_eq!(engine.head(), levels[1].evm.block_hash());
+  }
+
+  /// A node whose engine lost the blocks above the first across a restart
+  /// gives them back to it from the store before it follows on; one that
+  /// cannot takes the branch back to what the engine holds.
+  #[test]
+  fn a_restart_with_the_engine_behind_reconciles_the_two() {
+    let world = World::new();
+    let (store, engine, node) = started(&world);
+    let levels = world.levels(&world.genesis, 4, 0, miner(1));
+    stored(&store, &engine, &levels[..3]);
+    for (_, r) in node.advance(&levels[2].cut(&world.version)) {
+      r.expect("synced");
+    }
+    drop(node);
+
+    let behind = engine.truncated(&levels[0].evm.header);
+    let node = open(&store, &behind);
+    assert_eq!(behind.head(), levels[2].evm.block_hash());
+    assert_eq!(store.tip(EVM).expect("a tip").as_ref(), Some(levels[2].at(EVM)));
+    stored(&store, &behind, &levels[3..]);
+    let advanced = node.advance(&levels[3].cut(&world.version));
+    assert_eq!(advanced[&EVM].as_ref().expect("synced").executed, 1);
+    assert_eq!(behind.head(), levels[3].evm.block_hash());
+    drop(node);
+
+    let lost = behind.truncated(&levels[0].evm.header);
+    lost
+      .0
+      .lock()
+      .expect("a lock")
+      .invalid
+      .insert(levels[2].evm.block_hash());
+    let node = open(&store, &lost);
+    assert_eq!(store.tip(EVM).expect("a tip").as_ref(), Some(levels[0].at(EVM)));
+    assert_eq!(lost.head(), levels[0].evm.block_hash());
+    assert_eq!(store.refused().expect("refused"), BTreeSet::new());
+    braids(&world, &node);
   }
 
   /// A cut on another branch moves a Minimal and an EVM chain onto it,
