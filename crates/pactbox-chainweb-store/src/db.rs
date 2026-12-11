@@ -37,8 +37,9 @@ pub(crate) const CF_TXS: &str = "transactions";
 pub(crate) const CF_TXS_HEIGHT: &str = "tx_by_height";
 pub(crate) const CF_REFUSED: &str = "refused";
 pub(crate) const CF_PROVIDER_PAYLOADS: &str = "provider_payloads";
+pub(crate) const CF_HEADER_CANDIDATES: &str = "header_candidates";
 
-pub(crate) const ALL_BLOCK_CFS: [&str; 13] = [
+pub(crate) const ALL_BLOCK_CFS: [&str; 14] = [
   CF_META,
   CF_HEADERS,
   CF_HEADERS_HEIGHT,
@@ -52,6 +53,7 @@ pub(crate) const ALL_BLOCK_CFS: [&str; 13] = [
   CF_TXS_HEIGHT,
   CF_REFUSED,
   CF_PROVIDER_PAYLOADS,
+  CF_HEADER_CANDIDATES,
 ];
 
 /// Shared LRU block cache and write-buffer cap across `blocks/` and every
@@ -186,7 +188,14 @@ impl BlocksDb {
         let zstd = matches!(name, CF_PAYLOADS | CF_PAYLOAD_DATA | CF_PROVIDER_PAYLOADS);
         let bloom = matches!(
           name,
-          CF_HEADERS | CF_PAYLOADS | CF_PAYLOAD_DATA | CF_PROVIDER_PAYLOADS | CF_BRANCH_HASH | CF_TXS | CF_REFUSED
+          CF_HEADERS
+            | CF_PAYLOADS
+            | CF_PAYLOAD_DATA
+            | CF_PROVIDER_PAYLOADS
+            | CF_BRANCH_HASH
+            | CF_TXS
+            | CF_REFUSED
+            | CF_HEADER_CANDIDATES
         );
         ColumnFamilyDescriptor::new(name, budget.cf_options(zstd, bloom))
       })

@@ -36,9 +36,9 @@ use pactbox_chainweb_version::{ChainId, ChainwebVersion};
 use rocksdb::{Direction, IteratorMode, WriteBatch};
 
 use crate::db::{
-  CF_BRANCH, CF_BRANCH_HASH, CF_CUT, CF_HEADERS, CF_HEADERS_HEIGHT, CF_HEADERS_PAYLOAD, CF_PAYLOADS, CF_TXS,
-  CF_TXS_HEIGHT, branch_key, branch_val, decode_branch_key, decode_branch_val, decode_header_height_key,
-  decode_tx_height_key, header_height_key, header_payload_key, tx_height_key, tx_key,
+  CF_BRANCH, CF_BRANCH_HASH, CF_CUT, CF_HEADER_CANDIDATES, CF_HEADERS, CF_HEADERS_HEIGHT, CF_HEADERS_PAYLOAD,
+  CF_PAYLOADS, CF_TXS, CF_TXS_HEIGHT, branch_key, branch_val, decode_branch_key, decode_branch_val,
+  decode_header_height_key, decode_tx_height_key, header_height_key, header_payload_key, tx_height_key, tx_key,
 };
 use crate::{BranchState, Store, StoreError, decode_header};
 
@@ -246,6 +246,7 @@ impl Store {
     }
 
     let payloads = self.stage_drop_payloads_below(&mut batch, keep)?;
+    self.stage_drop_candidates_below(&mut batch, keep)?;
     let mut headers = 0;
     let mut transactions = 0;
     if let Some(window) = window {
@@ -310,6 +311,19 @@ impl Store {
       }
     }
     Ok(dropped)
+  }
+
+  /// Drops the candidate headers below `height`: headers whose blocks no
+  /// provider accepted, which nothing builds on any more.
+  fn stage_drop_candidates_below(&self, batch: &mut WriteBatch, height: u64) -> Result<(), StoreError> {
+    let cf = self.db.cf(CF_HEADER_CANDIDATES)?;
+    for item in self.db.db().iterator_cf(cf, IteratorMode::Start) {
+      let (key, value) = item?;
+      if decode_header(&value).is_ok_and(|h| h.height() < height) {
+        batch.delete_cf(cf, key);
+      }
+    }
+    Ok(())
   }
 
   fn stage_drop_payloads_below(&self, batch: &mut WriteBatch, keep: u64) -> Result<u64, StoreError> {

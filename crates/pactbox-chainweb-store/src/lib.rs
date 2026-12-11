@@ -39,10 +39,10 @@ use pactbox_ir::Locations;
 use rocksdb::{Direction, IteratorMode, WriteBatch};
 
 use db::{
-  BlocksDb, CF_BRANCH, CF_BRANCH_HASH, CF_CUT, CF_HEADERS, CF_HEADERS_HEIGHT, CF_HEADERS_PAYLOAD, CF_META,
-  CF_PAYLOAD_DATA, CF_PAYLOADS, CF_PROVIDER_PAYLOADS, CF_REFUSED, CF_TXS, CF_TXS_HEIGHT, RocksBudget, branch_key,
-  branch_val, decode_branch_key, decode_branch_val, decode_header_height_key, decode_tx_height_key, decode_tx_val,
-  header_height_key, header_payload_key, tx_height_key, tx_key, tx_val,
+  BlocksDb, CF_BRANCH, CF_BRANCH_HASH, CF_CUT, CF_HEADER_CANDIDATES, CF_HEADERS, CF_HEADERS_HEIGHT, CF_HEADERS_PAYLOAD,
+  CF_META, CF_PAYLOAD_DATA, CF_PAYLOADS, CF_PROVIDER_PAYLOADS, CF_REFUSED, CF_TXS, CF_TXS_HEIGHT, RocksBudget,
+  branch_key, branch_val, decode_branch_key, decode_branch_val, decode_header_height_key, decode_tx_height_key,
+  decode_tx_val, header_height_key, header_payload_key, tx_height_key, tx_key, tx_val,
 };
 
 pub use compact::{Compacted, ForkPruning, Retention};
@@ -257,6 +257,8 @@ impl Store {
     self.dir.is_some()
   }
 
+  /// Stores a header the node accepts, which it then serves.
+  ///
   /// # Errors
   ///
   /// `RocksDB` failing.
@@ -266,6 +268,10 @@ impl Store {
     self.db.write_batch(batch)
   }
 
+  /// A header the node accepts and serves: one that joined a chain's
+  /// branch once its provider accepted its block, or was stored as
+  /// accepted ([`Store::insert_header`]).
+  ///
   /// # Errors
   ///
   /// `RocksDB` failing, or a stored header that no longer decodes.
@@ -273,6 +279,37 @@ impl Store {
     self
       .db
       .get_cf(CF_HEADERS, &hash.0)?
+      .map(|b| decode_header(&b))
+      .transpose()
+  }
+
+  /// Keeps a header that passed header validation until its chain's
+  /// provider has accepted its block, when it joins the headers the node
+  /// serves. The node does not serve it before.
+  ///
+  /// # Errors
+  ///
+  /// `RocksDB` failing.
+  pub fn insert_candidate_header(&self, header: &BlockHeader) -> Result<(), StoreError> {
+    let hash = header.hash();
+    if self.db.get_cf(CF_HEADERS, &hash.0)?.is_some() {
+      return Ok(());
+    }
+    self.db.put_cf(CF_HEADER_CANDIDATES, &hash.0, &header.encode())
+  }
+
+  /// A header the node accepts or holds as a candidate.
+  ///
+  /// # Errors
+  ///
+  /// `RocksDB` failing, or a stored header that no longer decodes.
+  pub fn known_header(&self, hash: &BlockHash) -> Result<Option<BlockHeader>, StoreError> {
+    if let Some(h) = self.header(hash)? {
+      return Ok(Some(h));
+    }
+    self
+      .db
+      .get_cf(CF_HEADER_CANDIDATES, &hash.0)?
       .map(|b| decode_header(&b))
       .transpose()
   }
@@ -868,10 +905,8 @@ impl Store {
       }
     }
     for h in history {
-      stage_header(&self.db, batch, h)?;
       stage_branch_entry(&self.db, batch, h, BranchState::History)?;
     }
-    stage_header(&self.db, batch, first)?;
     stage_branch_entry(&self.db, batch, first, state)
   }
 
@@ -918,7 +953,7 @@ impl Store {
       let chain = ChainId(u32::from_be_bytes(c_arr));
       let hash = BlockHash(h_arr);
       let header = self
-        .header(&hash)?
+        .known_header(&hash)?
         .ok_or_else(|| StoreError::Corrupt(format!("the cut's header on chain {chain} is missing")))?;
       headers.insert(chain, header);
     }
@@ -1121,6 +1156,7 @@ pub(crate) fn stage_header(db: &BlocksDb, batch: &mut WriteBatch, header: &Block
   let cf_payload_idx = db.cf(CF_HEADERS_PAYLOAD)?;
   let hash = header.hash();
   batch.put_cf(cf_headers, hash.0, header.encode());
+  batch.delete_cf(db.cf(CF_HEADER_CANDIDATES)?, hash.0);
   batch.put_cf(
     cf_heights,
     header_height_key(header.chain(), header.height(), &hash),
@@ -1183,6 +1219,7 @@ pub(crate) fn stage_branch_entry(
   header: &BlockHeader,
   state: BranchState,
 ) -> Result<(), StoreError> {
+  stage_header(db, batch, header)?;
   let cf_branch = db.cf(CF_BRANCH)?;
   let cf_bh = db.cf(CF_BRANCH_HASH)?;
   let bk = branch_key(header.chain(), header.height());
