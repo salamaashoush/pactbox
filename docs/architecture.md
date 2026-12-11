@@ -802,7 +802,12 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   to 2 s for a ready chain before returning 500 (`staleMiningStateDelay`),
   while `POST mining/solved` returns `200 OK` with an empty body (as
   `bad4d1ae`'s `Post '[JSON] NoContent` does on the wire), 400 on
-  malformed/invalid work, and 404 on unknown payloads. Active EVM payload
+  malformed/invalid work, and 404 on unknown payloads. The two error
+  answers are a deliberate difference: `bad4d1ae`'s coordinator
+  (`Coordinator.hs`, `updateForSolved`) logs a submission it cannot use
+  and answers it with success all the same, so a miner never learns its
+  work was stale or wrong; here it does
+  (`solved_work_errors_are_answered`). Active EVM payload
   jobs are polled every 1 s so newly arrived mempool transactions enter
   primed work (`pactbox-chainweb-header`, `work`; `pactbox-chainweb-node`,
   `mining`; `pactbox-chainweb-miner`, `client`).
@@ -840,24 +845,74 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   has synced, as chainweb-node's does (`pactbox-chainweb-node`, `follow`,
   `node`).
 - **EVM payload validation differences (Decision D4).** In `bad4d1ae`'s
-  `Chainweb.PayloadProvider.EVM` (`EVM.hs:1609-1646`), four consensus
-  checks on received EVM blocks are omitted, and `kadena-reth` does not
-  enforce them either. Under `ValidationPolicy::Strict` (the default;
-  `ValidationPolicy::UpstreamCompat` or `--evm-validation compat` skips
-  the three context checks for interop with Haskell nodes until the
-  owner approves enabling strict refusal on shared networks),
-  `pactbox-chainweb-evm` enforces all four:
-  1. **Payload hash verification on single-fetch and receive**: the
-     21-leaf Chainweb SHA-512/256 Merkle root of the decoded EVM header
-     must equal the header's `payloadHash`.
-  2. **Miner-reward withdrawal check**: a full EVM payload must contain
+  `Chainweb.PayloadProvider.EVM` (`EVM.hs:1609-1646`), `validatePayload`
+  ignores the evaluation context and only hands the payload to
+  `newPayload`, and `kadena-reth` checks none of the context either.
+  Under `ValidationPolicy::Strict` (the default) `pactbox-chainweb-evm`
+  checks it; `ValidationPolicy::UpstreamCompat` (`--evm-validation
+  compat`) accepts exactly what upstream accepts and logs every check
+  below except the first, for networks shared with Haskell nodes until
+  the owner approves strict refusal there:
+  1. **Payload identity, under both policies**: the 21-leaf Chainweb
+     SHA-512/256 Merkle root of the EVM header must equal the header's
+     `payloadHash`, and the body must be the one the EVM header commits
+     to (`EvmPayload::verify_body`: transactions, withdrawals and
+     requests roots, and blob hashes equal to the blob transactions').
+     Bytes that fail this are a bad copy, never proof against the block.
+  2. **Block number and parent hash**: the EVM block's number must be the
+     Chainweb height and its parent the previous block's EVM hash.
+  3. **Miner-reward withdrawal check**: a full EVM payload must contain
      exactly one withdrawal, with `index == block_height`,
      `validator_index == 0`, and `amount == block_reward_gstu`
-     (`miner_reward(height, order)`).
-  3. **Timestamp rule check**: `header.timestamp` must equal
+     (`miner_reward(height, order)`); a header-only payload's
+     `withdrawalsRoot` must be that of this one withdrawal.
+  4. **Timestamp rule check**: `header.timestamp` must equal
      `max(parent_evm_timestamp + 1, ceil(parent_cw_creation_time_us / 1_000_000))`.
-  4. **Parent beacon block root check**: `header.parent_beacon_block_root`
+  5. **Parent beacon block root check**: `header.parent_beacon_block_root`
      must equal the raw 32-byte Chainweb parent `BlockHash`.
+- **What a failed provider sync refuses.** Upstream's `resolveForkInfo`
+  logs a failed `syncToBlock` and rethrows it, persisting nothing, so a
+  peer cannot make a node give up a valid block, and a fork that fails
+  never enters the cut. A provider's `SyncError` here carries a `Fault`.
+  Only a block proven invalid (a failed context check of its committed
+  payload, or the engine answering `INVALID` with a latest valid hash)
+  is refused and persisted, and only that block. An unusable payload
+  copy or a failing engine or store refuses nothing: the follower
+  fetches the payload again or brings the chain to the cut again. A
+  fork that leaves the branch replaces it whole or not at all, so a
+  failed one leaves the chain and its engine on the branch they held, and
+  the follower takes the cut back to that branch; the cut the node
+  serves is the highest braided cut below its chains' heads. A provider
+  that stops short of a fork's target (its base unknown) moves nothing,
+  and the fork is resolved again from where the provider stands, as
+  `resolveForkInfoForProviderState` does (`pactbox-chainweb-node`,
+  `node`, `follow`).
+- **Payloads from peers are candidates.** A Minimal or EVM payload a peer
+  sends is kept as a candidate, which the service API does not serve,
+  until its provider validates it, as upstream serves only validated
+  payloads. Upstream takes an EVM body as sent. Here an EVM body that is
+  not the one its header commits to fails the request and counts against
+  the peer. A payload without a body counts as missing for an engine
+  that cannot fetch bodies itself (embedded `reth` without devp2p), where
+  upstream would hand it to the engine and wait for a backfill that
+  never comes (`pactbox-chainweb-node`, `follow`).
+- **Engine API timing.** Upstream sleeps before its first `eth_syncing`
+  poll after `forkchoiceUpdated` answers `SYNCING`, and fails if the
+  update sent again answers `SYNCING` once more; here the poll starts at
+  once and the update is sent again for as long as the budget lasts.
+  Like upstream, a `VALID` without a latest valid hash is refused. Every
+  embedded `reth` call is bounded by the HTTP client's budget for it (8 s
+  for `forkchoiceUpdated` and `newPayload`, 1 s for `getPayload`), which
+  upstream applies only over HTTP (`pactbox-chainweb-evm`, `provider`;
+  `pactbox-chainweb-reth`, `node`).
+- **A restarted EVM chain catches its engine up.** `reth` persists a
+  block some time after accepting it, so after a crash its head can be
+  below the store's branch. Upstream's `synchronizeProviders` resyncs
+  every provider to the cut and, on failure, falls back a graph diameter
+  below it. Here the node finds the highest branch block the engine
+  holds and replays the stored blocks above it into the engine
+  (`EvmProvider::replay`), or, if that fails, takes the branch back to
+  that block (`pactbox-chainweb-node`, `node`).
 - **EVM configuration layering and embedded `reth` (`pactbox-chainweb-reth`).**
   Multi-file YAML layering lets `null` under `chainweb.payloadProviders.chain-<c>`
   disable an EVM chain (upstream `bad4d1ae` loses the disable on merge).

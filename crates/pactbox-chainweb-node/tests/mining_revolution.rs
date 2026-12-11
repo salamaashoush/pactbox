@@ -141,6 +141,40 @@ mod tests {
     (running, dir)
   }
 
+  /// Unlike upstream's coordinator, which answers every submission with
+  /// success, a submission the node cannot use is answered with an error:
+  /// 404 for work it never issued (or issued and has since solved) and 400
+  /// for bytes that are not work. A deliberate difference, listed in
+  /// docs/architecture.md.
+  #[test]
+  fn solved_work_errors_are_answered() {
+    let (running, dir) = start_revolution_node("solved-errors", PayloadProviders::default());
+    let post = |bytes: &[u8]| {
+      let mut r = agent()
+        .post(format!("{}/mining/solved", base(&running)))
+        .send(bytes)
+        .expect("POST mining/solved");
+      let body = r.body_mut().read_to_string().expect("a body");
+      (r.status().as_u16(), body)
+    };
+    let w = work_bodyless(&running, None);
+    let mut unknown = w.work.as_bytes().to_vec();
+    let payload = w.work.payload_hash().expect("a payload hash").0;
+    let at = unknown
+      .windows(32)
+      .position(|window| window == payload)
+      .expect("the payload hash in the work");
+    unknown[at] ^= 0xff;
+    let (status, body) = post(&unknown);
+    assert_eq!(status, 404, "{body}");
+    assert!(body.contains("No associated Payload"), "{body}");
+    assert_eq!(post(&[0u8; 10]).0, 400);
+    submit_solved(&running, w.work.as_bytes());
+    assert_eq!(post(w.work.as_bytes()).0, 404, "work solved once is gone");
+    drop(running);
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
   #[test]
   fn revolution_minimal_mining_api_and_client() {
     let providers = PayloadProviders {
