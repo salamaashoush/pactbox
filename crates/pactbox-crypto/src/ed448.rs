@@ -426,35 +426,41 @@ impl Fe448 {
 }
 
 /// Scalar modulo the Edwards448 prime order `L` in 7 × 64-bit little-endian limbs.
-#[derive(Clone, Copy)]
+///
+/// Neither `Copy` nor `Clone`, and zeroed on drop: the secret scalar and the nonce are scalars,
+/// and an implicit copy would leave one behind.
 struct Scalar448([u64; 7]);
 
-impl Zeroize for Scalar448 {
-  fn zeroize(&mut self) {
+impl Drop for Scalar448 {
+  fn drop(&mut self) {
     self.0.zeroize();
   }
 }
 
 impl Scalar448 {
-  /// Adds `hi * C4` into `dst` (for folding limbs at or above bit 448).
+  /// Adds `hi * C4` into `dst` (for folding limbs at or above bit 448). The product is formed
+  /// apart and added in one full-length carry chain, so no loop's length depends on the value:
+  /// the scalars reduced here are secret when signing.
   #[cfg(feature = "precomputed-tables")]
   fn fold_c4(dst: &mut [u64], hi: &[u64]) {
+    let mut prod = [0u64; 12];
     for (i, &word) in hi.iter().enumerate() {
       let xi = u128::from(word);
       let mut carry = 0u128;
       for (j, &c) in C4_LIMBS.iter().enumerate() {
-        let sum = u128::from(dst[i + j]) + xi * u128::from(c) + carry;
-        dst[i + j] = low_u64(sum);
+        let sum = u128::from(prod[i + j]) + xi * u128::from(c) + carry;
+        prod[i + j] = low_u64(sum);
         carry = sum >> 64;
       }
-      let mut k = i + 4;
-      while carry != 0 && k < dst.len() {
-        let sum = u128::from(dst[k]) + carry;
-        dst[k] = low_u64(sum);
-        carry = sum >> 64;
-        k += 1;
-      }
+      prod[i + 4] = low_u64(carry);
     }
+    let mut carry = 0u128;
+    for (limb, &p) in dst.iter_mut().zip(&prod) {
+      let sum = u128::from(*limb) + u128::from(p) + carry;
+      *limb = low_u64(sum);
+      carry = sum >> 64;
+    }
+    prod.zeroize();
   }
 
   /// Reduces an arbitrary 912-bit (15 × 64-bit limbs) integer modulo `L` in constant time.
@@ -485,25 +491,29 @@ impl Scalar448 {
       carry = sum >> 64;
     }
 
-    Self::sub_l_if_ge(x3)
+    let out = Self::sub_l_if_ge(x3);
+    x1.zeroize();
+    x2.zeroize();
+    x3.zeroize();
+    out
   }
 
   /// Compact constant-time bit-shift reduction modulo `L` for size-constrained wasm builds.
   #[cfg(not(feature = "precomputed-tables"))]
   #[inline(never)]
   fn reduce_wide(x: &[u64; 15]) -> Self {
-    let mut rem = [0u64; 7];
+    let mut rem = Self([0u64; 7]);
     for bit_idx in (0..912).rev() {
       let in_bit = (x[bit_idx / 64] >> (bit_idx % 64)) & 1;
       let mut carry = in_bit;
-      for limb in &mut rem {
+      for limb in &mut rem.0 {
         let next = *limb >> 63;
         *limb = (*limb << 1) | carry;
         carry = next;
       }
-      rem = Self::sub_l_if_ge(rem).0;
+      rem = Self::sub_l_if_ge(rem.0);
     }
-    Self(rem)
+    rem
   }
 
   #[cfg_attr(not(feature = "precomputed-tables"), inline(never))]
@@ -557,7 +567,7 @@ impl Scalar448 {
     Self::from_le_bytes_mod_order(bytes)
   }
 
-  fn to_bytes(self) -> [u8; 57] {
+  fn to_bytes(&self) -> [u8; 57] {
     let mut out = [0u8; 57];
     for i in 0..7 {
       out[i * 8..(i + 1) * 8].copy_from_slice(&self.0[i].to_le_bytes());
@@ -567,7 +577,7 @@ impl Scalar448 {
   }
 
   #[cfg_attr(not(feature = "precomputed-tables"), inline(never))]
-  fn add(self, rhs: Self) -> Self {
+  fn add(&self, rhs: &Self) -> Self {
     let mut sum = [0u64; 7];
     let mut carry = 0u64;
     for i in 0..7 {
@@ -580,7 +590,7 @@ impl Scalar448 {
   }
 
   #[cfg(feature = "precomputed-tables")]
-  fn mul(self, rhs: Self) -> Self {
+  fn mul(&self, rhs: &Self) -> Self {
     let mut prod = [0u64; 15];
     for i in 0..7 {
       let ai = u128::from(self.0[i]);
@@ -592,16 +602,18 @@ impl Scalar448 {
       }
       prod[i + 7] = low_u64(carry);
     }
-    Self::reduce_wide(&prod)
+    let out = Self::reduce_wide(&prod);
+    prod.zeroize();
+    out
   }
 
   /// Compact constant-time double-and-add scalar multiplication mod `L` for size-constrained wasm builds.
   #[cfg(not(feature = "precomputed-tables"))]
   #[inline(never)]
-  fn mul(self, rhs: Self) -> Self {
+  fn mul(&self, rhs: &Self) -> Self {
     let mut acc = Self([0; 7]);
     for i in (0..446).rev() {
-      acc = acc.add(acc);
+      acc = acc.add(&acc);
       let bit = (self.0[i / 64] >> (i % 64)) & 1;
       let mask = 0u64.wrapping_sub(bit);
       let added = acc.add(rhs);
@@ -614,7 +626,7 @@ impl Scalar448 {
 
   /// Non-adjacent form with window width `w` in `2..=6` (for variable-time verification).
   #[cfg(feature = "precomputed-tables")]
-  fn to_wnaf(self, width: u32) -> [i8; 447] {
+  fn to_wnaf(&self, width: u32) -> [i8; 447] {
     let mut naf = [0i8; 447];
     let mut limbs = self.0;
     let half = 1u64 << (width - 1);
@@ -886,7 +898,7 @@ fn mul_base(scalar: &Scalar448) -> Edwards448Point {
   });
 
   // Recode 448-bit scalar into 112 signed radix-16 digits in `[-8, 8]`.
-  let bytes = scalar.to_bytes();
+  let mut bytes = scalar.to_bytes();
   let mut digits = [0i8; 112];
   let mut carry = 0i8;
   for i in 0..56 {
@@ -916,6 +928,7 @@ fn mul_base(scalar: &Scalar448) -> Edwards448Point {
     let signed = Affine448::ct_select(selected, neg_sel, sign_mask);
     acc = acc.add_affine(signed);
   }
+  bytes.zeroize();
   digits.zeroize();
   acc
 }
@@ -942,7 +955,7 @@ fn mul_base(scalar: &Scalar448) -> Edwards448Point {
 
 /// Variable-time simultaneous double-scalar multiplication `[s]B + [k]P` via wNAF.
 #[cfg(feature = "precomputed-tables")]
-fn vartime_double_scalar_mul_basepoint(s: Scalar448, p: &Edwards448Point, k: Scalar448) -> Edwards448Point {
+fn vartime_double_scalar_mul_basepoint(s: &Scalar448, p: &Edwards448Point, k: &Scalar448) -> Edwards448Point {
   static BASE_ODD: OnceLock<[Affine448; 8]> = OnceLock::new();
   let base_table = BASE_ODD.get_or_init(|| {
     let b2 = Edwards448Point::BASEPOINT.double();
@@ -989,8 +1002,8 @@ fn vartime_double_scalar_mul_basepoint(s: Scalar448, p: &Edwards448Point, k: Sca
 
 /// Compact double-scalar multiplication `[s]B + [k]P` reusing `scalar_mul` for size-constrained wasm builds.
 #[cfg(not(feature = "precomputed-tables"))]
-fn vartime_double_scalar_mul_basepoint(s: Scalar448, p: &Edwards448Point, k: Scalar448) -> Edwards448Point {
-  scalar_mul(Edwards448Point::BASEPOINT, &s).add(scalar_mul(*p, &k))
+fn vartime_double_scalar_mul_basepoint(s: &Scalar448, p: &Edwards448Point, k: &Scalar448) -> Edwards448Point {
+  scalar_mul(Edwards448Point::BASEPOINT, s).add(scalar_mul(*p, k))
 }
 
 #[cfg(feature = "precomputed-tables")]
@@ -1134,9 +1147,9 @@ pub fn verify_ed448(public_key: &[u8; 57], message: &[u8], signature: &[u8; 114]
   let k = Scalar448::from_bytes_mod_order_wide(&k_hash);
 
   // `[4][S]B - [k]([4]A) == [4]R`
-  let s2 = s.add(s);
-  let s4 = s2.add(s2);
-  let check = vartime_double_scalar_mul_basepoint(s4, &a4.neg(), k);
+  let s2 = s.add(&s);
+  let s4 = s2.add(&s2);
+  let check = vartime_double_scalar_mul_basepoint(&s4, &a4.neg(), &k);
   check.eq_projective(r4)
 }
 
@@ -1181,8 +1194,7 @@ fn expand_and_public(secret: &[u8; 57]) -> (Scalar448, [u8; 57], [u8; 57]) {
 /// Derives the 57-byte RFC 8032 public key from a 57-byte Ed448 secret seed.
 #[must_use]
 pub fn ed448_public_key(secret: &[u8; 57]) -> [u8; 57] {
-  let (mut a, mut prefix, public) = expand_and_public(secret);
-  a.zeroize();
+  let (_, mut prefix, public) = expand_and_public(secret);
   prefix.zeroize();
   public
 }
@@ -1190,20 +1202,18 @@ pub fn ed448_public_key(secret: &[u8; 57]) -> [u8; 57] {
 /// Deterministic RFC 8032 Section 5.2.6 Ed448 signing (empty context).
 #[must_use]
 pub fn ed448_sign(secret: &[u8; 57], message: &[u8]) -> [u8; 114] {
-  let (mut a, mut prefix, public) = expand_and_public(secret);
+  let (a, mut prefix, public) = expand_and_public(secret);
 
   let mut r_hash = shake256_114(&[DOM4_PREFIX, &prefix, message]);
-  let mut r = Scalar448::from_bytes_mod_order_wide(&r_hash);
+  prefix.zeroize();
+  let r = Scalar448::from_bytes_mod_order_wide(&r_hash);
   r_hash.zeroize();
 
   let big_r = mul_base(&r).compress();
   let k_hash = shake256_114(&[DOM4_PREFIX, &big_r, &public, message]);
   let k = Scalar448::from_bytes_mod_order_wide(&k_hash);
 
-  let s = r.add(k.mul(a));
-  a.zeroize();
-  prefix.zeroize();
-  r.zeroize();
+  let s = r.add(&k.mul(&a));
 
   let mut out = [0u8; 114];
   out[..57].copy_from_slice(&big_r);
@@ -1356,6 +1366,31 @@ mod tests {
     let mut order_two = p_bytes;
     order_two[0] = 0xfe;
     assert!(Edwards448Point::decompress(&order_two).is_none());
+  }
+
+  #[test]
+  fn wide_reduction_matches_big_integer_remainder() {
+    let order = BigUint::parse_bytes(
+      b"3fffffffffffffffffffffffffffffffffffffffffffffffffffffff7cca23e9c44edb49aed63690216cc2728dc58f552378c292ab5844f3",
+      16,
+    )
+    .unwrap();
+    let mut inputs = vec![[0xffu8; 114], [0u8; 114]];
+    for multiple in [1u32, 2, 4, 1 << 20] {
+      let mut bytes = [0u8; 114];
+      let le = (&order * multiple).to_bytes_le();
+      bytes[..le.len()].copy_from_slice(&le);
+      inputs.push(bytes);
+    }
+    for seed in 0..64u8 {
+      inputs.push(shake256_114(&[b"reduce", &[seed]]));
+    }
+    for bytes in inputs {
+      let expected = (BigUint::from_bytes_le(&bytes) % &order).to_bytes_le();
+      let mut want = [0u8; 57];
+      want[..expected.len()].copy_from_slice(&expected);
+      assert_eq!(Scalar448::from_bytes_mod_order_wide(&bytes).to_bytes(), want);
+    }
   }
 
   #[test]
