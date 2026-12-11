@@ -217,6 +217,18 @@ post-quantum implemented ahead of upstream, off on every network; the
 Revolution built on main as `revolution.md`'s section 11 records.
 Upstream defects are documented, and filing them waits for the owner.
 
+Decided on 2026-12-11:
+
+- Ed448 stays in `Chainweb33` beside SLH-DSA, one post-quantum and
+  post-AI fork as the community roadmap (2026-12-09) presents it, though
+  chainweb-node's `post_quantum_2` does not list `ED448` yet.
+- Signature parsing follows pact-5's `post_quantum` branch head (padding
+  refused, signatures read by form), not the older pact-5 commit
+  chainweb-node's `post_quantum_2` pins.
+- SLH-DSA signs hedged by default, as FIPS 205 makes it; in the owner's
+  words, "lean into the industry standard and the experience from other
+  ecosystems". Deterministic signing stays for recorded vectors.
+
 Asked on 2026-12-05:
 
 - Whether to take `aws-lc-rs` for TLS (section 3.7).

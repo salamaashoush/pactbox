@@ -999,6 +999,9 @@ research notes; what was decided:
   node binary once M7 passes.
 - D11. The live harness is one opt-in `just` recipe; its recorded
   fixtures are replayed by `just ready`.
+- D12. Confirmed 2026-12-11: EVM payload validation stays Strict by
+  default on every `evm-*` network, evm-testnet included; `compat` stays
+  the explicit opt-in.
 
 ## 12. Corrections to the 2026-12-05 survey
 

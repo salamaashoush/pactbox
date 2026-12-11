@@ -107,7 +107,8 @@ not `Send`; an EVM driver, which waits on its engine, has a thread of its
 own. A chain with no provider is followed header-only: braiding and
 proof of work still check it, and it has no driver, mempool, Pact
 database or mempool sync. Mempool sync is one scheduler for every Pact
-chain handing due chains to four I/O workers.
+chain handing due chains to I/O workers, as many as a chain may hold
+sessions at once and no more than the machine has cores.
 
 Syntax, numbers, values, IR, the VM and the analysis crates do no I/O
 and take no async runtime, and everything up to the REPL and the language
@@ -369,8 +370,11 @@ answers with (`Invalid keyset format`,
 
 - A signing key is `pactbox-api`'s `SigningKey`, Ed25519, Ed448 or
   SLH-DSA; its signer, keyset key, `k:` or `q:` account and signature
-  follow from it. Ed448 (RFC 8032) and SLH-DSA (FIPS 205) signatures are
-  deterministic, needing no randomness. A key record seals every scheme.
+  follow from it. Ed25519 and Ed448 signatures are deterministic (RFC
+  8032). SLH-DSA signs with FIPS 205's hedged variant, its default,
+  falling back to the deterministic one only when the operating system's
+  random source fails; recorded test vectors sign deterministically so
+  they stay fixed. A key record seals every scheme.
   An SLH-DSA secret read from text or a file has its `PK.root`
   recomputed from `SK.seed` and `PK.seed` and is refused if it differs,
   since such a key signs nothing that verifies (`from_secret_key`, a key

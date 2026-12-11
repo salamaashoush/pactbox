@@ -183,16 +183,17 @@ order; numbers in `docs/performance.md`, differences from upstream in
   payloads are checked against their headers and kept, not executed.
   `is_revolution()` no longer decides execution anywhere: the library
   default follows D1 too.
-- U4. One mempool sync scheduler with four I/O workers; payload offers
-  and refreshes in parallel; metrics read counters; one RocksDB
-  environment, 16 open table files per chain database.
+- U4. One mempool sync scheduler, its I/O workers sized as D6 says;
+  payload offers and refreshes in parallel; metrics read counters; one
+  RocksDB environment, 16 open table files per chain database.
 - U5. `benches/scale.rs`.
-
-Open, for the owner:
-
-- A Pact chain with no genesis payload to start from and no entry of its
-  own (evm-testnet's) runs no provider by default rather than failing at
-  start.
-- The provider summary test in `present.rs` was changed to D1's default
-  (Pact 0 to 19 on evm-development).
-
+- D5. Confirmed 2026-12-11: the provider summary test in `present.rs`
+  expects D1's default (Pact 0 to 19 on evm-development); a Pact chain
+  with no genesis payload and no entry of its own (evm-testnet's) runs
+  header-only rather than failing at start; chainweb-node 3.2.1's
+  top-level Pact keys are the Pact defaults on every network; each chain
+  is pinned to one per-core shard, since Pact state cannot move between
+  threads.
+- D6. The mempool sync scheduler sizes its I/O workers from the
+  configured session count, at most one per core, with no config key of
+  its own.
