@@ -241,4 +241,66 @@ mod tests {
     assert!(matches!(subset.pending(ChainId(0)), Err(NodeError::NotRunning(_))));
     assert!(subset.pending(ChainId(10)).is_ok());
   }
+
+  /// A header the follower fetched is not served until its chain's
+  /// provider accepted its block: one whose payload the provider refuses
+  /// is never served, though the node holds it.
+  #[test]
+  fn a_header_is_served_only_once_its_provider_accepted_its_block() {
+    use pactbox_chainweb_header::HeaderFields;
+
+    let version = ChainwebVersion::evm_development();
+    let (store, node) = node(&version, &configured(&[]));
+    let (headers, mut minimal) = recorded(&version);
+    let chain = ChainId(25);
+    let mined = headers
+      .iter()
+      .find(|h| h.chain() == chain && h.height() == 1)
+      .expect("a block on chain 25")
+      .clone();
+    let claim = MinimalPayload {
+      reward: 1,
+      ..MinimalPayload::genesis(version.code, chain, 1)
+    };
+    let forged = BlockHeader::new(HeaderFields {
+      payload_hash: claim.hash(),
+      ..mined.fields().clone()
+    });
+    minimal.insert(claim.hash(), claim);
+    let genesis: BTreeMap<ChainId, BlockHash> = headers
+      .iter()
+      .filter(|h| h.height() == 0)
+      .map(|h| (h.chain(), h.hash()))
+      .collect();
+    let mut tip = genesis.clone();
+    tip.insert(chain, forged.hash());
+    let mut web_headers: BTreeMap<BlockHash, BlockHeader> = headers.iter().map(|h| (h.hash(), h.clone())).collect();
+    web_headers.insert(forged.hash(), forged.clone());
+    let web = Chainweb {
+      instance: version.name.clone(),
+      headers: web_headers,
+      minimal,
+      tip,
+      ..Chainweb::default()
+    };
+    let mut net = FakeNet::default();
+    let (peer, _, _) = net.add("forger.example.com", web);
+    let mut follower = Follower::start(&store, net, PeerDb::of(&version, [peer]), Start::At(0))
+      .expect("the genesis cut")
+      .with_providers(node.providers().kinds());
+    assert!(follower.round(None).expect("the peer answers").from.is_some());
+    assert_eq!(follower.cut().get(chain), Some(&forged));
+    let api = Served::new(Arc::clone(&node));
+    assert!(store.known_header(&forged.hash()).expect("the store").is_some());
+    assert_eq!(api.header(chain, &forged.hash()).expect("the store"), None);
+
+    let advanced = node.advance(follower.cut());
+    assert!(matches!(&advanced[&chain], Err(NodeError::Invalid { header, .. }) if header.hash() == forged.hash()));
+    follower.refuse(forged.hash()).expect("refused");
+    assert_eq!(api.header(chain, &forged.hash()).expect("the store"), None);
+    assert_eq!(
+      node.cut().get(&chain).map(BlockHeader::hash),
+      genesis.get(&chain).copied()
+    );
+  }
 }

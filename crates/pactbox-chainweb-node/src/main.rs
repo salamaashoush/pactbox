@@ -336,13 +336,7 @@ fn follow(config: &Config, from: Option<u64>, max_height: Option<u64>, http_peer
   } else {
     Start::Tip
   };
-  let kinds = config
-    .providers(&version)
-    .resolve(&version, &config.pact_defaults())
-    .kinds();
-  let mut follower = Follower::start(&store, Dialler::new(&version, http_peers), peers, start)?
-    .with_providers(kinds)
-    .with_evm_backfill(config.payload_providers.evm_backfill(&version));
+  let mut follower = Follower::start(&store, Dialler::new(&version, http_peers), peers, start)?;
   let start_desc = format!("{} ({start:?})", describe(follower.cut()));
   present::print_follow_banner(&version, config, &data, &start_desc, max_height, peer_count, http_peers);
   tracing::info!(target: "cut", "starting at {start_desc}");

@@ -46,8 +46,15 @@ pub(crate) struct Context {
   pub store: Store,
   pub version: Arc<ChainwebVersion>,
   pub reorg_limit: u64,
+  /// The most blocks a provider is handed in one sync; a longer extension
+  /// is run in parts, each kept before the next.
+  pub chunk: u64,
   pub metrics: Arc<Metrics>,
 }
+
+/// Blocks per part of a long extension: the chunk size Chainweb defines
+/// for a fork's trace (`_forkInfoChunkSize`) but never applies.
+pub(crate) const TRACE_CHUNK: u64 = 1_000;
 
 /// Why a provider stopped short of a fork's target.
 pub(crate) enum Failure {
@@ -181,8 +188,36 @@ impl Driver {
     if tip.hash() == fork.target.latest.hash {
       return Ok(Advanced::default());
     }
+    if fork.base() != tip.hash() || hashes.len() as u64 <= cx.chunk {
+      return self.sync_fork(&fork, &tip);
+    }
+    let mut done = Advanced::default();
+    let ends = hashes
+      .iter()
+      .skip(usize::try_from(cx.chunk.saturating_sub(1)).unwrap_or(usize::MAX))
+      .step_by(usize::try_from(cx.chunk.max(1)).unwrap_or(usize::MAX))
+      .filter(|h| **h != target.hash());
+    for end in ends {
+      let end = store
+        .known_header(end)?
+        .ok_or_else(|| NodeError::Missing(format!("header {end}")))?;
+      let at = store.tip(chain)?.ok_or(NodeError::NotRunning(chain))?;
+      done.executed += self.sync_fork(&fork_info(store, version, &end, false)?, &at)?.executed;
+    }
+    let at = store.tip(chain)?.ok_or(NodeError::NotRunning(chain))?;
+    done.executed += self
+      .sync_fork(&fork_info(store, version, target, new_block)?, &at)?
+      .executed;
+    Ok(done)
+  }
+
+  /// [`Driver::sync`] over one fork from the branch's `tip`.
+  fn sync_fork(&mut self, fork: &ForkInfo, tip: &BlockHeader) -> Result<Advanced, NodeError> {
+    let cx = Arc::clone(&self.cx);
+    let (store, chain) = (&cx.store, self.chain);
+    let hashes = fork.block_hashes();
     let base = store
-      .header(&fork.base())?
+      .known_header(&fork.base())?
       .ok_or_else(|| NodeError::Missing(format!("header {}", fork.base())))?;
     let depth = tip.height().saturating_sub(base.height());
     if depth > cx.reorg_limit {
@@ -196,12 +231,12 @@ impl Driver {
       .iter()
       .map(|hash| {
         store
-          .header(hash)?
+          .known_header(hash)?
           .ok_or_else(|| NodeError::Missing(format!("header {hash}")))
       })
       .collect::<Result<Vec<_>, _>>()?;
-    let synced = match self.provider.sync_to(&cx, &fork) {
-      Ok(reached) if reached != fork.target => self.resolve(&fork, reached),
+    let synced = match self.provider.sync_to(&cx, fork) {
+      Ok(reached) if reached != fork.target => self.resolve(fork, reached),
       other => other,
     };
     let advanced = Advanced {
@@ -216,7 +251,7 @@ impl Driver {
         Ok(advanced)
       },
       Err(Failure::Node(e)) => Err(e),
-      Err(Failure::Fault(fault, error)) => Err(self.fall_back(fault, error, &base, &tip, &headers)?),
+      Err(Failure::Fault(fault, error)) => Err(self.fall_back(fault, error, &base, tip, &headers)?),
     }
   }
 
@@ -271,7 +306,7 @@ impl Driver {
   fn resolve(&mut self, fork: &ForkInfo, reached: ConsensusState) -> Result<ConsensusState, Failure> {
     let cx = Arc::clone(&self.cx);
     let header = |hash: &BlockHash| -> Result<BlockHeader, Failure> {
-      cx.store.header(hash).map_err(NodeError::from)?.ok_or_else(|| {
+      cx.store.known_header(hash).map_err(NodeError::from)?.ok_or_else(|| {
         Failure::Fault(
           Fault::Provider,
           format!("the provider stands at {hash}, a block the store does not have"),
@@ -779,5 +814,221 @@ impl Drop for Drivers {
   fn drop(&mut self) {
     self.homes.write().unwrap_or_else(PoisonError::into_inner).clear();
     self.own.lock().unwrap_or_else(PoisonError::into_inner).clear();
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use pactbox_chainweb_header::{HeaderFields, genesis_header};
+  use pactbox_chainweb_payload::PayloadHash;
+
+  use super::*;
+
+  const CHAIN: ChainId = ChainId(30);
+
+  fn child(parent: &BlockHeader, nonce: u64) -> BlockHeader {
+    let f = parent.fields();
+    BlockHeader::new(HeaderFields {
+      parent: parent.hash(),
+      height: f.height + 1,
+      creation_time: f.creation_time + 30_000_000,
+      payload_hash: PayloadHash([u8::try_from(f.height % 251).unwrap_or(0); 32]),
+      nonce,
+      ..f.clone()
+    })
+  }
+
+  /// A provider that accepts what it is handed unless told to fail at a
+  /// height, or to report standing elsewhere once, recording the length
+  /// of every trace.
+  #[derive(Default)]
+  struct Mock {
+    traces: Arc<Mutex<Vec<usize>>>,
+    fail: Option<(u64, Fault)>,
+    stand: Option<ConsensusState>,
+  }
+
+  impl Provider for Mock {
+    fn sync_to(&mut self, _: &Context, fork: &ForkInfo) -> Result<ConsensusState, Failure> {
+      self
+        .traces
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(fork.trace.len());
+      if let Some((height, fault)) = self.fail
+        && fork.trace.iter().any(|c| c.height() == height)
+      {
+        return Err(Failure::Fault(fault, "refused".to_owned()));
+      }
+      Ok(self.stand.take().unwrap_or(fork.target))
+    }
+  }
+
+  struct Setup {
+    store: Store,
+    branch: Vec<BlockHeader>,
+    traces: Arc<Mutex<Vec<usize>>>,
+    driver: Driver,
+  }
+
+  /// A chain whose branch holds `length` blocks above genesis, with the
+  /// driver over `mock`.
+  fn setup(length: usize, reorg_limit: u64, chunk: u64, mock: Mock) -> Setup {
+    let version = ChainwebVersion::evm_development();
+    let store = Store::in_memory(version.clone()).expect("a store");
+    let genesis = genesis_header(&version, CHAIN, PayloadHash([0; 32])).expect("a genesis header");
+    store.start_synced(&genesis).expect("a branch");
+    let mut branch = vec![genesis];
+    while branch.len() <= length {
+      let next = child(branch.last().expect("a block"), 0);
+      branch.push(next);
+    }
+    store.replace_synced(CHAIN, 0, &branch[1..]).expect("the branch");
+    let cx = Arc::new(Context {
+      store: store.clone(),
+      version: Arc::new(version),
+      reorg_limit,
+      chunk,
+      metrics: Metrics::new(),
+    });
+    let traces = Arc::clone(&mock.traces);
+    Setup {
+      store,
+      branch,
+      traces,
+      driver: Driver::new(CHAIN, cx, Box::new(mock)),
+    }
+  }
+
+  /// `n` blocks on `parent`, held as candidates.
+  fn candidates(store: &Store, parent: &BlockHeader, n: usize, nonce: u64) -> Vec<BlockHeader> {
+    let mut out: Vec<BlockHeader> = Vec::new();
+    for _ in 0..n {
+      let next = child(out.last().unwrap_or(parent), nonce);
+      store.insert_candidate_header(&next).expect("a candidate");
+      out.push(next);
+    }
+    out
+  }
+
+  fn served(store: &Store, h: &BlockHeader) -> bool {
+    store.header(&h.hash()).expect("the store").is_some()
+  }
+
+  #[test]
+  fn a_long_extension_runs_in_bounded_parts_and_its_headers_join_once_accepted() {
+    let mut s = setup(0, 480, 3, Mock::default());
+    let new = candidates(&s.store, &s.branch[0], 10, 0);
+    assert!(new.iter().all(|h| !served(&s.store, h)));
+    let target = new.last().expect("a tip");
+    let advanced = s.driver.sync(target, true, &BTreeSet::new()).expect("synced");
+    assert_eq!(
+      advanced,
+      Advanced {
+        executed: 10,
+        rewound: 0
+      }
+    );
+    assert_eq!(*s.traces.lock().expect("a lock"), vec![3, 3, 3, 1]);
+    assert_eq!(s.store.tip(CHAIN).expect("the store").as_ref(), Some(target));
+    assert!(new.iter().all(|h| served(&s.store, h)));
+  }
+
+  #[test]
+  fn a_provider_failing_refuses_nothing_and_leaves_the_branch() {
+    let mut s = setup(
+      2,
+      480,
+      1_000,
+      Mock {
+        fail: Some((4, Fault::Provider)),
+        ..Mock::default()
+      },
+    );
+    let new = candidates(&s.store, &s.branch[2], 3, 0);
+    let result = s.driver.sync(new.last().expect("a tip"), true, &BTreeSet::new());
+    assert!(matches!(result, Err(NodeError::Provider { .. })), "{result:?}");
+    assert_eq!(s.store.tip(CHAIN).expect("the store").as_ref(), s.branch.last());
+    assert!(s.store.refused().expect("the store").is_empty());
+    assert!(new.iter().all(|h| !served(&s.store, h)));
+  }
+
+  #[test]
+  fn an_invalid_block_is_refused_alone_and_an_extension_keeps_the_blocks_before_it() {
+    let mut s = setup(
+      0,
+      480,
+      1_000,
+      Mock {
+        fail: Some((3, Fault::Invalid { height: 3 })),
+        ..Mock::default()
+      },
+    );
+    let new = candidates(&s.store, &s.branch[0], 5, 0);
+    let result = s.driver.sync(new.last().expect("a tip"), true, &BTreeSet::new());
+    match result {
+      Err(NodeError::Invalid { header, .. }) => assert_eq!(header.hash(), new[2].hash()),
+      other => panic!("{other:?}"),
+    }
+    assert_eq!(s.store.tip(CHAIN).expect("the store").as_ref(), Some(&new[1]));
+    assert_eq!(s.store.refused().expect("the store"), BTreeSet::from([new[2].hash()]));
+    assert!(served(&s.store, &new[1]) && !served(&s.store, &new[2]));
+    let again = s
+      .driver
+      .sync(new.last().expect("a tip"), true, &BTreeSet::from([new[2].hash()]));
+    assert!(matches!(again, Err(NodeError::RefusedBefore(h)) if h == new[2].hash()));
+  }
+
+  #[test]
+  fn a_fork_deeper_than_the_reorg_limit_is_not_followed_whatever_the_provider() {
+    let mut s = setup(5, 2, 1_000, Mock::default());
+    let fork = candidates(&s.store, &s.branch[1], 6, 1);
+    let result = s.driver.sync(fork.last().expect("a tip"), true, &BTreeSet::new());
+    assert!(
+      matches!(result, Err(NodeError::ReorgTooDeep { depth: 4, limit: 2, .. })),
+      "{result:?}"
+    );
+    assert!(s.traces.lock().expect("a lock").is_empty());
+    assert_eq!(s.store.tip(CHAIN).expect("the store").as_ref(), s.branch.last());
+  }
+
+  #[test]
+  fn a_reorganisation_replaces_the_branch_and_keeps_the_old_headers_served() {
+    let mut s = setup(5, 480, 1_000, Mock::default());
+    let fork = candidates(&s.store, &s.branch[3], 4, 1);
+    let advanced = s.driver.sync(fork.last().expect("a tip"), true, &BTreeSet::new());
+    assert_eq!(
+      advanced.expect("synced"),
+      Advanced {
+        executed: 4,
+        rewound: 2
+      }
+    );
+    assert_eq!(s.store.tip(CHAIN).expect("the store").as_ref(), fork.last());
+    assert!(served(&s.store, &s.branch[5]));
+  }
+
+  #[test]
+  fn a_provider_standing_elsewhere_is_handed_the_fork_from_where_it_stands() {
+    let version = ChainwebVersion::evm_development();
+    let mut s = setup(4, 480, 1_000, Mock::default());
+    let elsewhere = crate::fork::fork_info(&s.store, &version, &s.branch[2], false)
+      .expect("a fork")
+      .target;
+    s.driver = Driver::new(
+      CHAIN,
+      Arc::clone(&s.driver.cx),
+      Box::new(Mock {
+        traces: Arc::clone(&s.traces),
+        stand: Some(elsewhere),
+        ..Mock::default()
+      }),
+    );
+    let new = candidates(&s.store, &s.branch[4], 2, 0);
+    s.driver
+      .sync(new.last().expect("a tip"), true, &BTreeSet::new())
+      .expect("synced");
+    assert_eq!(*s.traces.lock().expect("a lock"), vec![2, 4]);
+    assert_eq!(s.store.tip(CHAIN).expect("the store").as_ref(), new.last());
   }
 }

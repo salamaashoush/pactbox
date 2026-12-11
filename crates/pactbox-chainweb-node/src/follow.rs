@@ -205,6 +205,10 @@ struct Net<'s, D: Dial> {
   /// What runs each chain on this node, which says which payloads to
   /// fetch and keep.
   providers: BTreeMap<ChainId, ChainProvider>,
+  /// Whether a node's providers validate the blocks this follower
+  /// fetches, so a chain's headers wait as candidates until its provider
+  /// accepts them.
+  validated: bool,
   /// EVM chains whose engine fetches block bodies from its own peers, so
   /// a header-only payload serves it.
   evm_backfill: BTreeSet<ChainId>,
@@ -250,6 +254,7 @@ impl<'s, D: Dial> Follower<'s, D> {
       dial,
       open: BTreeMap::new(),
       providers,
+      validated: false,
       evm_backfill: BTreeSet::new(),
     };
     let cut = match start {
@@ -334,7 +339,7 @@ impl<'s, D: Dial> Follower<'s, D> {
   fn lookup(&self, hash: &BlockHash) -> Result<Option<BlockHeader>, FollowError> {
     match self.net.index.headers.get(hash) {
       Some(h) => Ok(Some(h.clone())),
-      None => Ok(self.net.store.header(hash)?),
+      None => Ok(self.net.store.known_header(hash)?),
     }
   }
 
@@ -348,10 +353,14 @@ impl<'s, D: Dial> Follower<'s, D> {
   }
 
   /// What runs each chain on the node this follower feeds, which says
-  /// which payloads it fetches and keeps.
+  /// which payloads it fetches and keeps. A chain's headers then wait as
+  /// candidates until its provider accepts their blocks, as Chainweb
+  /// stores a header only once its payload is validated; a chain with no
+  /// provider takes them once they pass header validation.
   #[must_use]
   pub fn with_providers(mut self, providers: BTreeMap<ChainId, ChainProvider>) -> Self {
     self.net.providers = providers;
+    self.net.validated = true;
     self
   }
 
@@ -655,7 +664,7 @@ impl<'s, D: Dial> Follower<'s, D> {
       if net.index.header(h.chain(), &h.hash()).is_some() {
         continue;
       }
-      if net.store.header(&h.hash())?.is_none() {
+      if net.store.known_header(&h.hash())?.is_none() {
         let known = Pending {
           index: &net.index,
           pending: &pending,
@@ -710,7 +719,7 @@ impl<D: Dial> Net<'_, D> {
     while let Some(h) = attached.get(&at) {
       branch.push(h.clone());
       at = h.parent();
-      if self.index.headers.contains_key(&at) || self.store.header(&at)?.is_some() {
+      if self.index.headers.contains_key(&at) || self.store.known_header(&at)?.is_some() {
         branch.reverse();
         return Ok(Some(branch));
       }
@@ -815,7 +824,11 @@ impl<D: Dial> Net<'_, D> {
           what: format!("payload {} of {}", h.payload_hash(), h.hash()),
         });
       }
-      self.store.insert_header(h)?;
+      if self.validated && self.chain_provider(h.chain()) != ChainProvider::Disabled {
+        self.store.insert_candidate_header(h)?;
+      } else {
+        self.store.insert_header(h)?;
+      }
       self.index.headers.insert(h.hash(), h.clone());
     }
     Ok(stored)
@@ -930,7 +943,7 @@ impl<D: Dial> Net<'_, D> {
       None => Cut::new(&self.versions, self.store.cut()?)?,
     };
     for h in cut.headers().values() {
-      if let Some(parent) = self.store.header(&h.parent())? {
+      if let Some(parent) = self.store.known_header(&h.parent())? {
         self.index.headers.insert(parent.hash(), parent);
       }
       self.index.headers.insert(h.hash(), h.clone());
@@ -979,7 +992,7 @@ impl<D: Dial> Net<'_, D> {
     let now = now();
     let mut headers = BTreeMap::new();
     for (&chain, &(_, hash)) in &offer.hashes {
-      let header = if let Some(h) = self.store.header(&hash)? {
+      let header = if let Some(h) = self.store.known_header(&hash)? {
         h
       } else {
         let h = self

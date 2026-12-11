@@ -464,7 +464,7 @@ impl PayloadProvider for Runner {
     if head.hash() == fork.target.latest.hash {
       return Ok(fork.target);
     }
-    let base = match store.header(&fork.base())? {
+    let base = match store.known_header(&fork.base())? {
       Some(b) if store.on_branch(chain, b.height())?.map(|h| h.hash()) == Some(b.hash()) => b,
       _ => return crate::fork::state_at(store, &self.config.version, &head),
     };
@@ -473,7 +473,7 @@ impl PayloadProvider for Runner {
       .iter()
       .map(|hash| {
         store
-          .header(hash)?
+          .known_header(hash)?
           .ok_or_else(|| NodeError::Missing(format!("header {hash}")))
       })
       .collect::<Result<Vec<_>, _>>()?;

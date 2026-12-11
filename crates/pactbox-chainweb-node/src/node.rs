@@ -36,7 +36,7 @@ use pactbox_chainweb_sync::BlockSource;
 use pactbox_chainweb_version::{ChainId, ChainwebVersion, Fork, ProviderKind};
 use pactbox_crypto::PactHash;
 
-use crate::driver::{Context, Driver, Drivers, EvmDriver, MinimalChain};
+use crate::driver::{Context, Driver, Drivers, EvmDriver, MinimalChain, TRACE_CHUNK};
 use crate::fork::fork_info;
 use crate::metrics::{Metrics, Scrape};
 use crate::provider::{
@@ -281,6 +281,7 @@ impl Node {
       store: store.clone(),
       version: Arc::new(version.clone()),
       reorg_limit: config.reorg_limit,
+      chunk: TRACE_CHUNK,
       metrics: config.metrics,
     });
     let node = Self {
@@ -673,7 +674,7 @@ impl Node {
     }
     let base = self
       .store
-      .header(&fork.base())?
+      .known_header(&fork.base())?
       .ok_or_else(|| NodeError::Missing(format!("header {}", fork.base())))?;
     let headers = fork
       .block_hashes()
@@ -681,7 +682,7 @@ impl Node {
       .map(|hash| {
         self
           .store
-          .header(hash)?
+          .known_header(hash)?
           .ok_or_else(|| NodeError::Missing(format!("header {hash}")))
       })
       .collect::<Result<Vec<_>, _>>()?;

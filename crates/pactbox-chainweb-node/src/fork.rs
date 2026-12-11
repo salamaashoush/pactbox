@@ -107,7 +107,7 @@ pub(crate) fn fork_from(
 
 fn parent_of(store: &Store, header: &BlockHeader) -> Result<BlockHeader, NodeError> {
   store
-    .header(&header.parent())?
+    .known_header(&header.parent())?
     .ok_or_else(|| NodeError::Missing(format!("header {}", header.parent())))
 }
 
