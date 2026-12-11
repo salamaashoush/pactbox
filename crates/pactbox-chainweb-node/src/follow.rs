@@ -24,12 +24,12 @@
 //! restart they are taken as they are, and payloads already stored are not
 //! fetched again.
 //!
-//! A block Pact refuses ([`Follower::refuse`]) takes the cut back to its
-//! parent on that chain, and every other chain back as far as braiding
-//! needs; the block and what descends from it are refused from then on,
-//! so a cut that holds them is not taken again, and the peer it came from
-//! counts a failure, as Chainweb rejects a cut whose block fails
-//! validation.
+//! A block the node refuses ([`Follower::refuse`]) takes the cut back to
+//! the branch the node kept on that chain, and every other chain back as
+//! far as braiding needs; the block and what descends from it are refused
+//! from then on, so a cut that holds them is not taken again, and the peer
+//! it came from counts a failure, as Chainweb rejects a cut whose block
+//! fails validation.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
