@@ -297,4 +297,104 @@ mod tests {
       "reading JSON for transaction failed: Error in $.signers[0].scheme: Unsupported PPKScheme: \"ED448\""
     );
   }
+
+  /// A hybrid account, one keyset holding an SLH-DSA-SHA2-192s, an Ed448
+  /// and an Ed25519 key under `keys-all`: a mixed keyset is a `w:`
+  /// principal, and it spends only with all three schemes' signatures.
+  #[test]
+  fn a_hybrid_keys_all_account_needs_every_scheme() {
+    let slh = key(SlhDsa::Sha192s);
+    let ed448_secret = [0x44u8; 57];
+    let ed448 = pactbox_api::SigningKey::ed448(ed448_secret);
+    let ed25519_secret = [0x25u8; 32];
+    let ed25519 = pactbox_api::SigningKey::ed25519(ed25519_secret);
+    let keyset = PactValue::Object(std::sync::Arc::new(Object::from_fields([
+      (
+        Field("keys".into()),
+        PactValue::List(
+          vec![
+            string(&slh.keyset_key()),
+            string(&ed448.keyset_key()),
+            string(&ed25519.keyset_key()),
+          ]
+          .into(),
+        ),
+      ),
+      (Field("pred".into()), string("keys-all")),
+    ])));
+    let data = PactValue::Object(std::sync::Arc::new(Object::from_fields([(Field("ks".into()), keyset)])));
+
+    let mut net = network(true);
+    let payer = ACCOUNTS[9];
+    let principal = Tx::exec("(create-principal (read-keyset \"ks\"))")
+      .data(data.clone())
+      .sender(payer.name)
+      .signed_by(payer.public_key, payer.secret_bytes(), Vec::new());
+    let principal = net.send(C0, &principal).expect("runs");
+    let account = match value(&principal) {
+      Ok(PactValue::String(s)) => s.to_string(),
+      other => panic!("{other:?}"),
+    };
+    assert!(account.starts_with("w:"), "{account}");
+
+    let payer = ACCOUNTS[0];
+    let fund = Tx::exec(format!(
+      "(coin.transfer-create \"{}\" \"{account}\" (read-keyset \"ks\") 10.0)",
+      payer.name
+    ))
+    .data(data)
+    .sender(payer.name)
+    .signed_by(
+      payer.public_key,
+      payer.secret_bytes(),
+      vec![
+        cap("coin.GAS", Vec::new()).expect("cap"),
+        cap(
+          "coin.TRANSFER",
+          vec![string(payer.name), string(&account), decimal("10.0")],
+        )
+        .expect("cap"),
+      ],
+    );
+    let funded = net.send(C0, &fund).expect("runs");
+    assert_eq!(value(&funded).map(|_| ()), Ok(()));
+
+    let caps = || {
+      vec![
+        cap("coin.GAS", Vec::new()).expect("cap"),
+        cap(
+          "coin.TRANSFER",
+          vec![string(&account), string("sender01"), decimal("1.0")],
+        )
+        .expect("cap"),
+      ]
+    };
+    let transfer = |with_ed448: bool| {
+      let tx = Tx::exec(format!("(coin.transfer \"{account}\" \"sender01\" 1.0)"))
+        .sender(&account)
+        .gas_limit(10_000)
+        .signed_by_slh_dsa(&slh, caps())
+        .signed_by(ed25519.public_hex(), ed25519_secret, caps());
+      if with_ed448 {
+        tx.signed_by_ed448(ed448_secret, caps())
+      } else {
+        tx
+      }
+    };
+
+    let missing = net.command(C0, &transfer(false)).expect("chain 0");
+    let refused = net.submit(C0, &missing).expect_err("refused").to_string();
+    assert!(
+      refused.contains("Failed to buy gas: Keyset failure ( keys-all ):"),
+      "{refused}"
+    );
+    assert_eq!(balance(&mut net, &account), "10.0");
+
+    let command = net.command(C0, &transfer(true)).expect("chain 0");
+    let spent = net.submit(C0, &command).expect("accepted by /send");
+    assert_eq!(value(&spent).map(|_| ()), Ok(()));
+    assert!(spent.gas > 1_584 + 145 + 21, "gas was {}", spent.gas);
+    let left = balance(&mut net, &account);
+    assert!(left.starts_with("8.9"), "{left}");
+  }
 }
