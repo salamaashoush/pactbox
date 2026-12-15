@@ -197,7 +197,7 @@ jobs:
 
           Copy-Item "$napiDir/pactbox_runtime_node.dll" "dist/napi/pactbox-runtime-${{ matrix.target }}.node"
           Copy-Item "$napiDir/pactbox_toolchain_node.dll" "dist/napi/pactbox-toolchain-${{ matrix.target }}.node"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.target }}
           path: |
@@ -219,7 +219,7 @@ jobs:
           npm ci
           npm run compile
           npx --yes @vscode/vsce package --allow-missing-repository --skip-license
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: vscode-vsix
           path: editors/vscode/*.vsix
