@@ -23,6 +23,26 @@ fn skip_ws(chars: &[char], pos: &mut usize) {
   }
 }
 
+/// The longest string read out of a repetition.
+const MAX_STRING: usize = 1 << 20;
+
+/// The string a value built from literals stands for: Z3 5.5 abbreviates
+/// long ones as `(str.++ "b" (str.power "a" 5))`.
+fn string_value(items: &[Sexp]) -> Option<String> {
+  match items {
+    [Sexp::Atom(op), Sexp::Str(s), Sexp::Atom(n)] if op == "str.power" => {
+      let n: usize = n.parse().ok()?;
+      (s.len().checked_mul(n)? <= MAX_STRING).then(|| s.repeat(n))
+    },
+    [Sexp::Atom(op), parts @ ..] if op == "str.++" => parts
+      .iter()
+      .map(Sexp::as_str)
+      .collect::<Option<Vec<_>>>()
+      .map(|p| p.concat()),
+    _ => None,
+  }
+}
+
 fn parse_at(chars: &[char], pos: &mut usize) -> Option<Sexp> {
   skip_ws(chars, pos);
   match chars.get(*pos)? {
@@ -33,7 +53,7 @@ fn parse_at(chars: &[char], pos: &mut usize) -> Option<Sexp> {
         skip_ws(chars, pos);
         if chars.get(*pos)? == &')' {
           *pos += 1;
-          return Some(Sexp::List(items));
+          return Some(string_value(&items).map_or(Sexp::List(items), Sexp::Str));
         }
         items.push(parse_at(chars, pos)?);
       }
@@ -226,5 +246,22 @@ impl Sexp {
         format!("({})", inner.join(" "))
       },
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{Sexp, parse_sexp};
+
+  #[test]
+  fn abbreviated_strings_read_as_the_string() {
+    let read = |text| parse_sexp(text).expect("an s-expression");
+    assert_eq!(
+      read(r#"(str.++ "\u{41}" (str.power "ab" 3))"#),
+      Sexp::Str("Aababab".to_owned())
+    );
+    assert_eq!(read(r#"(str.power "a" 0)"#), Sexp::Str(String::new()));
+    assert!(matches!(read(r#"(str.power "a" 99999999999)"#), Sexp::List(_)));
+    assert!(matches!(read(r#"(str.++ "a" x)"#), Sexp::List(_)));
   }
 }
