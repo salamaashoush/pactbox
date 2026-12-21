@@ -1,4 +1,19 @@
-# Read by `just deps-check`, which runs only the bans check: every crate
+# Read by `just deps-check`, which runs the advisories and bans checks.
+
+# A published vulnerability or a yanked version fails the check. An entry is
+# listed only when no fixed version can be reached, and says why the flaw is
+# out of reach here; one that stops matching fails the check too.
+# Unmaintained crates count only when this workspace depends on them itself.
+[advisories]
+yanked = "deny"
+unmaintained = "workspace"
+unused-ignored-advisory = "deny"
+ignore = [
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 under the midnight and subxt crates; its AVX-512 backend needs a nightly compiler, releases use stable; pactbox-crypto is on 5.1" },
+  { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 under elliptic-curve 0.13 (alloy, reth, midnight-curves); pactbox-crypto is on the fixed 0.7" },
+]
+
+# Every crate
 # compiled for any target links at one version unless it is listed below.
 # Each entry skips the older lines of a duplicated crate and says which
 # dependents keep them apart. An entry that stops matching fails the check
