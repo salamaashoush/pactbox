@@ -175,6 +175,12 @@ impl Sizer {
 
   pub(crate) fn guard(&mut self, g: &Guard) -> R {
     self.variant()?;
+    self.guard_body(g)
+  }
+
+  /// The guard a constructor of `Guard` holds, without the constructor,
+  /// which is what hashing a principal's guard is charged for.
+  pub(crate) fn guard_body(&mut self, g: &Guard) -> R {
     match g {
       Guard::KeySet(ks) => self.keyset(ks),
       Guard::KeySetRef(k) => self.keyset_name(k),

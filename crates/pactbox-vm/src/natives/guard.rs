@@ -254,7 +254,7 @@ impl Machine {
       },
       Guard::KeySetRef(_) | Guard::Module(_) | Guard::DefPact(_) => self.charge(cx.span, GasArgs::Constant(1_000)),
       Guard::User(_) | Guard::Capability(_) => {
-        let size = self.size_of(cx.span, |s| s.guard(g))?;
+        let size = self.size_of(cx.span, |s| s.guard_body(g))?;
         self.charge(cx.span, GasArgs::Hash(HashOp::Blake(size)))?;
         self.charge(cx.span, GasArgs::Constant(1_000))
       },
