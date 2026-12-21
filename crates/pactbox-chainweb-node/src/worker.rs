@@ -176,7 +176,7 @@ impl Runner {
     for header in new {
       self.state.state.db().begin_scope().map_err(StoreError::from)?;
       let oracle = Rc::new(self.config.store.oracle(&parent));
-      match self.validate_in_scope(&parent, &header, oracle, u64::MAX, &no_extra) {
+      match self.validate_in_scope(&parent, &header, &oracle, u64::MAX, &no_extra) {
         Ok(new_payload) => {
           self.state.state.db().commit_scope().map_err(StoreError::from)?;
           let end = self.state.state.db().tx_id();
@@ -235,7 +235,7 @@ impl Runner {
           .store
           .oracle_on_fork(&parent, fork.height(), overlay.clone()),
       );
-      match self.validate_in_scope(&parent, header, oracle, fork.height(), &fork_seen) {
+      match self.validate_in_scope(&parent, header, &oracle, fork.height(), &fork_seen) {
         Ok(new_payload) => {
           let end = self.state.state.db().tx_id();
           let txs = match &new_payload {
@@ -288,7 +288,7 @@ impl Runner {
     &mut self,
     parent: &BlockHeader,
     header: &BlockHeader,
-    oracle: Rc<StoreOracle>,
+    oracle: &Rc<StoreOracle>,
     max_height: u64,
     extra_seen: &BTreeSet<PactHash>,
   ) -> Result<Option<PayloadWithOutputs>, NodeError> {
@@ -304,11 +304,14 @@ impl Runner {
           .ok_or_else(|| NodeError::Missing(format!("the payload of {}", header.hash())))?,
       ),
     };
-    self.state.state.set_spv(oracle);
+    self.state.state.set_spv(Rc::<StoreOracle>::clone(oracle));
     let state = &mut self.state.state;
-    let refused = |error| NodeError::Refused {
-      header: Box::new(header.clone()),
-      error,
+    let refused = |error| match oracle.doubt() {
+      Some(doubt) => NodeError::Store(doubt),
+      None => NodeError::Refused {
+        header: Box::new(header.clone()),
+        error,
+      },
     };
     let started = Instant::now();
     let db_error = std::cell::RefCell::new(None);

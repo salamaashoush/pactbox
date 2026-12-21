@@ -36,7 +36,7 @@ use pactbox_chainweb_node::{
 };
 use pactbox_chainweb_pact::executes;
 use pactbox_chainweb_rest::AccessLog;
-use pactbox_chainweb_store::{ForkPruning, Retention, Store, consensus_final};
+use pactbox_chainweb_store::{ForkPruning, Retention, Store, consensus_final, headers_beside};
 use pactbox_chainweb_sync::{CutHashes, Dial, Http, Https, NetworkId, NodeApi, PeerDb, PeerInfo, Peers, RestSource};
 use pactbox_chainweb_version::{ChainId, ChainwebVersion};
 
@@ -368,7 +368,8 @@ fn follow(config: &Config, from: Option<u64>, max_height: Option<u64>, http_peer
 #[derive(clap::Args)]
 struct Launch {
   /// A directory of a chainweb-node's Pact databases,
-  /// `pact-v1-chain-<id>.sqlite`, to start the chains from.
+  /// `pact-v1-chain-<id>.sqlite`, to start the chains from. The node's
+  /// `rocksDb` directory beside it gives the headers SPV proofs lead to.
   #[arg(long)]
   snapshot: Option<PathBuf>,
   /// The height of the cut to start from: the block every chain is
@@ -377,8 +378,9 @@ struct Launch {
   /// final; a 3.2.1 node's need it.
   #[arg(long)]
   at: Option<u64>,
-  /// Headers below the imported block that join each chain's branch, for
-  /// SPV proofs that lead to them.
+  /// Blocks below the imported block to fetch from the network, for
+  /// `/poll` and duplicate checks. Without a `rocksDb` directory beside the
+  /// snapshot they are also the only headers SPV proofs can lead to.
   #[arg(long, default_value_t = 1000)]
   history: u64,
   /// Stop following once every chain is at this height, and keep
@@ -805,6 +807,13 @@ fn importing_init(
   move || -> Result<Node, String> {
     let node = Node::open_with(store, Box::new(now), node_config).map_err(|e| e.to_string())?;
     if let (Some(dir), Some(api)) = (snapshot, source) {
+      if headers_beside(&dir).is_none() {
+        tracing::warn!(
+          target: "pact",
+          "no rocksDb directory beside {}: a block with a proof leading more than {history} blocks below the snapshot will stop its chain",
+          dir.display()
+        );
+      }
       let mut source = RestSource::over(api);
       for imported in node
         .import_snapshot(&dir, &at, history, &mut source)

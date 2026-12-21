@@ -691,9 +691,10 @@ same machine unless the import reads the node's own files.
      --reference http://127.0.0.1:1948 [--local query.yaml ...] [--max-height M]
    ```
 
-   The headers below the block (`--history`, 1000 by default; SPV proofs
-   on mainnet reach back 525,600) and the blocks after it come from the
-   reference's service API. A restart with the same database directory
+   The `--history` blocks below the block (1000 by default) and the blocks
+   after it come from the reference's service API; the rest of the headers
+   SPV proofs reach (525,600 on mainnet) come from the node's `rocksDb`
+   directory when it is beside the snapshot. A restart with the same database directory
    resumes from the store; `--snapshot` and `--at` are then ignored.
    `run` takes the same flags without the shadow's.
 

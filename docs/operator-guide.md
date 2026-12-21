@@ -50,12 +50,16 @@ Recommended sizing for 20-chain networks (`mainnet01`, `testnet06`):
 pactbox-chainweb-node run \
   --chainweb-version mainnet01 \
   --database-directory /var/lib/chainweb-node/mainnet01 \
-  --snapshot /path/to/haskell-pact-dbs \
-  --at 5600000 \
+  --snapshot /path/to/0/sqlite \
+  --at 7507873 \
   --config-file /etc/chainweb/node.yaml
 ```
 
 The node imports each chain's SQLite state directly into RocksDB (`chain-<id>/`), validates the cut against peers, and resumes executing blocks from `--at`.
+
+Keep the node's `rocksDb` directory beside its `sqlite` directory, as in chainweb-node's own `0/` layout. Mainnet accepts cross-chain proofs up to 525,600 blocks old, and the import takes the headers they lead to from there, checking each by its hash. Without them, a block holding an older proof stops its chain with `history is too short`; the block is not refused, and importing again with the directory in place clears it.
+
+The community's [compacted snapshots](https://snapshots.chainweb-community.org/) hold both directories (62 GB in December 2026). `--at` takes any height from the snapshot's SQLite compaction height to its last block; use the RocksDB compaction height the page lists, or later, so the whole proof window is there.
 
 ### Resume an existing RocksDB directory
 

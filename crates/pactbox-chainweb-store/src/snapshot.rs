@@ -73,9 +73,11 @@ pub struct Snapshot<'a> {
   pub chain: ChainId,
   pub height: u64,
   pub hash: BlockHash,
-  /// How many headers below the block join the branch with it, for SPV
-  /// proofs that lead to them.
+  /// How many blocks below it join the branch with it, from the source.
   pub history: u64,
+  /// The node's block database ([`crate::headers_beside`]), which gives the
+  /// rest of the headers SPV proofs may lead to.
+  pub headers: Option<&'a Path>,
 }
 
 /// Rows and distinct keys in a table.
@@ -612,7 +614,12 @@ impl Store {
     let (first, history) = blocks.split_last().ok_or(ImportError::Unserved {
       height: snapshot.height,
     })?;
-    let headers: Vec<BlockHeader> = history.iter().map(|(h, _)| h.clone()).collect();
+    let below = blocks.first().map_or(&first.0, |(h, _)| h);
+    let mut headers = match snapshot.headers {
+      Some(db) => crate::headers::ancestors(db, below, self.needed_from(&first.0))?,
+      None => Vec::new(),
+    };
+    headers.extend(history.iter().map(|(h, _)| h.clone()));
     let _guard = self.db.lock_chain(chain)?;
     let mut batch = WriteBatch::default();
     for (_, payload) in &blocks {

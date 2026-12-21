@@ -74,6 +74,7 @@ mod tests {
       height: AT,
       hash: header(source, chain, AT).hash(),
       history: AT - 1,
+      headers: None,
     };
     let imported = store
       .import_snapshot(&snapshot, source, 4)

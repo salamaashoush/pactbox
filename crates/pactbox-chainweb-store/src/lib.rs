@@ -16,6 +16,7 @@
 mod backup;
 mod compact;
 mod db;
+mod headers;
 mod oracle;
 mod pact;
 mod snapshot;
@@ -46,6 +47,7 @@ use db::{
 };
 
 pub use compact::{Compacted, ForkPruning, Retention};
+pub use headers::headers_beside;
 pub use oracle::StoreOracle;
 pub use pact::RocksPactDb;
 pub use snapshot::{ImportError, Imported, Rows, Snapshot, consensus_final};
@@ -80,6 +82,15 @@ pub enum StoreError {
     chain: ChainId,
     height: u64,
   },
+  /// A block's proof leads to a header the store does not have, which may
+  /// be one of the proof window's that it lacks: the block is not known to
+  /// be invalid.
+  HistoryTooShort {
+    chain: ChainId,
+    header: BlockHash,
+    stored_from: u64,
+    needed_from: u64,
+  },
 }
 
 impl fmt::Display for StoreError {
@@ -104,6 +115,17 @@ impl fmt::Display for StoreError {
           "the header at height {height} is not an ancestor of chain {chain}'s first block"
         )
       },
+      Self::HistoryTooShort {
+        chain,
+        header,
+        stored_from,
+        needed_from,
+      } => write!(
+        f,
+        "chain {chain}'s history is too short to check a proof leading to block {header}: headers are stored from \
+         height {stored_from}, proofs reach back to {needed_from}; import the snapshot again with the node's \
+         rocksDb directory beside its sqlite directory"
+      ),
     }
   }
 }
@@ -1062,7 +1084,18 @@ impl Store {
   /// the parent.
   #[must_use]
   pub fn oracle(&self, parent: &BlockHeader) -> StoreOracle {
-    StoreOracle::new(self.db.clone(), &self.version, parent)
+    StoreOracle::new(self.db.clone(), &self.version, parent, self.stored_from(parent.chain()))
+  }
+
+  /// The lowest header SPV proofs in the block after `parent` need stored.
+  fn needed_from(&self, parent: &BlockHeader) -> u64 {
+    StoreOracle::new(self.db.clone(), &self.version, parent, 0).needed_from()
+  }
+
+  /// The height of `chain`'s lowest stored header; a chain without a
+  /// branch, or a store that fails, has none to vouch for.
+  fn stored_from(&self, chain: ChainId) -> u64 {
+    self.branch_start(chain).ok().flatten().unwrap_or(u64::MAX)
   }
 
   /// SPV verification for a block on a candidate fork whose parent is
@@ -1075,7 +1108,14 @@ impl Store {
     fork_height: u64,
     overlay: BTreeMap<BlockHash, u64>,
   ) -> StoreOracle {
-    StoreOracle::on_fork(self.db.clone(), &self.version, parent, fork_height, overlay)
+    StoreOracle::on_fork(
+      self.db.clone(),
+      &self.version,
+      parent,
+      self.stored_from(parent.chain()),
+      fork_height,
+      overlay,
+    )
   }
 
   /// Replays `chain` from its head: each block `source` delivers is
@@ -1104,7 +1144,8 @@ impl Store {
       }
       let (header, payload) = block.map_err(ReplayError::Stream)?;
       self.insert_block(&header, &payload)?;
-      chain.state.set_spv(Rc::new(self.oracle(&parent)));
+      let oracle = Rc::new(self.oracle(&parent));
+      chain.state.set_spv(oracle.clone());
       let db_error = std::cell::RefCell::new(None);
       let validated = executor.validate(
         &mut chain.state,
@@ -1123,9 +1164,12 @@ impl Store {
       if let Some(e) = db_error.into_inner() {
         return Err(ReplayError::Store(e));
       }
-      validated.map_err(|error| ReplayError::Block {
-        height: header.height(),
-        error,
+      validated.map_err(|error| match oracle.doubt() {
+        Some(doubt) => ReplayError::Store(doubt),
+        None => ReplayError::Block {
+          height: header.height(),
+          error,
+        },
       })?;
       self.extend(&header, chain.state.db().tx_id())?;
       parent = header;

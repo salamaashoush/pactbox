@@ -14,7 +14,7 @@ mod tests {
 
   use pactbox_chainweb_header::BlockHeader;
   use pactbox_chainweb_pact::Executor;
-  use pactbox_chainweb_store::{ImportError, ReplayError, Rows, Snapshot, Store, StoreError};
+  use pactbox_chainweb_store::{ImportError, ReplayError, Rows, Snapshot, Store, StoreError, headers_beside};
   use pactbox_chainweb_sync::Recorded;
   use pactbox_chainweb_version::{ChainId, ChainwebVersion};
   use pactbox_db::TxId;
@@ -69,6 +69,23 @@ mod tests {
       height,
       hash: header(source, chain, height).hash(),
       history,
+      headers: None,
+    }
+  }
+
+  /// `source`'s headers of `chain` in a block database laid out as
+  /// chainweb-node's, beside `databases`.
+  fn node_headers(databases: &Path, source: &Recorded, chain: u32, heights: std::ops::Range<u64>) {
+    let mut options = rocksdb::Options::default();
+    options.create_if_missing(true);
+    let dir = databases.parent().expect("a parent").join("rocksDb");
+    let db = rocksdb::DB::open(&options, dir).expect("a block database");
+    for height in heights {
+      let header = header(source, chain, height);
+      let mut key = format!("-BlockHeader/{chain}/header$").into_bytes();
+      key.extend_from_slice(&height.to_be_bytes());
+      key.extend_from_slice(&header.hash().0);
+      db.put(key, header.encode()).expect("stored");
     }
   }
 
@@ -120,7 +137,8 @@ mod tests {
 
   /// The continuation on chain 1 proves the transfer against a chain 1
   /// header below the block it runs in: the headers imported below the
-  /// snapshot are what the proof can lead to.
+  /// snapshot are what the proof can lead to. Without them the block may
+  /// still be valid, as chainweb-node found it, so it is not refused.
   #[test]
   fn spv_reaches_the_history_imported_below_the_block() {
     let node = temp_dir("spv-node");
@@ -137,8 +155,46 @@ mod tests {
     };
     assert_eq!(run(16, &mut source).expect("the continuation is proved"), 3);
     match run(0, &mut source) {
-      Err(ReplayError::Block { height: 18, .. }) => {},
+      Err(ReplayError::Store(StoreError::HistoryTooShort {
+        chain: ChainId(1),
+        stored_from: 17,
+        needed_from: 1,
+        ..
+      })) => {},
       other => panic!("the continuation's proof leads below the snapshot: {other:?}"),
+    }
+  }
+
+  /// The headers below the snapshot come from the node's block database,
+  /// linked by hash up to the block, as far down as it has them; one that
+  /// lacks the block's own ancestors refuses the import.
+  #[test]
+  fn spv_reaches_the_headers_of_the_nodes_block_database() {
+    let mut source = recorded();
+    let run = |name: &str, heights: std::ops::Range<u64>, source: &mut Recorded| {
+      let databases = temp_dir(name).join("sqlite");
+      std::fs::create_dir_all(&databases).expect("a directory");
+      let database = node_database(&databases, 1);
+      node_headers(&databases, source, 1, heights);
+      let headers = headers_beside(&databases).expect("the block database");
+      let store = Store::open(&temp_dir(&format!("{name}-store")), ChainwebVersion::development()).expect("a store");
+      let snapshot = Snapshot {
+        headers: Some(&headers),
+        ..snapshot(&database, source, 1, 17, 2)
+      };
+      let imported = store.import_snapshot(&snapshot, source, 8)?;
+      let history = imported.history;
+      let mut state = store.open_chain(ChainId(1)).expect("the chain");
+      let replayed = store
+        .replay(&mut state, &mut Executor::new(), source, 8, None)
+        .expect("the continuation is proved");
+      Ok::<_, ImportError<_>>((history, replayed))
+    };
+    assert_eq!(run("headers", 1..18, &mut source).expect("imported"), (16, 3));
+    assert_eq!(run("headers-compacted", 5..18, &mut source).expect("imported"), (12, 3));
+    match run("headers-elsewhere", 1..5, &mut source) {
+      Err(ImportError::Store(StoreError::NotAHistory { height: 14, .. })) => {},
+      other => panic!("the block's ancestors are missing: {other:?}"),
     }
   }
 

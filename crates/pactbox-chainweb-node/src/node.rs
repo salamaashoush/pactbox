@@ -31,7 +31,9 @@ use pactbox_chainweb_payload::{BlockOutputs, BlockPayload, MinimalPayload, Paylo
 use pactbox_chainweb_provider::MinimalProvider;
 use pactbox_chainweb_rest::EventProofError;
 use pactbox_chainweb_spv::{OutputProof, ProofError, ProofSource, output_proof};
-use pactbox_chainweb_store::{Compacted, ImportError, Imported, Retention, Snapshot, Store, StoreError};
+use pactbox_chainweb_store::{
+  Compacted, ImportError, Imported, Retention, Snapshot, Store, StoreError, headers_beside,
+};
 use pactbox_chainweb_sync::BlockSource;
 use pactbox_chainweb_version::{ChainId, ChainwebVersion, Fork, ProviderKind};
 use pactbox_crypto::PactHash;
@@ -590,8 +592,9 @@ impl Node {
 
   /// Starts the chain of each of `blocks` the node does not run yet from
   /// the chainweb-node Pact database `pact-v1-chain-<id>.sqlite` in
-  /// `databases`, at that block, with `history` headers below it from
-  /// `source`. A chain whose database is missing is left alone. A chain
+  /// `databases`, at that block, with `history` blocks below it from
+  /// `source` and the rest of the proof window's headers from the node's
+  /// block database, when it is beside `databases`. A chain whose database is missing is left alone. A chain
   /// the node runs no provider for starts at that block, its headers
   /// followed from there.
   ///
@@ -606,6 +609,7 @@ impl Node {
     source: &mut S,
   ) -> Result<Vec<Imported>, ImportError<S::Error>> {
     let mut imported = Vec::new();
+    let headers = headers_beside(databases);
     for header in blocks {
       let chain = header.chain();
       if self.provider(chain) == ChainProvider::Disabled && self.store.tip(chain)?.is_none() {
@@ -622,6 +626,7 @@ impl Node {
         height: header.height(),
         hash: header.hash(),
         history,
+        headers: headers.as_deref(),
       };
       imported.push(self.store.import_snapshot(&snapshot, source, PAGE)?);
       self.run(chain).map_err(|e| match e {

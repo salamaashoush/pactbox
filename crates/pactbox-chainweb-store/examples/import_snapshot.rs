@@ -14,7 +14,7 @@ use std::path::Path;
 
 use pactbox_chainweb_header::BlockHash;
 use pactbox_chainweb_pact::Executor;
-use pactbox_chainweb_store::{Snapshot, Store};
+use pactbox_chainweb_store::{Snapshot, Store, headers_beside};
 use pactbox_chainweb_sync::RestSource;
 use pactbox_chainweb_version::{ChainId, ChainwebVersion};
 
@@ -42,12 +42,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   let replay: Option<u64> = rest.get(1).map(|n| n.parse()).transpose()?;
   let store = Store::open(Path::new(dir), version.clone())?;
   let mut source = RestSource::new(url, network);
+  let headers = Path::new(database).parent().and_then(headers_beside);
   let snapshot = Snapshot {
     database: Path::new(database),
     chain,
     height,
     hash: BlockHash::parse(hash).ok_or("a block hash in base64url")?,
     history,
+    headers: headers.as_deref(),
   };
   let imported = store.import_snapshot(&snapshot, &mut source, PAGE)?;
   println!(
