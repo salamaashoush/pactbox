@@ -19,7 +19,8 @@ ready:
 
 # Every dependency resolves from a registry or from inside this repository,
 # so a fresh clone builds alone, and no crate links at a second version
-# unless `deny.toml` lists it with its reason. Needs `cargo-deny`.
+# unless `deny.toml` lists it with its reason; none has a published
+# vulnerability a newer version fixes. Needs `cargo-deny`.
 deps-check:
   #!/usr/bin/env bash
   set -euo pipefail
@@ -39,7 +40,7 @@ deps-check:
       print("path dependencies outside the repository:\n  " + "\n  ".join(failures), file=sys.stderr)
       sys.exit(1)
   '
-  cargo deny --locked check --hide-inclusion-graph -D unmatched-skip -D unnecessary-skip bans
+  cargo deny --locked check --hide-inclusion-graph -D unmatched-skip -D unnecessary-skip advisories bans
 
 fix:
   cargo fmt
@@ -83,6 +84,14 @@ conformance cases="20000" seed="0":
   ./target/release/pactbox-conformance parse-fuzz --oracle {{oracle}} --cases {{cases}} --seed {{seed}}
   ./target/release/pactbox-conformance corpus --oracle {{oracle}} --dir {{corpus}}
   ./target/release/pactbox-conformance num-fuzz --oracle {{oracle}} --cases {{cases}} --seed {{seed}}
+
+# Coverage-guided fuzzing of one decoder of untrusted bytes (`fuzz/`), for
+# `seconds`. Needs `cargo-fuzz` and a nightly toolchain; failing inputs
+# land in fuzz/artifacts.
+fuzz target seconds="60":
+  mkdir -p fuzz/corpus/{{target}}
+  python3 fuzz/seeds.py {{target}} fuzz/corpus/{{target}}
+  cargo +nightly fuzz run {{target}} -- -max_total_time={{seconds}} -max_len=65536 -rss_limit_mb=4096 -timeout=10
 
 profdata := `rustc --print sysroot` + "/lib/rustlib/" + `rustc -vV | sed -n 's/^host: //p'` + "/bin/llvm-profdata"
 

@@ -163,6 +163,15 @@ kadena-reth) runs from pinned images through `just revolution-record`
 and `just revolution-live`; `crates/pactbox-chainweb-fixtures/README.md` has
 the details.
 
+## Fuzzing
+
+`fuzz/` holds a coverage-guided target for each decoder of bytes a peer or
+a client sends: headers and work, payloads, SPV proofs, stored CBOR rows,
+EVM RLP, commands, the P2P JSON bodies, and Pact source. `just fuzz
+<target> <seconds>` seeds the target from the recorded fixtures and runs
+it; it needs `cargo-fuzz` and a nightly toolchain. The nightly workflow
+runs all of them, with the conformance tests on new seeds.
+
 ## Testing natives
 
 Additions to the REPL must leave every existing script behaving as it did.

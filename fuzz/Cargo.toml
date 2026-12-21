@@ -1,0 +1,78 @@
+[package]
+name = "pactbox-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+pactbox-api = { path = "../crates/pactbox-api" }
+pactbox-chainweb-evm = { path = "../crates/pactbox-chainweb-evm" }
+pactbox-chainweb-header = { path = "../crates/pactbox-chainweb-header" }
+pactbox-chainweb-mempool = { path = "../crates/pactbox-chainweb-mempool" }
+pactbox-chainweb-payload = { path = "../crates/pactbox-chainweb-payload" }
+pactbox-chainweb-spv = { path = "../crates/pactbox-chainweb-spv" }
+pactbox-chainweb-sync = { path = "../crates/pactbox-chainweb-sync" }
+pactbox-syntax = { path = "../crates/pactbox-syntax" }
+pactbox-value = { path = "../crates/pactbox-value" }
+
+[[bin]]
+name = "header"
+path = "fuzz_targets/header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "payload"
+path = "fuzz_targets/payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "spv"
+path = "fuzz_targets/spv.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cbor"
+path = "fuzz_targets/cbor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "evm_rlp"
+path = "fuzz_targets/evm_rlp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "command"
+path = "fuzz_targets/command.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "p2p_json"
+path = "fuzz_targets/p2p_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pact_source"
+path = "fuzz_targets/pact_source.rs"
+test = false
+doc = false
+bench = false
