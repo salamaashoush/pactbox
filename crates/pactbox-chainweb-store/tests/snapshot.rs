@@ -308,4 +308,46 @@ mod tests {
     assert_eq!(imported.legacy, 1);
     assert_eq!(imported.rehashed, 5);
   }
+
+  /// Mainnet's chain 7 stores `free.colorblock`, a Pact 4 module calling
+  /// `txlog`, which Pact 5 dropped. chainweb-node keeps the row and fails
+  /// what uses it, so it does not keep a chain from starting; bytes that are
+  /// no module at all do.
+  #[test]
+  fn keeps_pact4_modules_pact5_cannot_read() {
+    let node = temp_dir("unreadable-node");
+    let mut source = recorded();
+    let database = node_database(&node, 1);
+    let store_module = |row: &str| {
+      let con = rusqlite::Connection::open(&database).expect("sqlite");
+      con
+        .execute("DELETE FROM \"SYS:Modules\" WHERE rowkey = 'free.old'", [])
+        .expect("deleted");
+      con
+        .execute(
+          "INSERT INTO \"SYS:Modules\" (txid, rowkey, rowdata) VALUES (1, 'free.old', ?)",
+          [row.as_bytes()],
+        )
+        .expect("inserted");
+    };
+    let mut import = |name: &str| {
+      let at = snapshot(&database, &source, 1, AT, 0);
+      Store::open(&temp_dir(name), ChainwebVersion::development())
+        .expect("a store")
+        .import_snapshot(&at, &mut source, 4)
+    };
+    store_module(concat!(
+      r#"{"module":{"name":{"namespace":"free","name":"old"},"governance":{"keyset":"k"},"#,
+      r#""hash":"rE7DU8jlQL9x_MPYuniZJf5ICBTAEHAIFQCB4blofP4","code":"","blessed":[],"interfaces":[],"imports":[]},"#,
+      r#""refMap":{"f":{"ref":{"defName":"f","module":{"namespace":"free","name":"old"},"defType":"Defun","#,
+      r#""funType":{"args":[],"return":"*"},"defMeta":null,"meta":{},"defBody":{"scope":{"type":"*","list":["#,
+      r#"{"var":{"direct":{"pdnat":"txlog"}}}]}}}}}}"#
+    ));
+    assert_eq!(import("unreadable").expect("imported").unreadable, ["free.old"]);
+    store_module("not a module");
+    match import("undecodable") {
+      Err(ImportError::Undecodable(name)) => assert_eq!(name, "free.old"),
+      other => panic!("bytes that are no module: {other:?}"),
+    }
+  }
 }

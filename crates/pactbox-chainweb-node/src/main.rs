@@ -828,6 +828,9 @@ fn importing_init(
           imported.end_tx_id.0,
           imported.history
         );
+        for module in &imported.unreadable {
+          tracing::warn!(target: "pact", "chain {}: {module} is a Pact 4 module Pact 5 cannot read", imported.header.chain());
+        }
       }
     }
     for chain in node.start_from_genesis().map_err(|e| e.to_string())? {

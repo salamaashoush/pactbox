@@ -66,6 +66,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     "  modules: {} rehashed to their hashes, {} stored by Pact 4",
     imported.rehashed, imported.legacy
   );
+  for module in &imported.unreadable {
+    println!("  {module} is a Pact 4 module Pact 5 cannot read");
+  }
   for table in &imported.dropped {
     println!("  dropped {table}, created after the block");
   }

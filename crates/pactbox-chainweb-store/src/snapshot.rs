@@ -38,6 +38,7 @@ use pactbox_ir::cbor::decode_module_data;
 use pactbox_ir::env::ModuleData;
 use pactbox_ir::hash::rehash;
 use pactbox_value::ModuleHash;
+use pactbox_value::json::Json;
 use rocksdb::WriteBatch;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
@@ -105,6 +106,10 @@ pub struct Imported {
   /// them. Their hashes are Pact 4's, of their source, which they no
   /// longer carry.
   pub legacy: usize,
+  /// Modules Pact 4 stored that Pact 5 cannot read, as chainweb-node cannot:
+  /// they call natives Pact 5 dropped (`txlog`), and a transaction using
+  /// one fails on both.
+  pub unreadable: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -502,18 +507,25 @@ fn check_rows<E>(dest: &ChainDb, expected: &BTreeMap<String, Rows>) -> Result<()
   Ok(())
 }
 
-fn check_modules<E>(dest: &ChainDb) -> Result<(usize, usize), ImportError<E>> {
-  let (mut rehashed, mut legacy) = (0, 0);
+#[derive(Default)]
+struct Modules {
+  rehashed: usize,
+  legacy: usize,
+  unreadable: Vec<String>,
+}
+
+fn check_modules<E>(dest: &ChainDb) -> Result<Modules, ImportError<E>> {
+  let mut found = Modules::default();
   for (name, bytes) in dest.latest_modules()? {
     if let Some((data, _)) = decode_module_data(&bytes, Locations::Line) {
       let computed = rehash(&data);
       if &computed == data.hash() {
-        rehashed += 1;
+        found.rehashed += 1;
       } else if is_migrated_pact4_cbor(dest, &name, &data)? {
         // Pact 4 modules re-encoded into Pact 5 CBOR on mainnet (such as
         // `coin` v6) carry an empty `tx_hash` and preserve their Pact 4
         // Blake2b-256 source hash so existing references remain valid.
-        legacy += 1;
+        found.legacy += 1;
       } else {
         return Err(ImportError::ModuleHash {
           module: name,
@@ -522,12 +534,14 @@ fn check_modules<E>(dest: &ChainDb) -> Result<(usize, usize), ImportError<E>> {
         });
       }
     } else if StoredModule::decode(&bytes, Locations::Line).is_some() {
-      legacy += 1;
+      found.legacy += 1;
+    } else if std::str::from_utf8(&bytes).is_ok_and(|text| Json::parse(text).is_some()) {
+      found.unreadable.push(name);
     } else {
       return Err(ImportError::Undecodable(name));
     }
   }
-  Ok((rehashed, legacy))
+  Ok(found)
 }
 
 fn is_migrated_pact4_cbor<E>(dest: &ChainDb, name: &str, data: &ModuleData) -> Result<bool, ImportError<E>> {
@@ -602,7 +616,7 @@ impl Store {
     drop(sqlite);
 
     check_rows(&dest, &from.tables)?;
-    let (rehashed, legacy) = check_modules(&dest)?;
+    let modules = check_modules(&dest)?;
     drop(dest);
 
     let final_dir = dir.join(chain_dir(chain));
@@ -636,8 +650,9 @@ impl Store {
       history: headers.len() as u64,
       tables: from.tables,
       dropped: from.dropped,
-      rehashed,
-      legacy,
+      rehashed: modules.rehashed,
+      legacy: modules.legacy,
+      unreadable: modules.unreadable,
     })
   }
 }
