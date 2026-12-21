@@ -1,0 +1,99 @@
+name: Nightly
+
+# Checks too slow, or too dependent on the outside world, for every push:
+# differential tests against the reference pact with fresh random cases,
+# coverage-guided fuzzing of everything decoded from peers, and dependency
+# advisories published since the last push.
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  conformance:
+    name: Conformance against pact 5.4.1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      PACT_ORACLE: ${{ github.workspace }}/reference/pact
+      PACT_CORPUS: ${{ github.workspace }}/pact-corpus
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: kadena-io/pact-corpus
+          ref: 1cf55500de27416e89c26ec158581343f0658045
+          path: pact-corpus
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: extractions/setup-just@v2
+      - name: Install the reference pact
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libclang-dev libmpfr6 libgmp10
+          curl -fsSL -o pact.tar.gz https://github.com/kda-community/pact-5/releases/download/5.4.1/pact-5.4.1-72f4-ubuntu-24.04.tar.gz
+          echo "a5bd0f955a085086bab7a4c07bdc85064c61b87147a28ad9e2e2515aea0b5cc1  pact.tar.gz" | sha256sum -c
+          mkdir reference unpacked
+          tar -xzf pact.tar.gz -C unpacked
+          install -m 755 "$(find unpacked -name pact -type f | head -n1)" reference/pact
+          reference/pact --version
+      - name: Differential tests, seeded by the run number
+        run: just conformance 20000 "$((GITHUB_RUN_NUMBER * 100000))"
+
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [header, payload, spv, cbor, evm_rlp, command, p2p_json, pact_source]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+          shared-key: fuzz
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - uses: extractions/setup-just@v2
+      - name: Restore the corpus grown by earlier nights
+        uses: actions/cache@v4
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Fuzz
+        run: just fuzz ${{ matrix.target }} 900
+      - name: Keep the failing input
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+
+  advisories:
+    name: Dependency advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: extractions/setup-just@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: just deps-check

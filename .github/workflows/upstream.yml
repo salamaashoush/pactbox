@@ -1,0 +1,29 @@
+name: Upstream watch
+
+# Opens an issue when kda-community's releases, the pull requests we track,
+# KIP-0041 or mainnet's fork state differ from scripts/upstream.json, which
+# records what this repository was last checked against.
+
+on:
+  schedule:
+    - cron: '43 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: upstream-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: Compare upstream with the recorded baseline
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/upstream-watch.py --issue

@@ -29,8 +29,18 @@ env:
   RUSTUP_MAX_RETRIES: 10
 
 jobs:
+  ci-passed:
+    if: github.event_name == 'push' || inputs.publish == true
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/ci-passed.yml
+
   verify-and-publish:
     name: Verify & publish workspace crates
+    needs: ci-passed
+    # A dry run skips the gate; a failed gate still stops a real one.
+    if: ${{ !cancelled() && !failure() && needs.ci-passed.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:

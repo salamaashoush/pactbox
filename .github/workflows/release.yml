@@ -30,6 +30,13 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  ci-passed:
+    if: github.event_name == 'push' || inputs.publish == true
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/ci-passed.yml
+
   verify-version:
     name: Verify release version
     runs-on: ubuntu-latest
@@ -226,7 +233,9 @@ jobs:
 
   npm-packages:
     name: Build and publish npm packages
-    needs: [verify-version, binaries]
+    needs: [ci-passed, verify-version, binaries]
+    # A dry run skips the gate; a failed gate still stops a real one.
+    if: ${{ !cancelled() && !failure() && needs.ci-passed.result != 'failure' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -335,7 +344,9 @@ jobs:
 
   publish-release:
     name: Checksums, Homebrew formula & GitHub Release
-    needs: [verify-version, binaries, editors]
+    needs: [ci-passed, verify-version, binaries, editors]
+    # A dry run skips the gate; a failed gate still stops a real one.
+    if: ${{ !cancelled() && !failure() && needs.ci-passed.result != 'failure' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

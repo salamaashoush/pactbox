@@ -1,0 +1,34 @@
+name: CI passed
+
+# Fails unless the CI workflow succeeded for the commit being released, so
+# the tag-driven workflows cannot publish what its tests refused. A tag
+# pushed together with its commit waits here for that commit's run.
+
+on:
+  workflow_call:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  wait:
+    name: CI succeeded for this commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Wait for the commit's CI run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for _ in $(seq 10); do
+            run=$(gh run list --workflow ci.yml --branch main --commit "$GITHUB_SHA" --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+            [ -n "$run" ] && break
+            sleep 30
+          done
+          if [ -z "$run" ]; then
+            echo "::error::no CI run on main for $GITHUB_SHA; push the commit to main first"
+            exit 1
+          fi
+          gh run watch "$run" --interval 60 --exit-status
