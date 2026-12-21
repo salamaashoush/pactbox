@@ -3,6 +3,7 @@
 //! adjacent chains' parent headers, so a header commits to its payload, its
 //! parent, and its neighbours' parents.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use pactbox_crypto::{decode_base64url, encode_base64url};
@@ -231,9 +232,11 @@ impl BlockHeader {
     let creation_time = i64::from_le_bytes(r.take()?);
     let parent = BlockHash(r.take()?);
     let count = u16::from_le_bytes(r.take()?);
-    let mut adjacents = Vec::with_capacity(usize::from(count));
+    // Chainweb reads the record into a map: any order is accepted, and of a
+    // chain listed twice the last hash counts.
+    let mut adjacents = BTreeMap::new();
     for _ in 0..count {
-      adjacents.push((ChainId(u32::from_le_bytes(r.take()?)), BlockHash(r.take()?)));
+      adjacents.insert(ChainId(u32::from_le_bytes(r.take()?)), BlockHash(r.take()?));
     }
     let target = r.take()?;
     let payload_hash = PayloadHash(r.take()?);
@@ -250,7 +253,7 @@ impl BlockHeader {
       fork_state,
       creation_time,
       parent,
-      adjacents,
+      adjacents: adjacents.into_iter().collect(),
       target,
       payload_hash,
       chain,
@@ -446,12 +449,14 @@ mod tests {
     );
   }
 
+  const OPENAPI_HEADER: &str = "AAAAAAAAAADX5AyHgcAFAEQpcrsmQGnMLz6Zi1ym08KyEV1nlEo4jYSVT9nrB_CjAwAFAAAA4BMlW68KbggSREOGDeH_oFFoUrpZ0zX0hM0TTdYrEAYKAAAARoxLy8ECsIIWebtW8zZsH1xfRGu4NOuSlgH4cAJLFcwPAAAAsHRn1laXo2DK2_85nOH7apQyC6Vr_gEctSElqdrCC03a4wKcHiVawSuP3DULW8CnWwdh36wAF_eSBwAAAAAAAA3PRGZVm8h4aY9cMgXAQf3QbYSNDUnFxjZnr8FwcknXAAAAAIopfw9LdjBqowAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA3LgXAAAAAAAFAAAAavQWLYHABQAOBvq0L1PrvEMRggM-QGNWONZ4dclrYKoSoWfaT4j0WoBXSCjagR--";
+
   /// A binary header from the base64 header page in Chainweb's `OpenAPI`
   /// specification: it decodes, hashes to the hash it carries, and
   /// encodes back to the same bytes.
   #[test]
   fn binary_encoding() {
-    let text = "AAAAAAAAAADX5AyHgcAFAEQpcrsmQGnMLz6Zi1ym08KyEV1nlEo4jYSVT9nrB_CjAwAFAAAA4BMlW68KbggSREOGDeH_oFFoUrpZ0zX0hM0TTdYrEAYKAAAARoxLy8ECsIIWebtW8zZsH1xfRGu4NOuSlgH4cAJLFcwPAAAAsHRn1laXo2DK2_85nOH7apQyC6Vr_gEctSElqdrCC03a4wKcHiVawSuP3DULW8CnWwdh36wAF_eSBwAAAAAAAA3PRGZVm8h4aY9cMgXAQf3QbYSNDUnFxjZnr8FwcknXAAAAAIopfw9LdjBqowAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA3LgXAAAAAAAFAAAAavQWLYHABQAOBvq0L1PrvEMRggM-QGNWONZ4dclrYKoSoWfaT4j0WoBXSCjagR--";
+    let text = OPENAPI_HEADER;
     let bytes = decode_base64url(text.as_bytes()).expect("base64url");
     let (header, carried) = BlockHeader::decode(&bytes).expect("a header");
     assert_eq!(header.hash(), carried);
@@ -459,5 +464,23 @@ mod tests {
     assert_eq!(header.to_json(), format!("\"{text}\""));
     assert_eq!(header.fields().adjacents.len(), 3);
     assert_eq!(bytes.len(), 318);
+  }
+
+  /// `decodeBlockHashRecord` reads the adjacent parents into a map: their
+  /// order does not matter, and a chain listed again replaces its hash.
+  #[test]
+  fn adjacents_decode_as_a_map() {
+    let bytes = decode_base64url(OPENAPI_HEADER.as_bytes()).expect("base64url");
+    let decoded = BlockHeader::decode(&bytes);
+    let pairs: Vec<&[u8]> = bytes[50..158].chunks(36).collect();
+    let mut replaced = pairs[1].to_vec();
+    replaced[4..].fill(0);
+    let mut shuffled = bytes[..48].to_vec();
+    shuffled.extend_from_slice(&4u16.to_le_bytes());
+    for pair in [pairs[2], &replaced, pairs[1], pairs[0]] {
+      shuffled.extend_from_slice(pair);
+    }
+    shuffled.extend_from_slice(&bytes[158..]);
+    assert_eq!(BlockHeader::decode(&shuffled), decoded);
   }
 }
