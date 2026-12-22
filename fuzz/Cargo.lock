@@ -1543,7 +1543,7 @@ dependencies = [
 
 [[package]]
 name = "pactbox-api"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pactbox-crypto",
  "pactbox-db",
@@ -1559,7 +1559,7 @@ dependencies = [
 
 [[package]]
 name = "pactbox-chainweb-evm"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -1582,7 +1582,7 @@ dependencies = [
 
 [[package]]
 name = "pactbox-chainweb-header"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pactbox-chainweb-payload",
  "pactbox-chainweb-version",
@@ -1592,7 +1592,7 @@ dependencies = [
 
 [[package]]
 name = "pactbox-chainweb-mempool"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pactbox-api",
  "pactbox-chainweb-pact",
@@ -1604,7 +1604,7 @@ dependencies = [
 
 [[package]]
 name = "pactbox-chainweb-pact"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pactbox-api",
  "pactbox-chainweb-header",
@@ -1621,7 +1621,7 @@ dependencies = [
 
 [[package]]
 name = "pactbox-chainweb-payload"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pactbox-chainweb-version",
  "pactbox-crypto",
@@ -1630,7 +1630,7 @@ dependencies = [
 
 [[package]]
 name = "pactbox-chainweb-provider"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pactbox-chainweb-header",
  "pactbox-chainweb-payload",
@@ -1639,7 +1639,7 @@ dependencies = [
 
 [[package]]
 name = "pactbox-chainweb-spv"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pactbox-api",
  "pactbox-chainweb-header",
@@ -1653,7 +1653,7 @@ dependencies = [
 
 [[package]]
 name = "pactbox-chainweb-sync"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pactbox-api",
  "pactbox-chainweb-header",
@@ -1668,11 +1668,11 @@ dependencies = [
 
 [[package]]
 name = "pactbox-chainweb-version"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "pactbox-crypto"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "argon2",
  "ark-bn254",
@@ -1698,7 +1698,7 @@ dependencies = [
 
 [[package]]
 name = "pactbox-db"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pactbox-crypto",
  "pactbox-ir",
@@ -1723,7 +1723,7 @@ dependencies = [
 
 [[package]]
 name = "pactbox-ir"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pactbox-crypto",
  "pactbox-num",
@@ -1733,7 +1733,7 @@ dependencies = [
 
 [[package]]
 name = "pactbox-num"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "num-bigint 0.5.1",
  "num-integer",
@@ -1743,7 +1743,7 @@ dependencies = [
 
 [[package]]
 name = "pactbox-syntax"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "stacker",
  "unicode-general-category",
@@ -1751,7 +1751,7 @@ dependencies = [
 
 [[package]]
 name = "pactbox-value"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "num-bigint 0.5.1",
  "pactbox-crypto",
@@ -1761,7 +1761,7 @@ dependencies = [
 
 [[package]]
 name = "pactbox-vm"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pactbox-crypto",
  "pactbox-db",
