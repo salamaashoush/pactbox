@@ -87,6 +87,15 @@ fn character_classes_use_the_low_byte() {
 }
 
 #[test]
+fn a_wide_character_can_stand_for_the_minus_sign() {
+  use SyntaxKind::{Ident, Number};
+  assert_eq!(kinds("\u{252D}"), [Ident]);
+  assert_eq!(kinds("\u{252D}a"), [Ident]);
+  assert_eq!(kinds("\u{252D}1"), [Number]);
+  assert_eq!(kinds("\u{252D}\u{131}"), [Number]);
+}
+
+#[test]
 fn lexer_errors() {
   use LexErrorKind::{OutOfInput, String as Str, UnexpectedChar};
   assert_eq!(

@@ -274,8 +274,8 @@ impl Lexer<'_> {
   /// match; an integer wins a tie with an identifier, a keyword wins a tie
   /// with both.
   fn ident_like(&mut self, start: usize) -> SyntaxKind {
-    let negative_digits = if self.peek() == Some(b'-') {
-      let mut i = self.pos + 1;
+    let negative_digits = if let Some((b'-', sign)) = self.peek_at(self.pos) {
+      let mut i = self.pos + sign;
       let mut n = 0;
       while let Some((b, len)) = self.peek_at(i) {
         if class(b) != DIGIT {
