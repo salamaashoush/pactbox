@@ -65,7 +65,7 @@ jobs:
         with:
           version: 'v0.15.1'
 
-      - uses: extractions/setup-just@v2
+      - uses: extractions/setup-just@v4
 
       - name: Install playground and site dependencies
         run: |
