@@ -354,6 +354,9 @@ fn read_source<E>(db: &Connection, s: &Snapshot<'_>) -> Result<Source, ImportErr
     .prepare("SELECT tablename FROM VersionedTableCreation WHERE createBlockheight > ? ORDER BY tablename")?
     .query_map([int(s.height)], |r| r.get(0))?
     .collect::<Result<_, _>>()?;
+  // Grouping streams through the tables' (rowkey, txid) index;
+  // `count(DISTINCT rowkey)` probes a temporary tree at random for every
+  // row, hours on mainnet's chain 0.
   let mut tables = BTreeMap::new();
   for name in names {
     let skip = |n: &str| n.eq_ignore_ascii_case(&name);
@@ -362,7 +365,7 @@ fn read_source<E>(db: &Connection, s: &Snapshot<'_>) -> Result<Source, ImportErr
     }
     let rows = db.query_row(
       &format!(
-        "SELECT count(*), count(DISTINCT rowkey) FROM {} WHERE txid < ?",
+        "SELECT coalesce(sum(n), 0), count(*) FROM (SELECT count(*) AS n FROM {} WHERE txid < ? GROUP BY rowkey)",
         quoted(&name)
       ),
       [end],
@@ -460,8 +463,9 @@ fn stream_into_rocks<E>(
   let mut batch_len = 0usize;
   for name in tables.keys() {
     dest.stage_import_table(&mut batch, name)?;
+    // In file order: the index on txid would fetch each row at random.
     let mut stmt = sqlite.prepare(&format!(
-      "SELECT rowkey, txid, rowdata FROM {} WHERE txid < ?",
+      "SELECT rowkey, txid, rowdata FROM {} NOT INDEXED WHERE txid < ?",
       quoted(name)
     ))?;
     let mut rows = stmt.query([cutoff])?;
