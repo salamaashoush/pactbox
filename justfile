@@ -91,9 +91,10 @@ conformance cases="20000" seed="0":
 fuzz target seconds="60":
   mkdir -p fuzz/corpus/{{target}}
   python3 fuzz/seeds.py {{target}} fuzz/corpus/{{target}}
-  cargo +nightly fuzz run {{target}} -- -max_total_time={{seconds}} -max_len=65536 -rss_limit_mb=4096 -timeout=10
+  cargo +nightly fuzz run --target {{host}} {{target}} -- -max_total_time={{seconds}} -max_len=65536 -rss_limit_mb=4096 -timeout=10
 
-profdata := `rustc --print sysroot` + "/lib/rustlib/" + `rustc -vV | sed -n 's/^host: //p'` + "/bin/llvm-profdata"
+host := `rustc -vV | sed -n 's/^host: //p'`
+profdata := `rustc --print sysroot` + "/lib/rustlib/" + host + "/bin/llvm-profdata"
 
 # Built instrumented, trained on every `pactbox-bench` workload with and
 # without gas and through the server, then rebuilt with the profile. Both
