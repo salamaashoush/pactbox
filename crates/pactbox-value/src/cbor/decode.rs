@@ -389,7 +389,8 @@ pub fn decode_guard(d: &mut Decoder<'_>) -> Option<Guard> {
 #[must_use]
 pub fn decode_object(d: &mut Decoder<'_>) -> Option<Object> {
   let n = d.map_len()?;
-  let mut fields = Vec::with_capacity(n);
+  // The count is the row's own claim: each field takes at least a byte.
+  let mut fields = Vec::with_capacity(n.min(d.rest().len()));
   for _ in 0..n {
     let field = Field(d.shared_text()?);
     fields.push((field, decode_pact_value(d)?));
@@ -477,7 +478,7 @@ pub fn decode_stored_keyset(stored: &[u8]) -> Option<KeySet> {
 
 #[cfg(test)]
 mod tests {
-  use super::{Decoder, decode_pact_value, decode_row};
+  use super::{Decoder, decode_object, decode_pact_value, decode_row};
   use crate::cbor::{Encoder, encode_pact_value};
   use crate::render::tests::{K1, cap_guard, dec, int, keyset, list, obj, string, user_guard};
   use crate::value::{KeySetPredicate, PactValue};
@@ -591,5 +592,11 @@ mod tests {
       super::decode_stored_keyset(&crate::cbor::encode_stored_keyset(ks)).as_ref(),
       Some(ks)
     );
+  }
+
+  #[test]
+  fn an_object_claiming_more_fields_than_bytes_is_refused() {
+    let claimed = [0xBB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x61, b'a'];
+    assert!(decode_object(&mut Decoder::new(&claimed)).is_none());
   }
 }
