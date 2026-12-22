@@ -30,8 +30,8 @@ jobs:
       PACT_ORACLE: ${{ github.workspace }}/reference/pact
       PACT_CORPUS: ${{ github.workspace }}/pact-corpus
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           repository: kadena-io/pact-corpus
           ref: 1cf55500de27416e89c26ec158581343f0658045
@@ -61,7 +61,7 @@ jobs:
       matrix:
         target: [header, payload, spv, cbor, evm_rlp, command, p2p_json, pact_source]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
       - uses: Swatinem/rust-cache@v2
         with:
@@ -90,7 +90,7 @@ jobs:
     name: Dependency advisories
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: extractions/setup-just@v2
       - uses: taiki-e/install-action@v2
